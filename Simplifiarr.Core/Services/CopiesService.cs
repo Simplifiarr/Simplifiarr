@@ -8,6 +8,7 @@ namespace Simplifiarr.Core.Services;
 public sealed class CopiesService : ICopiesService
 {
     private const string CacheFileName = "copies.json";
+    private const string ApartFileName = "kept-apart.json";
 
     private static readonly TimeSpan ModifiedTolerance = TimeSpan.FromSeconds(2);
 
@@ -28,6 +29,18 @@ public sealed class CopiesService : ICopiesService
 
     private static readonly Regex TrailingYear =
         new(@"(19|20)\d\d$", RegexOptions.Compiled);
+
+    // "1-03 Song" or "03 Song": a track's place on its album.
+    private static readonly Regex TrackPlace =
+        new(@"^(?:(\d{1,2})[-.])?(\d{1,3})(?=[ ._\-])", RegexOptions.Compiled);
+
+    // "CD1", "Disc 2": one disc of an album, inside the album's folder.
+    private static readonly Regex DiscFolder =
+        new(@"^(?:cd|dis[ck])[ ._\-]?(\d{1,2})$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    // "Show (2017)" as a folder name.
+    private static readonly Regex FolderYear =
+        new(@"[\(\[]((?:19|20)\d\d)[\)\]]\s*$", RegexOptions.Compiled);
 
     // A daily show's episode: "Show.2026.11.16.Guest.720p".
     private static readonly Regex AirDate =
@@ -56,8 +69,10 @@ public sealed class CopiesService : ICopiesService
 
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly string _cachePath;
+    private readonly string _apartPath;
 
     private CopiesScanResult? _last;
+    private List<KeptApart> _apart;
 
     public CopiesService(
         ISettingsService settings,
@@ -88,6 +103,9 @@ public sealed class CopiesService : ICopiesService
 
         _cachePath = AppPaths.DataFile(CacheFileName);
         _last = JsonFileStore.Load<CopiesScanResult>(_cachePath);
+
+        _apartPath = AppPaths.DataFile(ApartFileName);
+        _apart = JsonFileStore.Load<List<KeptApart>>(_apartPath) ?? [];
     }
 
     /// <summary>Smaller videos are extras and samples, never a version of a title.</summary>
@@ -398,16 +416,45 @@ public sealed class CopiesService : ICopiesService
                 continue;
             }
 
-            foreach (var version in versions.Where(version => !version.InLibrary))
-            {
-                DescribeTorrentFolder(version, folders, containers, lookup, VersionMinimumBytes);
-                result.MatchedDownloads.AddRange(version.DownloadNames);
-            }
+            // Two shows with the same name (a remake and the original) are
+            // one identity until their years or your say-so tell them apart.
+            var shows = identity.StartsWith("tv|", StringComparison.Ordinal) ? SplitApart(versions) : [versions];
 
-            result.Versions.Add(Group(identity, versions, assets));
+            foreach (var show in shows)
+            {
+                if (show.Count < 2 || !show.Any(version => version.InLibrary))
+                {
+                    continue;
+                }
+
+                foreach (var version in show.Where(version => !version.InLibrary))
+                {
+                    DescribeTorrentFolder(version, folders, containers, lookup, VersionMinimumBytes);
+                    result.MatchedDownloads.AddRange(version.DownloadNames);
+                }
+
+                var group = Group(identity, show, assets);
+
+                if (shows.Count > 1)
+                {
+                    group.Identity += "|" + ShowFolderOf(show.First(version => version.InLibrary).Path).ToLowerInvariant();
+                }
+
+                result.Versions.Add(group);
+            }
         }
 
         result.Versions.AddRange(await OtherMediaVersionsAsync(profiles));
+
+        if (torrents is not null)
+        {
+            var fileLists = new Dictionary<string, HashSet<string>?>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var version in result.Versions.SelectMany(group => group.Versions))
+            {
+                version.Torrent = await SeedingTorrentAsync(version.Names, lookup, fileLists) ?? string.Empty;
+            }
+        }
 
         result.Versions =
             result.Versions
@@ -746,7 +793,7 @@ public sealed class CopiesService : ICopiesService
             groups = DuplicateAssetAnalysisService.RemoveIgnored(groups, _ignored);
         }
 
-        return groups
+        var found = groups
             .Select(group =>
                 new CopyVersionGroup
                 {
@@ -768,6 +815,12 @@ public sealed class CopiesService : ICopiesService
                                 })
                             .ToList()
                 })
+            .ToList();
+
+        // A song twice on one album (a bonus disc, a live disc) is meant to
+        // be there; a single and its album can be kept apart by you.
+        return found
+            .SelectMany(group => group.MediaType == MediaType.Music ? Resplit(group) : [group])
             .ToList();
     }
 
@@ -858,6 +911,189 @@ public sealed class CopiesService : ICopiesService
         var part = PartNumber.Match(name);
 
         return part.Success ? $"movie|{title}|{year}|p{int.Parse(part.Groups[1].Value)}" : $"movie|{title}|{year}";
+    }
+
+    /// <summary>
+    /// The show's own folder: "...\Show (2017)" for an episode in
+    /// "...\Show (2017)\Season 01", or the episode's folder when it isn't
+    /// in a season folder.
+    /// </summary>
+    public static string ShowFolderOf(string path)
+    {
+        var folder = Path.GetDirectoryName(path) ?? string.Empty;
+        var name = Path.GetFileName(folder) ?? string.Empty;
+
+        return name.StartsWith("season", StringComparison.OrdinalIgnoreCase) || name.StartsWith("specials", StringComparison.OrdinalIgnoreCase)
+            ? Path.GetDirectoryName(folder) ?? folder
+            : folder;
+    }
+
+    // The year a show's name or folder gives it, if any.
+    private int? ShowYear(string path)
+    {
+        var name = Path.GetFileNameWithoutExtension(path);
+
+        if (!AirDate.IsMatch(name))
+        {
+            var key = MusicAnalyzer.Key(_parser.Parse(name).NormalizedTitle);
+
+            if (key.Length > 5 && TrailingYear.Match(key) is { Success: true } year)
+            {
+                return int.Parse(year.Value);
+            }
+        }
+
+        var folder = FolderYear.Match(Path.GetFileName(ShowFolderOf(path)));
+
+        return folder.Success ? int.Parse(folder.Groups[1].Value) : null;
+    }
+
+    /// <summary>
+    /// The album's own folder: "...\Album" for a song in "...\Album\CD2",
+    /// otherwise the song's folder.
+    /// </summary>
+    public static string AlbumFolderOf(string path)
+    {
+        var folder = Path.GetDirectoryName(path) ?? string.Empty;
+
+        return DiscFolder.IsMatch(Path.GetFileName(folder) ?? string.Empty)
+            ? Path.GetDirectoryName(folder) ?? folder
+            : folder;
+    }
+
+    // Disc and track: "2-05 Song" or "CD2\05 Song" is (2, 5); "05 Song" is (1, 5).
+    private static (int Disc, int Track)? TrackPlaceOf(string path)
+    {
+        var place = TrackPlace.Match(Path.GetFileNameWithoutExtension(path));
+
+        if (!place.Success)
+        {
+            return null;
+        }
+
+        var disc =
+            place.Groups[1].Success ? int.Parse(place.Groups[1].Value)
+            : DiscFolder.Match(Path.GetFileName(Path.GetDirectoryName(path)) ?? string.Empty) is { Success: true } folder ? int.Parse(folder.Groups[1].Value)
+            : 1;
+
+        return (disc, int.Parse(place.Groups[2].Value));
+    }
+
+    // Not versions of each other: different shows (their years differ),
+    // two places on one album, or folders you said to keep apart.
+    private bool NotTheSame(CopyFile one, CopyFile other, MediaType type)
+    {
+        string oneFolder, otherFolder;
+
+        if (type == MediaType.Music)
+        {
+            oneFolder = AlbumFolderOf(one.Path);
+            otherFolder = AlbumFolderOf(other.Path);
+
+            if (string.Equals(oneFolder, otherFolder, StringComparison.OrdinalIgnoreCase) &&
+                TrackPlaceOf(one.Path) is { } first && TrackPlaceOf(other.Path) is { } second && first != second)
+            {
+                return true;
+            }
+        }
+        else
+        {
+            if (ShowYear(one.Path) is { } first && ShowYear(other.Path) is { } second && first != second)
+            {
+                return true;
+            }
+
+            oneFolder = ShowFolderOf(one.Path);
+            otherFolder = ShowFolderOf(other.Path);
+        }
+
+        return !string.Equals(oneFolder, otherFolder, StringComparison.OrdinalIgnoreCase) &&
+               _apart.Any(entry =>
+                   entry.Folders.Contains(oneFolder, StringComparer.OrdinalIgnoreCase) &&
+                   entry.Folders.Contains(otherFolder, StringComparer.OrdinalIgnoreCase));
+    }
+
+    // One title's versions, split into lists that really are the same.
+    // Library files go first, so a download joins the show it fits.
+    private List<List<CopyFile>> SplitApart(List<CopyFile> versions, MediaType type = MediaType.TvEpisode)
+    {
+        var shows = new List<List<CopyFile>>();
+
+        foreach (var version in versions.OrderByDescending(version => version.InLibrary))
+        {
+            if (shows.FirstOrDefault(show => show.All(other => !NotTheSame(version, other, type))) is { } home)
+            {
+                home.Add(version);
+            }
+            else
+            {
+                shows.Add([version]);
+            }
+        }
+
+        return shows;
+    }
+
+    public IReadOnlyList<KeptApart> KeptApart => _apart;
+
+    public void KeepApart(string title, IReadOnlyCollection<string> folders)
+    {
+        var distinct = folders.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+        if (distinct.Count < 2)
+        {
+            return;
+        }
+
+        _apart.Add(new KeptApart { Title = title, Folders = distinct, MarkedUtc = DateTime.UtcNow });
+        JsonFileStore.Save(_apartPath, _apart);
+
+        AppLog.Info($"Copies: keeping {distinct.Count} folders apart ({title}).");
+
+        Forget(last =>
+        {
+            last.Versions =
+                last.Versions
+                    .SelectMany(group => group.MediaType is MediaType.TvEpisode or MediaType.Music ? Resplit(group) : [group])
+                    .ToList();
+        });
+
+        Save();
+    }
+
+    public void UndoKeptApart(KeptApart entry)
+    {
+        if (_apart.Remove(entry))
+        {
+            JsonFileStore.Save(_apartPath, _apart);
+        }
+    }
+
+    private IEnumerable<CopyVersionGroup> Resplit(CopyVersionGroup group)
+    {
+        var shows = SplitApart(group.Versions, group.MediaType);
+
+        if (shows.Count == 1)
+        {
+            return [group];
+        }
+
+        Func<string, string> folderOf = group.MediaType == MediaType.Music ? AlbumFolderOf : ShowFolderOf;
+
+        return shows
+            .Where(show => show.Count >= 2 && show.Any(version => version.InLibrary))
+            .Select(show =>
+                new CopyVersionGroup
+                {
+                    MediaType = group.MediaType,
+                    Identity = group.Identity + "|" + folderOf(show.First(version => version.InLibrary).Path).ToLowerInvariant() + "|" + show[0].Path.ToLowerInvariant(),
+                    Title = group.Title,
+                    Year = group.Year,
+                    Season = group.Season,
+                    Episode = group.Episode,
+                    Author = group.Author,
+                    Versions = show.OrderByDescending(version => version.SizeBytes).ToList()
+                });
     }
 
     // Shows are often named with their year in one place and not another.
@@ -1157,7 +1393,7 @@ public sealed class CopiesService : ICopiesService
         var lookup = new TorrentLookup(torrents ?? []);
         var names = version.Names.Where(File.Exists).ToList();
 
-        if (names.Select(lookup.Find).FirstOrDefault(found => found is not null) is { } torrent)
+        if (await SeedingTorrentAsync(names, lookup, []) is { } torrent)
         {
             return $"{_client.Name} is seeding it (\"{torrent}\"). Remove the torrent there first.";
         }
@@ -1349,9 +1585,59 @@ public sealed class CopiesService : ICopiesService
     }
 
     /// <summary>The torrent using a path, whatever state it's in.</summary>
+    /// <summary>
+    /// The torrent seeding one of these names, or null. A torrent seeding a
+    /// whole folder holds only the files it came with, not every file put
+    /// in that folder since: its file list says which.
+    /// </summary>
+    private async Task<string?> SeedingTorrentAsync(
+        IEnumerable<string> names,
+        TorrentLookup lookup,
+        Dictionary<string, HashSet<string>?> fileLists)
+    {
+        foreach (var name in names)
+        {
+            if (lookup.FindTorrent(name) is not { } found)
+            {
+                continue;
+            }
+
+            var hash = found.Record.TorrentHash;
+
+            if (string.Equals(found.Root, Path.TrimEndingDirectorySeparator(name), StringComparison.OrdinalIgnoreCase) ||
+                string.IsNullOrWhiteSpace(hash) ||
+                string.IsNullOrWhiteSpace(found.Record.SavePath))
+            {
+                return found.Name;
+            }
+
+            if (!fileLists.TryGetValue(hash, out var files))
+            {
+                var listed = await _client.GetTorrentFilesAsync(hash);
+
+                // No list: it can't be told, so it counts as seeding.
+                files =
+                    listed is { Count: > 0 }
+                        ? listed
+                            .Select(file => Path.GetFullPath(Path.Combine(found.Record.SavePath, file.RelativePath)))
+                            .ToHashSet(StringComparer.OrdinalIgnoreCase)
+                        : null;
+
+                fileLists[hash] = files;
+            }
+
+            if (files is null || files.Contains(Path.GetFullPath(name)))
+            {
+                return found.Name;
+            }
+        }
+
+        return null;
+    }
+
     private sealed class TorrentLookup
     {
-        private readonly Dictionary<string, string> _roots = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, (string Name, TorrentRecord Record)> _roots = new(StringComparer.OrdinalIgnoreCase);
 
         public TorrentLookup(IEnumerable<TorrentRecord> torrents)
         {
@@ -1368,7 +1654,7 @@ public sealed class CopiesService : ICopiesService
                     {
                         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
 
-                        _roots.TryAdd(root, torrent.Name.Length > 0 ? torrent.Name : Path.GetFileName(root));
+                        _roots.TryAdd(root, (torrent.Name.Length > 0 ? torrent.Name : Path.GetFileName(root), torrent));
                     }
                 }
                 catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
@@ -1380,15 +1666,18 @@ public sealed class CopiesService : ICopiesService
 
         // The path itself or any folder above it: a few lookups per file
         // rather than one comparison per torrent.
-        public string? Find(string path)
+        public string? Find(string path) => FindTorrent(path)?.Name;
+
+        /// <summary>The torrent whose file or folder this is in, and that file or folder.</summary>
+        public (string Name, TorrentRecord Record, string Root)? FindTorrent(string path)
         {
             var current = Path.TrimEndingDirectorySeparator(path);
 
             while (!string.IsNullOrEmpty(current))
             {
-                if (_roots.TryGetValue(current, out var name))
+                if (_roots.TryGetValue(current, out var found))
                 {
-                    return name;
+                    return (found.Name, found.Record, current);
                 }
 
                 var parent = Path.GetDirectoryName(current);

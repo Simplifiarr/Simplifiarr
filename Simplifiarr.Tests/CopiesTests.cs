@@ -223,6 +223,26 @@ public class CopiesTests : TempFolderTest
     }
 
     [TestMethod]
+    public async Task A_torrent_seeding_a_folder_holds_only_its_own_files()
+    {
+        var folder = Path.Combine(_movies, "Night Pier (2021)");
+        var seeded = Write(_movies, @"Night Pier (2021)\Night Pier (2021) - 1080p.mkv", "the seeded film, bigger");
+        var added = Write(_movies, @"Night Pier (2021)\Night Pier (2021) - 720p.mkv", "added later");
+
+        _client.Torrents.Add(new TorrentRecord { Name = "Night Pier (2021)", TorrentHash = "h1", SavePath = _movies, ContentPath = folder });
+        _client.Files["h1"] = [(new TorrentContentFile(@"Night Pier (2021)\Night Pier (2021) - 1080p.mkv", 23), [])];
+
+        var group = (await _service.ScanAsync()).Versions.Single();
+
+        Assert.IsTrue(group.Versions.Single(version => version.Path == seeded).Seeding);
+        Assert.IsFalse(group.Versions.Single(version => version.Path == added).Seeding, "Not in the torrent's file list.");
+
+        Assert.AreEqual(0, (await _service.RemoveVersionAsync(group, group.Versions.Single(version => version.Path == seeded))).Done);
+        Assert.AreEqual(1, (await _service.RemoveVersionAsync(group, group.Versions.Single(version => version.Path == added))).Done);
+        Assert.IsFalse(File.Exists(added));
+    }
+
+    [TestMethod]
     public async Task Two_library_versions_keep_one_and_never_the_last()
     {
         Write(_movies, @"Night Pier (2021)\Night Pier (2021) - 1080p.mkv", "the bigger film");
@@ -247,6 +267,139 @@ public class CopiesTests : TempFolderTest
         Write(_movies, @"Night Pier (2021)\Interview with the director.mkv", "an interview");
 
         Assert.IsEmpty((await _service.ScanAsync()).Versions);
+    }
+
+    [TestMethod]
+    public async Task Same_named_shows_with_different_years_are_not_versions()
+    {
+        Write(_tv, @"Night Shift (2001)\Season 01\Night Shift (2001) - S01E02.mkv", "the original's episode");
+        Write(_tv, @"Night Shift (2026)\Season 01\Night Shift (2026) - S01E02.mkv", "the remake's episode, bigger");
+
+        Assert.IsEmpty((await _service.ScanAsync()).Versions);
+    }
+
+    [TestMethod]
+    public async Task Shows_you_keep_apart_stop_being_compared_and_can_be_compared_again()
+    {
+        var other = Path.Combine(Folder, "o", "TV");
+
+        Write(_tv, @"Night Shift\Season 01\Night Shift (2026) S01E02 (1080p WEB-DL).mkv", "the remake's episode, bigger");
+        Write(_tv, @"Night Shift\Season 01\Night Shift S01E02 Rerun (720p).mkv", "the remake again");
+        Write(other, @"Night Shift\Season 1\Night Shift S01E02 Pilot [1080p x265].mkv", "the original's");
+        Write(other, @"Night Shift\Season 1\Night Shift S01E03 Rounds [1080p x265].mkv", "the original's next");
+        Write(_tv, @"Night Shift\Season 01\Night Shift (2026) S01E03 (1080p WEB-DL).mkv", "the remake's next");
+
+        var service = WithLibrary(other);
+        var result = await service.ScanAsync();
+
+        Assert.HasCount(2, result.Versions, "A year on one side only: same show until you say otherwise.");
+
+        var folders = result.Versions.SelectMany(group => group.Versions).Select(version => CopiesService.ShowFolderOf(version.Path)).Distinct().ToList();
+        Assert.HasCount(2, folders);
+
+        service.KeepApart("Night Shift", folders);
+
+        var episode = service.Last!.Versions.Single();
+        Assert.HasCount(2, episode.Versions, "Two versions in the same show folder are still versions.");
+        Assert.IsTrue(episode.Versions.All(version => CopiesService.ShowFolderOf(version.Path) == CopiesService.ShowFolderOf(episode.Versions[0].Path)));
+
+        Assert.HasCount(1, (await service.ScanAsync()).Versions, "Kept apart in the next check too.");
+
+        var reloaded = WithLibrary(other);
+        Assert.HasCount(1, reloaded.KeptApart, "Remembered.");
+
+        reloaded.UndoKeptApart(reloaded.KeptApart[0]);
+        Assert.HasCount(2, (await reloaded.ScanAsync()).Versions);
+    }
+
+    [TestMethod]
+    public async Task A_song_on_two_discs_of_an_album_is_not_a_version_and_a_single_can_be_kept_apart()
+    {
+        var music = Path.Combine(Folder, "c", "Music");
+        var catalog = new MediaCatalogService();
+
+        void Song(string relative, string title, string content)
+        {
+            var path = Write(music, relative, content);
+
+            catalog.AddAsset(new MediaAsset
+            {
+                MediaType = MediaType.Music, Title = title, Author = "Paper Lanterns", CanonicalPath = path, FileSizeBytes = content.Length
+            });
+        }
+
+        // One album: the song on disc 1 and again on the bonus disc.
+        Song(@"Paper Lanterns\Best Of\1-03 Glow.mp3", "Glow", "the album take");
+        Song(@"Paper Lanterns\Best Of\3-14 Glow.mp3", "Glow", "the live take, longer");
+        // A real second copy on the same album.
+        Song(@"Paper Lanterns\Best Of\1-05 Drift.mp3", "Drift", "drift");
+        Song(@"Paper Lanterns\Best Of\1-05 Drift (1).mp3", "Drift", "drift");
+        // The single, and the same song on another album.
+        Song(@"Paper Lanterns\Ember - Single\01 Ember.mp3", "Ember", "the single");
+        Song(@"Paper Lanterns\Best Of\CD2\04 Ember.mp3", "Ember", "the album's, bigger");
+
+        var settings =
+            new DriveSettings(
+                new SimplifiarrSettings
+                {
+                    DriveProfiles = [new DriveProfile { Name = "C", DownloadPath = _torrents, MusicLibraryPath = music }]
+                });
+
+        var history = new HistoryService(settings);
+        var hardlinks = new HardlinkService();
+        var inventory = new FileInventoryCacheService(new FileScannerService());
+        var downloads = new DownloadCleanupService(settings, inventory, _client, hardlinks, history, new ReleaseParser(), _quarantine);
+
+        var service =
+            new CopiesService(
+                settings, inventory, _client, new ReleaseParser(), downloads, history,
+                catalog: catalog, duplicates: new DuplicateAssetAnalysisService(hardlinks))
+            {
+                VersionMinimumBytes = 1,
+                ListingMaxAge = TimeSpan.Zero
+            };
+
+        var result = await service.ScanAsync();
+
+        CollectionAssert.AreEquivalent(new[] { "Drift", "Ember" }, result.Versions.Select(group => group.Title).ToList(), "Disc 1 and disc 3 of one album are both meant to be there.");
+
+        var ember = result.Versions.Single(group => group.Title == "Ember");
+        var albums = ember.Versions.Select(version => CopiesService.AlbumFolderOf(version.Path)).Distinct().ToList();
+
+        Assert.HasCount(2, albums, "A disc folder belongs to its album.");
+
+        service.KeepApart("Ember - Single + Best Of", albums);
+
+        Assert.AreEqual("Drift", service.Last!.Versions.Single().Title);
+        Assert.AreEqual("Drift", (await service.ScanAsync()).Versions.Single().Title);
+    }
+
+    // The test's service with a second TV library on another "drive".
+    private CopiesService WithLibrary(string otherTv)
+    {
+        Directory.CreateDirectory(otherTv);
+
+        var settings =
+            new DriveSettings(
+                new SimplifiarrSettings
+                {
+                    DriveProfiles =
+                    [
+                        new DriveProfile { Name = "C", DownloadPath = _torrents, MovieLibraryPath = _movies, TvLibraryPath = _tv },
+                        new DriveProfile { Name = "O", TvLibraryPath = otherTv }
+                    ]
+                });
+
+        var history = new HistoryService(settings);
+        var hardlinks = new HardlinkService();
+        var inventory = new FileInventoryCacheService(new FileScannerService());
+        var downloads = new DownloadCleanupService(settings, inventory, _client, hardlinks, history, new ReleaseParser(), _quarantine);
+
+        return new CopiesService(settings, inventory, _client, new ReleaseParser(), downloads, history, quarantine: _quarantine)
+        {
+            VersionMinimumBytes = 1,
+            ListingMaxAge = TimeSpan.Zero
+        };
     }
 
     [TestMethod]

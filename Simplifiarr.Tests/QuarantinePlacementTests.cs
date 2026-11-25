@@ -30,7 +30,8 @@ public class QuarantinePlacementTests : TempFolderTest
 
         var items = await new QuarantineInventoryService(settings).GetItemsAsync();
 
-        Assert.HasCount(2, items);
+        // Only the test's own: a real drive's Quarantine folder is listed too.
+        Assert.HasCount(2, items.Where(item => item.FullPath.StartsWith(Folder, StringComparison.OrdinalIgnoreCase)));
     }
 
     [TestMethod]

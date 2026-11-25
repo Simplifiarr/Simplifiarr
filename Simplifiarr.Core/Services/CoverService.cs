@@ -11,6 +11,9 @@ namespace Simplifiarr.Core.Services;
 /// </summary>
 public interface ICoverService
 {
+    /// <summary>Every title (or album artist) of this kind in Jellyfin, with or without a cover.</summary>
+    Task<IReadOnlyList<CoverItem>> AllAsync(CoverKind kind);
+
     /// <summary>Titles of this kind Jellyfin shows without a cover, less any skipped.</summary>
     Task<IReadOnlyList<CoverItem>> MissingAsync(CoverKind kind);
 
@@ -33,8 +36,16 @@ public interface ICoverService
     /// </summary>
     Task<IReadOnlyList<CoverResult>> AddAsync(IReadOnlyList<(CoverItem Item, CoverOption Option)> choices, IProgress<int>? progress = null, CancellationToken cancellation = default);
 
+    /// <summary>Adds a picture of the person's own the same way.</summary>
+    Task<CoverResult> AddOwnAsync(CoverItem item, byte[] image, CancellationToken cancellation = default);
+
+    /// <summary>Adds the picture at this web address the same way.</summary>
+    Task<CoverResult> AddFromLinkAsync(CoverItem item, string link, CancellationToken cancellation = default);
+
     /// <summary>Leaves this title out of the list from now on.</summary>
     void Skip(string itemId);
+
+    bool IsSkipped(string itemId);
 
     /// <summary>Puts every skipped title back in the list.</summary>
     void ShowSkipped();
@@ -43,7 +54,11 @@ public interface ICoverService
 }
 
 /// <summary>Where a cover would be saved, or why it can't be saved there.</summary>
-public sealed record CoverTarget(string? File, string? WhyNot);
+public sealed record CoverTarget(string? File, string? WhyNot)
+{
+    /// <summary>The cover pictures already in the folder that the new one replaces.</summary>
+    public IReadOnlyList<string> Replaces { get; init; } = [];
+}
 
 public sealed partial class CoverService : ICoverService
 {
@@ -51,6 +66,7 @@ public sealed partial class CoverService : ICoverService
     // anything about the person using it), which the Cover Art Archive and
     // Open Library ask for.
     private const string Deezer = "https://api.deezer.com/search/album";
+    private const string DeezerArtists = "https://api.deezer.com/search/artist";
     private const string ITunes = "https://itunes.apple.com/search";
     private const string ITunesLookup = "https://itunes.apple.com/lookup";
     private const string Audible = "https://api.audible.com/1.0/catalog/products";
@@ -135,6 +151,9 @@ public sealed partial class CoverService : ICoverService
         }
     }
 
+    public Task<IReadOnlyList<CoverItem>> AllAsync(CoverKind kind) =>
+        _jellyfin.GetCoverItemsAsync(kind);
+
     public async Task<IReadOnlyList<CoverItem>> MissingAsync(CoverKind kind)
     {
         var items = await _jellyfin.GetCoverItemsAsync(kind);
@@ -151,6 +170,14 @@ public sealed partial class CoverService : ICoverService
         {
             _skipped.Add(itemId);
             JsonFileStore.Save(_skippedPath, _skipped.Order(StringComparer.OrdinalIgnoreCase).ToList());
+        }
+    }
+
+    public bool IsSkipped(string itemId)
+    {
+        lock (_sync)
+        {
+            return _skipped.Contains(itemId);
         }
     }
 
@@ -250,6 +277,9 @@ public sealed partial class CoverService : ICoverService
                 case CoverKind.Book:
                     await FindBookAsync(item, options, cancellation);
                     break;
+                case CoverKind.Artist:
+                    options.AddRange(await FromSiteAsync("Deezer", notes, () => DeezerArtistAsync(item.Name, cancellation), cancellation));
+                    break;
                 default:
                     await FindAudiobookAsync(item, options, cancellation);
                     break;
@@ -261,10 +291,10 @@ public sealed partial class CoverService : ICoverService
             notes.Add("A cover site didn't answer. Try again later.");
         }
 
-        // Jellyfin's own picture search (its plugins), for books. For albums
-        // it asks MusicBrainz, taking seconds an album, for what the album
-        // sites already have; for audiobooks it only reads the file.
-        if (item.Kind == CoverKind.Book)
+        // Jellyfin's own picture search (its plugins), for books and artists.
+        // For albums it asks MusicBrainz, taking seconds an album, for what
+        // the album sites already have; for audiobooks it only reads the file.
+        if (item.Kind is CoverKind.Book or CoverKind.Artist)
         {
             try
             {
@@ -276,7 +306,7 @@ public sealed partial class CoverService : ICoverService
                             image.ThumbnailUrl.Length > 0 ? image.ThumbnailUrl : image.Url,
                             image.Width,
                             image.Height,
-                            "Found by Jellyfin for this title",
+                            $"Found by Jellyfin for this {(item.Kind == CoverKind.Artist ? "artist" : "title")}",
                             CoverMatch.Close)));
             }
             catch (InvalidOperationException exception)
@@ -471,6 +501,72 @@ public sealed partial class CoverService : ICoverService
                 new CoverOption("Deezer", url, thumbnail.Length > 0 ? thumbnail : url, 1000, 1000, $"{title}{(artist.Length > 0 ? $" · {artist}" : "")}", CoverMatch.Close),
                 title,
                 artist));
+        }
+
+        return found;
+    }
+
+    /// <summary>Deezer's artist search, by name.</summary>
+    public static string DeezerArtistUrl(string artist) =>
+        $"{DeezerArtists}?q={Uri.EscapeDataString(CoverNames.Safe(artist).Replace("\"", string.Empty))}&limit=5";
+
+    private async Task<IReadOnlyList<CoverOption>> DeezerArtistAsync(string artist, CancellationToken cancellation)
+    {
+        if (CoverNames.UsableCreator(artist).Length == 0)
+        {
+            return [];
+        }
+
+        using var document = await GetJsonAsync(DeezerArtistUrl(artist), cancellation);
+
+        if (document is null)
+        {
+            return [];
+        }
+
+        if (document.RootElement.TryGetProperty("error", out var error))
+        {
+            throw new HttpRequestException($"Deezer said: {Text(error, "message")}");
+        }
+
+        return ParseDeezerArtists(document.RootElement, artist);
+    }
+
+    /// <summary>
+    /// The artist pictures in a Deezer search: close when the name is the
+    /// same, only one to check when it is only like it.
+    /// </summary>
+    public static IReadOnlyList<CoverOption> ParseDeezerArtists(JsonElement root, string artist)
+    {
+        if (!root.TryGetProperty("data", out var artists) || artists.ValueKind != JsonValueKind.Array)
+        {
+            return [];
+        }
+
+        var found = new List<CoverOption>();
+
+        foreach (var entry in artists.EnumerateArray())
+        {
+            var name = Text(entry, "name");
+            var url = Text(entry, "picture_xl");
+
+            // An artist without a picture still has addresses, with no picture id in them.
+            if (url.Length == 0 || url.Contains("/artist//", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var match =
+                CoverNames.Normalize(name) == CoverNames.Normalize(artist)
+                    ? CoverMatch.Close
+                    : CoverNames.TitleScore(artist, name) >= 0.5 ? CoverMatch.Unsure : (CoverMatch?)null;
+
+            if (match is { } sure)
+            {
+                var thumbnail = Text(entry, "picture_big");
+
+                found.Add(new CoverOption("Deezer", url, thumbnail.Length > 0 ? thumbnail : url, 1000, 1000, name, sure));
+            }
         }
 
         return found;
@@ -965,10 +1061,33 @@ public sealed partial class CoverService : ICoverService
 
     // ------------------------------------------------------------ Adding
 
-    public async Task<IReadOnlyList<CoverResult>> AddAsync(
+    public Task<IReadOnlyList<CoverResult>> AddAsync(
         IReadOnlyList<(CoverItem Item, CoverOption Option)> choices,
         IProgress<int>? progress = null,
-        CancellationToken cancellation = default)
+        CancellationToken cancellation = default) =>
+        AddCoreAsync(
+            choices.Select(choice => (choice.Item, (Func<CancellationToken, Task<byte[]>>)(token => DownloadAsync(choice.Option, token)))).ToList(),
+            progress,
+            cancellation);
+
+    public async Task<CoverResult> AddOwnAsync(CoverItem item, byte[] image, CancellationToken cancellation = default) =>
+        (await AddCoreAsync([(item, _ => Task.FromResult(image))], null, cancellation))[0];
+
+    public async Task<CoverResult> AddFromLinkAsync(CoverItem item, string link, CancellationToken cancellation = default)
+    {
+        if (!Uri.TryCreate(link.Trim(), UriKind.Absolute, out var uri) ||
+            (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
+        {
+            return new CoverResult(item.Id, false, "That isn't a web address (it should start with https://).");
+        }
+
+        return (await AddCoreAsync([(item, token => DownloadAsync(uri.AbsoluteUri, token))], null, cancellation))[0];
+    }
+
+    private async Task<IReadOnlyList<CoverResult>> AddCoreAsync(
+        IReadOnlyList<(CoverItem Item, Func<CancellationToken, Task<byte[]>> Fetch)> choices,
+        IProgress<int>? progress,
+        CancellationToken cancellation)
     {
         var results = new Dictionary<string, CoverResult>(StringComparer.OrdinalIgnoreCase);
         var waiting = new List<(CoverItem Item, byte[] Image, string Type, string File)>();
@@ -986,24 +1105,25 @@ public sealed partial class CoverService : ICoverService
         }
 
         // First every cover is fetched and saved, and Jellyfin asked to look...
-        foreach (var (item, option) in choices)
+        foreach (var (item, fetch) in choices)
         {
             cancellation.ThrowIfCancellationRequested();
 
             try
             {
-                var image = await DownloadAsync(option, cancellation);
+                var image = await fetch(cancellation);
 
                 var type =
                     PosterService.ImageType(image)
                     ?? throw new InvalidOperationException("What the cover site sent isn't a picture.");
 
-                var target = TargetFor(item, type, libraryFolders);
+                // A title that has a cover now gets it replaced.
+                var target = TargetFor(item, type, libraryFolders, replace: item.HasCover);
                 var whyNot = target.WhyNot;
 
                 if (target.File is { } file)
                 {
-                    if (TryWrite(file, image, out var writeProblem))
+                    if (TryWrite(file, image, target.Replaces, out var writeProblem))
                     {
                         await _jellyfin.RefreshItemAsync(item.Id);
 
@@ -1018,7 +1138,8 @@ public sealed partial class CoverService : ICoverService
                 // ...or, when it can't go in the title's folder, given to Jellyfin.
                 await _jellyfin.SetPosterAsync(item.Id, image, type);
 
-                results[item.Id] = new CoverResult(item.Id, true, $"Given to Jellyfin: {whyNot}.");
+                results[item.Id] =
+                    new CoverResult(item.Id, true, item.Kind == CoverKind.Artist ? "Jellyfin shows it now." : $"Given to Jellyfin: {whyNot}.");
             }
             catch (Exception exception) when (exception is InvalidOperationException or HttpRequestException or IOException or TaskCanceledException && !cancellation.IsCancellationRequested)
             {
@@ -1030,7 +1151,7 @@ public sealed partial class CoverService : ICoverService
 
         // ...then a wait for Jellyfin to pick up the saved ones, which are
         // given to it directly if it hasn't by then.
-        var pickedUp = await WaitForCoversAsync(waiting.Select(entry => entry.Item.Id).ToList(), cancellation);
+        var pickedUp = await WaitForCoversAsync(waiting.Select(entry => entry.Item).ToList(), cancellation);
 
         foreach (var (item, image, type, file) in waiting)
         {
@@ -1082,11 +1203,18 @@ public sealed partial class CoverService : ICoverService
     /// <summary>
     /// Where this title's cover is saved: "cover" for a book, "folder" for an
     /// album or audiobook (the names Jellyfin reads for each), in the
-    /// title's own folder. Not when the folder holds other titles, is a
-    /// library's own folder, or already has a cover picture.
+    /// title's own folder. Not when the folder holds other titles or is a
+    /// library's own folder; and when it already has a cover picture, only
+    /// when <paramref name="replace"/> (the pictures it replaces are listed).
+    /// Never for an artist: Jellyfin keeps their pictures itself.
     /// </summary>
-    public static CoverTarget TargetFor(CoverItem item, string contentType, IReadOnlyCollection<string> libraryFolders)
+    public static CoverTarget TargetFor(CoverItem item, string contentType, IReadOnlyCollection<string> libraryFolders, bool replace = false)
     {
+        if (item.Kind == CoverKind.Artist)
+        {
+            return new CoverTarget(null, "Jellyfin keeps artist pictures itself");
+        }
+
         var extension = contentType switch { "image/png" => ".png", "image/webp" => ".webp", _ => ".jpg" };
         var name = (item.Kind == CoverKind.Book ? "cover" : "folder") + extension;
 
@@ -1132,24 +1260,31 @@ public sealed partial class CoverService : ICoverService
 
         var existing =
             Directory.EnumerateFiles(full)
-                .FirstOrDefault(file =>
+                .Where(file =>
                     CoverNamesInFolder.Contains(Path.GetFileNameWithoutExtension(file), StringComparer.OrdinalIgnoreCase) &&
-                    PictureExtensions.Contains(Path.GetExtension(file), StringComparer.OrdinalIgnoreCase));
+                    PictureExtensions.Contains(Path.GetExtension(file), StringComparer.OrdinalIgnoreCase))
+                .ToList();
 
-        if (existing is not null)
+        if (existing.Count > 0 && !replace)
         {
-            return new CoverTarget(null, $"its folder already has {Path.GetFileName(existing)}, which is left as it is");
+            return new CoverTarget(null, $"its folder already has {Path.GetFileName(existing[0])}, which is left as it is");
         }
 
-        return new CoverTarget(Path.Combine(full, name), null);
+        return new CoverTarget(Path.Combine(full, name), null) { Replaces = existing };
     }
 
-    private static bool TryWrite(string file, byte[] image, out string? whyNot)
+    private static bool TryWrite(string file, byte[] image, IReadOnlyList<string> replaces, out string? whyNot)
     {
         try
         {
-            // Never over a file that is already there.
-            using (var stream = new FileStream(file, FileMode.CreateNew, FileAccess.Write))
+            // The pictures Jellyfin would read as the old cover go, so the new
+            // one is the only one; otherwise nothing already there is written over.
+            foreach (var old in replaces.Where(old => !string.Equals(old, file, StringComparison.OrdinalIgnoreCase)))
+            {
+                File.Delete(old);
+            }
+
+            using (var stream = new FileStream(file, replaces.Count > 0 ? FileMode.Create : FileMode.CreateNew, FileAccess.Write))
             {
                 stream.Write(image);
             }
@@ -1168,22 +1303,29 @@ public sealed partial class CoverService : ICoverService
         }
     }
 
-    private async Task<IReadOnlySet<string>> WaitForCoversAsync(IReadOnlyList<string> ids, CancellationToken cancellation)
+    /// <summary>The items Jellyfin shows a new cover for (a different one, when it had one) within the wait.</summary>
+    private async Task<IReadOnlySet<string>> WaitForCoversAsync(IReadOnlyList<CoverItem> items, CancellationToken cancellation)
     {
         var picked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        if (ids.Count == 0)
+        if (items.Count == 0)
         {
             return picked;
         }
 
+        var ids = items.Select(item => item.Id).ToList();
         var until = DateTime.UtcNow + PickUpWait;
 
         while (true)
         {
             try
             {
-                picked.UnionWith(await _jellyfin.WithCoverAsync(ids.Where(id => !picked.Contains(id)).ToList()));
+                var tags = await _jellyfin.CoverTagsAsync(ids.Where(id => !picked.Contains(id)).ToList());
+
+                picked.UnionWith(
+                    items
+                        .Where(item => tags.TryGetValue(item.Id, out var tag) && tag != item.CoverTag)
+                        .Select(item => item.Id));
             }
             catch (InvalidOperationException exception)
             {

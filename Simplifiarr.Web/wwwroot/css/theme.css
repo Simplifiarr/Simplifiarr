@@ -1207,6 +1207,13 @@ a.stat-card:focus-visible {
     font-size: .8125rem;
 }
 
+/* Why an action on this row didn't happen. */
+.cell-problem {
+    margin-top: .25rem;
+    color: var(--app-warn);
+    font-size: .8125rem;
+}
+
 .cell-actions {
     display: flex;
     gap: .4rem;
@@ -1261,6 +1268,23 @@ a.stat-card:focus-visible {
     color: var(--app-muted);
     font-size: .8125rem;
     white-space: nowrap;
+}
+
+/* A show's or artist's card: what it holds opens underneath, set in a little. */
+.show-card-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .5rem;
+    padding: 0 1.1rem .85rem;
+}
+
+.group-card-nested {
+    margin-left: 1.25rem;
+}
+
+.group-card-nested-2 {
+    margin-left: 2.5rem;
 }
 
 .group-card .table {
@@ -1424,6 +1448,24 @@ a.action-row-title .bi {
 
 .cover-grid {
     grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr));
+}
+
+/* The picture a title or artist has now, beside what it means. */
+.cover-now {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    margin-bottom: 1.25rem;
+}
+
+.cover-now .poster-card {
+    width: 8rem;
+    flex: none;
+}
+
+.cover-now .poster-card.shape-square img,
+.cover-now .poster-card.shape-square .poster-missing {
+    aspect-ratio: 1 / 1;
 }
 
 .cover-group-heading {

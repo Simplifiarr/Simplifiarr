@@ -5,7 +5,10 @@ public enum CoverKind
 {
     Album,
     Book,
-    Audiobook
+    Audiobook,
+
+    /// <summary>A music artist's own picture, shown on their page in Jellyfin.</summary>
+    Artist
 }
 
 /// <summary>How sure a found cover is the right one.</summary>
@@ -46,6 +49,9 @@ public sealed record CoverItem(
 
     /// <summary>An Audible id, from the title's tags or the "[B0...]" in its folder name.</summary>
     public string Asin { get; init; } = string.Empty;
+
+    /// <summary>Jellyfin's tag for the cover it shows now; empty when there is none.</summary>
+    public string CoverTag { get; init; } = string.Empty;
 }
 
 /// <summary>One cover that could be used.</summary>

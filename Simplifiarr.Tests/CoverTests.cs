@@ -32,6 +32,12 @@ internal sealed class FakeCoverWeb : HttpMessageHandler
 
     public List<string> Requests { get; } = [];
 
+    /// <summary>What /Artists/AlbumArtists lists.</summary>
+    public List<object> Artists { get; } = [];
+
+    /// <summary>Item id -> the cover tag Jellyfin keeps showing, whatever is saved or refreshed.</summary>
+    public Dictionary<string, string> Tags { get; } = [];
+
     /// <summary>Sites that answer "busy" to everything.</summary>
     public HashSet<string> Down { get; } = [];
 
@@ -73,9 +79,17 @@ internal sealed class FakeCoverWeb : HttpMessageHandler
                     Id = id,
                     Name = "Title",
                     Type = "MusicAlbum",
-                    ImageTags = Shown.Contains(id) ? new Dictionary<string, string> { ["Primary"] = "tag" } : []
+                    ImageTags =
+                        Tags.TryGetValue(id, out var tag) ? new Dictionary<string, string> { ["Primary"] = tag }
+                        : Shown.Contains(id) ? new Dictionary<string, string> { ["Primary"] = "tag" }
+                        : []
                 })
             });
+        }
+
+        if (parts is ["Artists", "AlbumArtists"])
+        {
+            return Send(new { Items = Artists });
         }
 
         if (parts is ["Items"])
@@ -575,6 +589,111 @@ public class CoverServiceTests : TempFolderTest
         Assert.Contains("library folder", CoverService.TargetFor(new CoverItem("b", CoverKind.Book, "Loose", "", "", null, loose, false), "image/jpeg", folders).WhyNot!);
         Assert.Contains("already has Cover.JPG", CoverService.TargetFor(Album("m", album), "image/jpeg", folders).WhyNot!);
         Assert.Contains("can't be reached", CoverService.TargetFor(Album("m", Path.Combine(Folder, "Gone")), "image/jpeg", folders).WhyNot!);
+    }
+
+    [TestMethod]
+    public async Task Your_own_picture_or_link_is_saved_in_the_titles_folder_like_a_found_cover()
+    {
+        var album = Path.Combine(Folder, "Library", "The Band", "Summer Lights");
+        Directory.CreateDirectory(album);
+        _web.ReadsFolder["m1"] = album;
+
+        var own = Jpeg(2000, 2000);
+        var result = await _covers.AddOwnAsync(Album("m1", album), own);
+
+        Assert.IsTrue(result.Done, result.Message);
+        Assert.AreEqual(Path.Combine(album, "folder.jpg"), result.SavedTo);
+        CollectionAssert.AreEqual(own, File.ReadAllBytes(result.SavedTo!));
+
+        var book = WriteFile(@"Library\Field Notes\Field Notes.epub");
+        _web.ReadsFolder["b1"] = Path.GetDirectoryName(book)!;
+        _web.Pages["https://pictures.test/mine.png"] = (Jpeg(1600, 2400), "image/jpeg");
+
+        var linked = await _covers.AddFromLinkAsync(new CoverItem("b1", CoverKind.Book, "Field Notes", "", "", null, book, false), " https://pictures.test/mine.png ");
+
+        Assert.IsTrue(linked.Done, linked.Message);
+        Assert.AreEqual(Path.Combine(Path.GetDirectoryName(book)!, "cover.jpg"), linked.SavedTo, "Named for what the picture is, not the link.");
+
+        var notALink = await _covers.AddFromLinkAsync(Album("m2", album), "file:///C:/secret.jpg");
+
+        Assert.IsFalse(notALink.Done);
+        Assert.IsFalse(_web.Requests.Any(request => request.Contains("secret")));
+
+        var notAPicture = await _covers.AddOwnAsync(Album("m3", album), "<html>"u8.ToArray());
+
+        Assert.IsFalse(notAPicture.Done);
+    }
+
+    [TestMethod]
+    public async Task A_title_with_a_cover_gets_it_replaced_in_its_folder()
+    {
+        var album = Path.Combine(Folder, "Library", "The Band", "Summer Lights");
+        Directory.CreateDirectory(album);
+        File.WriteAllBytes(Path.Combine(album, "folder.jpg"), [1, 2, 3]);
+        File.WriteAllBytes(Path.Combine(album, "cover.png"), [4, 5, 6]);
+        File.WriteAllBytes(Path.Combine(album, "back.jpg"), [7, 8, 9]);
+        _web.ReadsFolder["m1"] = album;
+
+        var option = Cover("https://covers.test/new.jpg");
+        var item = Album("m1", album) with { HasCover = true, CoverTag = "old" };
+
+        var result = (await _covers.AddAsync([(item, option)])).Single();
+
+        Assert.IsTrue(result.Done, result.Message);
+        CollectionAssert.AreEqual(_web.Pages[option.Url].Body, File.ReadAllBytes(Path.Combine(album, "folder.jpg")));
+        Assert.IsFalse(File.Exists(Path.Combine(album, "cover.png")), "The old cover picture goes, so Jellyfin can't keep showing it.");
+        Assert.IsTrue(File.Exists(Path.Combine(album, "back.jpg")), "Other pictures stay.");
+        Assert.IsEmpty(_web.Uploads);
+    }
+
+    [TestMethod]
+    public async Task A_replaced_cover_jellyfin_keeps_showing_the_old_one_for_is_given_to_it()
+    {
+        var album = Path.Combine(Folder, "Library", "The Band", "Summer Lights");
+        Directory.CreateDirectory(album);
+        File.WriteAllBytes(Path.Combine(album, "folder.jpg"), [1, 2, 3]);
+        _web.Tags["m1"] = "old";
+
+        var result = (await _covers.AddAsync([(Album("m1", album) with { HasCover = true, CoverTag = "old" }, Cover("https://covers.test/new.jpg"))])).Single();
+
+        Assert.IsTrue(result.Done, result.Message);
+        CollectionAssert.AreEqual(new[] { "m1" }, _web.Uploads, "Still the old one after the wait: given to Jellyfin directly.");
+        Assert.Contains("given to Jellyfin too", result.Message);
+    }
+
+    [TestMethod]
+    public async Task An_artist_picture_is_found_on_deezer_and_given_to_jellyfin()
+    {
+        _web.Artists.Add(new { Id = "a1", Name = "The Band", Type = "MusicArtist", Path = @"X:\Jellyfin\metadata\artists\The Band", ImageTags = new Dictionary<string, string>() });
+
+        var artist = (await _covers.AllAsync(CoverKind.Artist)).Single();
+
+        Assert.AreEqual(CoverKind.Artist, artist.Kind);
+        Assert.AreEqual("The Band", artist.Creator, "An artist sits with their own albums.");
+        Assert.IsFalse(artist.HasCover);
+
+        _web.Json(new Uri(CoverService.DeezerArtistUrl("The Band")).AbsoluteUri, """
+            {"data":[
+              {"name":"The Band","picture_xl":"https://cdn.deezer.test/images/artist/abc/1000x1000.jpg","picture_big":"https://cdn.deezer.test/images/artist/abc/500x500.jpg"},
+              {"name":"The Band","picture_xl":"https://cdn.deezer.test/images/artist//1000x1000.jpg"},
+              {"name":"The Band Official","picture_xl":"https://cdn.deezer.test/images/artist/def/1000x1000.jpg"},
+              {"name":"The Bandits","picture_xl":"https://cdn.deezer.test/images/artist/jkl/1000x1000.jpg"},
+              {"name":"Cooking Show","picture_xl":"https://cdn.deezer.test/images/artist/ghi/1000x1000.jpg"}
+            ]}
+            """);
+
+        var found = await _covers.FindAsync(artist);
+
+        Assert.AreEqual("https://cdn.deezer.test/images/artist/abc/1000x1000.jpg", found.Best!.Url);
+        Assert.AreEqual(CoverMatch.Close, found.Best.Match);
+        Assert.HasCount(2, found.Options, "Not the one without a picture, nor other names altogether.");
+        Assert.AreEqual(CoverMatch.Unsure, found.Options[1].Match);
+
+        var result = await _covers.AddOwnAsync(artist, Jpeg(1200, 1200));
+
+        Assert.IsTrue(result.Done, result.Message);
+        Assert.IsNull(result.SavedTo, "Nothing is written in Jellyfin's own folders.");
+        CollectionAssert.AreEqual(new[] { "a1" }, _web.Uploads);
     }
 
     [TestMethod]

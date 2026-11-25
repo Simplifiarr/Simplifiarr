@@ -5,6 +5,7 @@
 @using Simplifiarr.Core.Services
 
 @inject IIgnoredItemsService IgnoredItemsService
+@inject ICopiesService Copies
 
 <PageTitle>Ignored - Simplifiarr</PageTitle>
 
@@ -15,6 +16,42 @@
 {
     <div class="alert alert-info">
         @_statusMessage
+    </div>
+}
+
+@if (Copies.KeptApart.Count > 0)
+{
+    <div class="group-card">
+        <div class="group-card-header">
+            <div class="group-card-title">Kept apart</div>
+            <div class="group-card-meta">Different shows or releases with the same names: Copies doesn't compare their episodes or songs</div>
+        </div>
+
+        <div class="table-scroll">
+            <table class="table table-sm">
+                <tbody>
+                    @foreach (var apart in Copies.KeptApart)
+                    {
+                        <tr>
+                            <td>
+                                <div class="file-name">@apart.Title</div>
+
+                                @foreach (var folder in apart.Folders)
+                                {
+                                    <div class="cell-note">@folder</div>
+                                }
+                            </td>
+
+                            <td class="text-end">
+                                <button type="button" class="btn btn-secondary btn-sm" @onclick="() => UndoApart(apart)">
+                                    Compare again
+                                </button>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
     </div>
 }
 
@@ -226,6 +263,14 @@ else
 
     private void ResetPaging() =>
         _shown = PageSize;
+
+    private void UndoApart(KeptApart apart)
+    {
+        Copies.UndoKeptApart(apart);
+
+        _statusMessage =
+            $"\"{apart.Title}\": those folders are compared again from the next Copies check.";
+    }
 
     private void Unignore(IgnoredItem item)
     {

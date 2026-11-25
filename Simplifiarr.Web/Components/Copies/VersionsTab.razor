@@ -65,14 +65,83 @@ else
         <EmptyState Icon="funnel" Text="No titles match that filter." />
     }
 
-    @foreach (var group in Filtered.Take(_shown))
+    @foreach (var (block, group, level) in Rows)
     {
-        <div class="group-card" @key="group.Identity">
+        if (block is not null)
+        {
+            var open = _open.Contains(block.Key);
+            var confirmingApart = _confirmApart == block.Key;
+            var isMusic = block.Type == MediaType.Music;
+
+            <div class="group-card @Indent(level)" @key="@("block:" + block.Key)">
+                <div class="group-card-header">
+                    <div>
+                        <div class="group-card-title">
+                            @block.Title
+
+                            @if (_type is null && level == 0)
+                            {
+                                <span class="pill ms-1">@TypeLabel(block.Type)</span>
+                            }
+                        </div>
+
+                        @foreach (var folder in block.Folders)
+                        {
+                            <div class="cell-note">@folder</div>
+                        }
+                    </div>
+
+                    <div class="group-card-meta">
+                        @Contents(block) · @SizeFormatter.FormatBytes(block.ReclaimableBytes) could be freed
+                    </div>
+                </div>
+
+                <div class="show-card-actions">
+                    <button type="button" class="btn btn-secondary btn-sm" aria-expanded="@open" @onclick="() => Toggle(block.Key)">
+                        @(open ? "Hide " : "Show ")@(block.Children.Count > 0 ? "albums" : isMusic ? "songs" : "episodes")
+                    </button>
+
+                    @if (block.Folders.Count > 1)
+                    {
+                        if (confirmingApart)
+                        {
+                            <span class="cell-note">
+                                @(isMusic
+                                    ? "These are different releases (a single and its album, say)? Their songs stop being compared."
+                                    : "These folders hold different shows with the same name? Their episodes stop being compared.")
+                            </span>
+
+                            <button type="button" class="btn btn-primary btn-sm" disabled="@Busy" @onclick="() => KeepApart(block)">
+                                @(isMusic ? "Keep apart" : "Different shows")
+                            </button>
+
+                            <button type="button" class="btn btn-secondary btn-sm" @onclick="() => _confirmApart = null">
+                                Cancel
+                            </button>
+                        }
+                        else
+                        {
+                            <button type="button"
+                                    class="btn btn-outline-secondary btn-sm"
+                                    title="@(isMusic ? "A single and its album, say: stop comparing their songs." : "A remake and the original, say: stop comparing their episodes.") Undo it on the Ignored page."
+                                    disabled="@Busy"
+                                    @onclick="() => _confirmApart = block.Key">
+                                @(isMusic ? "Not the same album" : "Not the same show")
+                            </button>
+                        }
+                    }
+                </div>
+            </div>
+
+            continue;
+        }
+
+        <div class="group-card @Indent(level)" @key="group!.Identity">
             <div class="group-card-header">
                 <div class="group-card-title">
-                    @group.DisplayTitle
+                    @(level > 0 ? NestedLabel(group) : group.DisplayTitle)
 
-                    @if (_type is null)
+                    @if (_type is null && level == 0)
                     {
                         <span class="pill ms-1">@TypeLabel(group.MediaType)</span>
                     }
@@ -118,6 +187,11 @@ else
                                         }
                                     </div>
                                     <div class="cell-note">@Path.GetDirectoryName(version.Path)</div>
+
+                                    @if (_rowProblem is { } problem && string.Equals(problem.Path, version.Path, StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        <div class="cell-problem" role="alert">Not moved: @problem.Text</div>
+                                    }
                                 </td>
 
                                 <td>
@@ -173,10 +247,10 @@ else
         </div>
     }
 
-    @if (Filtered.Count > _shown)
+    @if (Blocks.Count > _shown)
     {
         <button type="button" class="btn btn-secondary" @onclick="() => _shown += PageSize">
-            Show @Math.Min(PageSize, Filtered.Count - _shown) more (@(Filtered.Count - _shown) left)
+            Show @Math.Min(PageSize, Blocks.Count - _shown) more (@(Blocks.Count - _shown) left)
         </button>
     }
 }
@@ -209,7 +283,192 @@ else
     private bool _working;
     private string _status = string.Empty;
 
+    // Why the last Remove didn't happen, shown on that file's own row.
+    private (string Path, string Text)? _rowProblem;
+
     private bool Busy => _working || IsScanning;
+
+    // Episodes are grouped under their show, songs under their artist and
+    // album; the folders tell two things with the same name apart.
+    private readonly HashSet<string> _open = new(StringComparer.Ordinal);
+    private string? _confirmApart;
+
+    private sealed class Block
+    {
+        public required string Key { get; init; }
+
+        public required string Title { get; init; }
+
+        public required MediaType Type { get; init; }
+
+        public List<string> Folders { get; init; } = [];
+
+        public List<CopyVersionGroup> Groups { get; init; } = [];
+
+        public List<Block> Children { get; init; } = [];
+
+        public long ReclaimableBytes =>
+            Groups.Sum(group => group.ReclaimableBytes) + Children.Sum(child => child.ReclaimableBytes);
+
+        public int TitleCount => Groups.Count + Children.Sum(child => child.TitleCount);
+    }
+
+    // One card each: a show, an artist, or any other title.
+    private List<(Block? Block, CopyVersionGroup? Group)> Blocks =>
+        Filtered
+            .Where(group => group.MediaType == MediaType.TvEpisode)
+            .GroupBy(group => "show:" + FoldersKey(group), StringComparer.Ordinal)
+            .Select(episodes => new Block
+            {
+                Key = episodes.Key,
+                Title = ShowTitle(episodes.First()),
+                Type = MediaType.TvEpisode,
+                Folders = LibraryFolders(episodes.First()),
+                Groups = InOrder(episodes)
+            })
+            .Concat(
+                Filtered
+                    .Where(group => group.MediaType == MediaType.Music)
+                    .GroupBy(group => "artist:" + (group.Author ?? string.Empty).Trim().ToLowerInvariant(), StringComparer.Ordinal)
+                    .Select(songs => new Block
+                    {
+                        Key = songs.Key,
+                        Title = songs.First().Author is { Length: > 0 } artist ? artist : "Unknown artist",
+                        Type = MediaType.Music,
+                        Children =
+                            songs
+                                .GroupBy(song => songs.Key + "|album:" + FoldersKey(song), StringComparer.Ordinal)
+                                .Select(album => new Block
+                                {
+                                    Key = album.Key,
+                                    Title = string.Join(" + ", LibraryFolders(album.First()).Select(folder => Path.GetFileName(folder))),
+                                    Type = MediaType.Music,
+                                    Folders = LibraryFolders(album.First()),
+                                    Groups = InOrder(album)
+                                })
+                                .OrderByDescending(album => album.ReclaimableBytes)
+                                .ToList()
+                    }))
+            .Select(block => ((Block?)block, (CopyVersionGroup?)null))
+            .Concat(
+                Filtered
+                    .Where(group => group.MediaType is not (MediaType.TvEpisode or MediaType.Music))
+                    .Select(group => ((Block?)null, (CopyVersionGroup?)group)))
+            .OrderByDescending(item => item.Item1?.ReclaimableBytes ?? item.Item2!.ReclaimableBytes)
+            .ToList();
+
+    private IEnumerable<(Block? Block, CopyVersionGroup? Group, int Level)> Rows =>
+        Blocks
+            .Take(_shown)
+            .SelectMany(item => item.Block is { } block ? RowsOf(block, 0) : [((Block?)null, item.Group, 0)]);
+
+    private IEnumerable<(Block? Block, CopyVersionGroup? Group, int Level)> RowsOf(Block block, int level)
+    {
+        yield return (block, null, level);
+
+        if (!_open.Contains(block.Key))
+        {
+            yield break;
+        }
+
+        foreach (var child in block.Children)
+        {
+            foreach (var row in RowsOf(child, level + 1))
+            {
+                yield return row;
+            }
+        }
+
+        foreach (var group in block.Groups)
+        {
+            yield return (null, group, level + 1);
+        }
+    }
+
+    private static List<CopyVersionGroup> InOrder(IEnumerable<CopyVersionGroup> groups) =>
+        groups
+            .OrderBy(group => group.Season ?? int.MaxValue)
+            .ThenBy(group => group.Episode ?? int.MaxValue)
+            .ThenBy(group => group.Title, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+    // A show's own folders, or a song's album folders.
+    private static List<string> LibraryFolders(CopyVersionGroup group) =>
+        group.Versions
+            .Where(version => version.InLibrary)
+            .Select(version => group.MediaType == MediaType.Music
+                ? CopiesService.AlbumFolderOf(version.Path)
+                : CopiesService.ShowFolderOf(version.Path))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(folder => folder, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+    private static string FoldersKey(CopyVersionGroup group) =>
+        LibraryFolders(group) is { Count: > 0 } folders
+            ? string.Join("|", folders).ToLowerInvariant()
+            : ShowTitle(group).ToLowerInvariant();
+
+    // A daily show's title carries the date: "Show - 2026-11-16".
+    private static string ShowTitle(CopyVersionGroup group) =>
+        group.MediaType == MediaType.TvEpisode && group.Season is null &&
+        group.Title.LastIndexOf(" - ", StringComparison.Ordinal) is > 0 and var dash
+            ? group.Title[..dash]
+            : group.Title;
+
+    private static string NestedLabel(CopyVersionGroup group) =>
+        group.MediaType switch
+        {
+            MediaType.TvEpisode when group.Season is not null && group.Episode is not null => $"Season {group.Season} · Episode {group.Episode}",
+            MediaType.Music => group.Title,
+            _ => group.DisplayTitle
+        };
+
+    private static string Contents(Block block) =>
+        block.Children.Count > 0
+            ? $"{Count(block.TitleCount, "song")} on {Count(block.Children.Count, "album")}"
+            : Count(block.Groups.Count, block.Type == MediaType.Music ? "song" : "episode");
+
+    private static string? Indent(int level) =>
+        level switch
+        {
+            0 => null,
+            1 => "group-card-nested",
+            _ => "group-card-nested-2"
+        };
+
+    private static string Count(int count, string what) =>
+        $"{count} {what}{(count == 1 ? string.Empty : "s")}";
+
+    private void Toggle(string key)
+    {
+        if (!_open.Remove(key))
+        {
+            _open.Add(key);
+        }
+    }
+
+    private async Task KeepApart(Block block)
+    {
+        if (Busy)
+        {
+            return;
+        }
+
+        var before = Result.Versions.Count(group => group.MediaType == block.Type);
+
+        Copies.KeepApart(block.Title, block.Folders);
+
+        var gone = before - Result.Versions.Count(group => group.MediaType == block.Type);
+        var what = block.Type == MediaType.Music ? "song" : "episode";
+
+        _confirmApart = null;
+        _status =
+            $"\"{block.Title}\": those folders are now kept apart" +
+            (gone > 0 ? $", so {Count(gone, what)} no longer {(gone == 1 ? "shows" : "show")} here." : ".") +
+            " Undo it on the Ignored page.";
+
+        await OnChanged.InvokeAsync();
+    }
 
     private List<CopyVersionGroup> Filtered =>
         Result.Versions
@@ -260,6 +519,8 @@ else
         {
             var result = await Copies.RemoveVersionAsync(group, version);
 
+            _rowProblem = result.Done > 0 ? null : (version.Path, result.Error ?? string.Join(" ", result.Skipped));
+
             _status =
                 result.Done > 0
                     ? $"Moved \"{version.FileName}\" to Quarantine. Delete it there to free {SizeFormatter.FormatBytes(version.SizeBytes)}, or restore it if you change your mind." +
@@ -271,6 +532,7 @@ else
         catch (Exception exception)
         {
             _status = $"Couldn't move \"{version.FileName}\" to Quarantine: {exception.Message}";
+            _rowProblem = (version.Path, exception.Message);
         }
         finally
         {

@@ -568,6 +568,13 @@ public class JellyfinClient : IJellyfinClient
                 _ => "AudioBook"
             };
 
+        // Artists aren't in a library's folders: Jellyfin lists the ones
+        // albums are credited to on their own.
+        var list =
+            kind == Models.CoverKind.Artist
+                ? "/Artists/AlbumArtists?Fields=Path,ProviderIds"
+                : $"/Items?Recursive=true&IncludeItemTypes={type}&Fields=Path,ProviderIds,People,ProductionYear";
+
         var items = new List<Models.CoverItem>();
 
         for (var start = 0; ; start += PageSize)
@@ -575,8 +582,7 @@ public class JellyfinClient : IJellyfinClient
             using var document =
                 await SendAsync(
                     HttpMethod.Get,
-                    $"/Items?Recursive=true&IncludeItemTypes={type}&Fields=Path,ProviderIds,People,ProductionYear" +
-                    $"&SortBy=SortName&SortOrder=Ascending&EnableTotalRecordCount=false&StartIndex={start}&Limit={PageSize}");
+                    $"{list}&SortBy=SortName&SortOrder=Ascending&EnableTotalRecordCount=false&StartIndex={start}&Limit={PageSize}");
 
             if (document is null ||
                 !document.RootElement.TryGetProperty("Items", out var array) ||
@@ -606,22 +612,44 @@ public class JellyfinClient : IJellyfinClient
         return items;
     }
 
-    public async Task<IReadOnlySet<string>> WithCoverAsync(
+    public async Task<IReadOnlyDictionary<string, string>> CoverTagsAsync(
         IReadOnlyCollection<string> itemIds)
     {
-        var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var tags = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var batch in itemIds.Chunk(IdsPerRequest))
         {
-            var page =
-                await GetPosterItemsAsync(
+            using var document =
+                await SendAsync(
+                    HttpMethod.Get,
                     $"/Items?Ids={string.Join(',', batch.Select(Uri.EscapeDataString))}&EnableTotalRecordCount=false");
 
-            found.UnionWith(page.Items.Where(item => item.HasPoster).Select(item => item.Id));
+            if (document is null ||
+                !document.RootElement.TryGetProperty("Items", out var array) ||
+                array.ValueKind != JsonValueKind.Array)
+            {
+                continue;
+            }
+
+            foreach (var element in array.EnumerateArray())
+            {
+                if (Text(element, "Id") is { Length: > 0 } id && CoverTagOf(element) is { Length: > 0 } tag)
+                {
+                    tags[id] = tag;
+                }
+            }
         }
 
-        return found;
+        return tags;
     }
+
+    private static string CoverTagOf(JsonElement element) =>
+        element.TryGetProperty("ImageTags", out var tags) &&
+        tags.ValueKind == JsonValueKind.Object &&
+        tags.TryGetProperty("Primary", out var tag) &&
+        tag.ValueKind == JsonValueKind.String
+            ? tag.GetString() ?? string.Empty
+            : string.Empty;
 
     public async Task RefreshItemAsync(
         string itemId)
@@ -683,16 +711,15 @@ public class JellyfinClient : IJellyfinClient
                     .ToList()
                 : [];
 
+        // An artist is their own creator, so they sit with their albums.
         var creator =
-            new[] { Text(element, "AlbumArtist") }
+            new[] { kind == Models.CoverKind.Artist ? name : Text(element, "AlbumArtist") }
                 .Concat(people)
                 .Select(CoverNames.UsableCreator)
                 .FirstOrDefault(candidate => candidate.Length > 0) ?? string.Empty;
 
-        var hasCover =
-            element.TryGetProperty("ImageTags", out var tags) &&
-            tags.ValueKind == JsonValueKind.Object &&
-            tags.TryGetProperty("Primary", out _);
+        var coverTag = CoverTagOf(element);
+        var hasCover = coverTag.Length > 0;
 
         var isbn = ProviderId(providerIds, "ISBN");
 
@@ -721,7 +748,8 @@ public class JellyfinClient : IJellyfinClient
             MusicBrainzReleaseGroup = ProviderId(providerIds, "MusicBrainzReleaseGroup"),
             MusicBrainzRelease = ProviderId(providerIds, "MusicBrainzAlbum"),
             Isbn = isbn,
-            Asin = kind == Models.CoverKind.Audiobook ? asin : string.Empty
+            Asin = kind == Models.CoverKind.Audiobook ? asin : string.Empty,
+            CoverTag = coverTag
         };
     }
 

@@ -43,4 +43,17 @@ public interface ICopiesService
 
     /// <summary>Stops listing this file as a version of the title.</summary>
     void Ignore(CopyVersionGroup group, CopyFile version);
+
+    /// <summary>Show and album folders kept apart.</summary>
+    IReadOnlyList<KeptApart> KeptApart { get; }
+
+    /// <summary>
+    /// These show or album folders hold different things with the same
+    /// names: their episodes or songs stop being listed as versions of each
+    /// other, straight away.
+    /// </summary>
+    void KeepApart(string title, IReadOnlyCollection<string> folders);
+
+    /// <summary>Compares them again from the next check.</summary>
+    void UndoKeptApart(KeptApart entry);
 }

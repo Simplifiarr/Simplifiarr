@@ -118,6 +118,20 @@ public class CopyVersionGroup
         };
 }
 
+/// <summary>
+/// Show or album folders you said hold different things with the same
+/// names: a remake and the original, or a single and its album. Their
+/// episodes or songs are never versions of each other.
+/// </summary>
+public class KeptApart
+{
+    public string Title { get; set; } = string.Empty;
+
+    public List<string> Folders { get; set; } = [];
+
+    public DateTime MarkedUtc { get; set; }
+}
+
 /// <summary>What one Copies scan found, across every drive at once.</summary>
 public class CopiesScanResult
 {

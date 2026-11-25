@@ -224,14 +224,17 @@ public interface IJellyfinClient
         int otherIndex);
 
     /// <summary>
-    /// Every album, book or audiobook in Jellyfin, with what helps find its
-    /// cover (artist or author, ids, where it is).
+    /// Every album, book, audiobook or album artist in Jellyfin, with what
+    /// helps find its cover (artist or author, ids, where it is).
     /// </summary>
     Task<IReadOnlyList<Models.CoverItem>> GetCoverItemsAsync(
         Models.CoverKind kind);
 
-    /// <summary>Which of these items Jellyfin shows a cover for now.</summary>
-    Task<IReadOnlySet<string>> WithCoverAsync(
+    /// <summary>
+    /// The cover each of these items has now, as Jellyfin's tag for it
+    /// (which changes when the picture does); items without one are left out.
+    /// </summary>
+    Task<IReadOnlyDictionary<string, string>> CoverTagsAsync(
         IReadOnlyCollection<string> itemIds);
 
     /// <summary>
