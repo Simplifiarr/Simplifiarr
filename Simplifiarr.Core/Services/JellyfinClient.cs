@@ -555,6 +555,176 @@ public class JellyfinClient : IJellyfinClient
                 null);
     }
 
+    // -------------------------------------------------------------- Covers
+
+    public async Task<IReadOnlyList<Models.CoverItem>> GetCoverItemsAsync(
+        Models.CoverKind kind)
+    {
+        var type =
+            kind switch
+            {
+                Models.CoverKind.Album => "MusicAlbum",
+                Models.CoverKind.Book => "Book",
+                _ => "AudioBook"
+            };
+
+        var items = new List<Models.CoverItem>();
+
+        for (var start = 0; ; start += PageSize)
+        {
+            using var document =
+                await SendAsync(
+                    HttpMethod.Get,
+                    $"/Items?Recursive=true&IncludeItemTypes={type}&Fields=Path,ProviderIds,People,ProductionYear" +
+                    $"&SortBy=SortName&SortOrder=Ascending&EnableTotalRecordCount=false&StartIndex={start}&Limit={PageSize}");
+
+            if (document is null ||
+                !document.RootElement.TryGetProperty("Items", out var array) ||
+                array.ValueKind != JsonValueKind.Array)
+            {
+                break;
+            }
+
+            var count = 0;
+
+            foreach (var element in array.EnumerateArray())
+            {
+                count++;
+
+                if (CoverItemOf(element, kind) is { } item)
+                {
+                    items.Add(item);
+                }
+            }
+
+            if (count < PageSize)
+            {
+                break;
+            }
+        }
+
+        return items;
+    }
+
+    public async Task<IReadOnlySet<string>> WithCoverAsync(
+        IReadOnlyCollection<string> itemIds)
+    {
+        var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var batch in itemIds.Chunk(IdsPerRequest))
+        {
+            var page =
+                await GetPosterItemsAsync(
+                    $"/Items?Ids={string.Join(',', batch.Select(Uri.EscapeDataString))}&EnableTotalRecordCount=false");
+
+            found.UnionWith(page.Items.Where(item => item.HasPoster).Select(item => item.Id));
+        }
+
+        return found;
+    }
+
+    public async Task RefreshItemAsync(
+        string itemId)
+    {
+        using var _ =
+            await SendRawAsync(
+                HttpMethod.Post,
+                $"/Items/{Uri.EscapeDataString(itemId)}/Refresh?Recursive=false&MetadataRefreshMode=Default" +
+                "&ImageRefreshMode=Default&ReplaceAllMetadata=false&ReplaceAllImages=false",
+                null);
+    }
+
+    public async Task<IReadOnlyList<string>> GetLibraryFoldersAsync()
+    {
+        using var document =
+            await SendAsync(HttpMethod.Get, "/Library/VirtualFolders");
+
+        if (document is null ||
+            document.RootElement.ValueKind != JsonValueKind.Array)
+        {
+            return [];
+        }
+
+        return document.RootElement
+            .EnumerateArray()
+            .Where(folder => folder.TryGetProperty("Locations", out var locations) && locations.ValueKind == JsonValueKind.Array)
+            .SelectMany(folder => folder.GetProperty("Locations").EnumerateArray())
+            .Where(location => location.ValueKind == JsonValueKind.String)
+            .Select(location => location.GetString() ?? string.Empty)
+            .Where(location => location.Length > 0)
+            .ToList();
+    }
+
+    private static Models.CoverItem? CoverItemOf(
+        JsonElement element,
+        Models.CoverKind kind)
+    {
+        var id = Text(element, "Id");
+
+        if (id.Length == 0)
+        {
+            return null;
+        }
+
+        var path = Text(element, "Path");
+        var name = Text(element, "Name");
+
+        var providerIds =
+            element.TryGetProperty("ProviderIds", out var ids) && ids.ValueKind == JsonValueKind.Object
+                ? ids
+                : default;
+
+        // The artist, or the first author that is fine to search with.
+        var people =
+            element.TryGetProperty("People", out var list) && list.ValueKind == JsonValueKind.Array
+                ? list.EnumerateArray()
+                    .Where(person => Text(person, "Type") is "Author" or "Writer")
+                    .Select(person => Text(person, "Name"))
+                    .ToList()
+                : [];
+
+        var creator =
+            new[] { Text(element, "AlbumArtist") }
+                .Concat(people)
+                .Select(CoverNames.UsableCreator)
+                .FirstOrDefault(candidate => candidate.Length > 0) ?? string.Empty;
+
+        var hasCover =
+            element.TryGetProperty("ImageTags", out var tags) &&
+            tags.ValueKind == JsonValueKind.Object &&
+            tags.TryGetProperty("Primary", out _);
+
+        var isbn = ProviderId(providerIds, "ISBN");
+
+        if (kind == Models.CoverKind.Book && !CoverNames.IsIsbn(isbn))
+        {
+            isbn = CoverNames.IsbnIn(name + " " + path);
+        }
+
+        var asin = ProviderId(providerIds, "Audible");
+
+        if (kind == Models.CoverKind.Audiobook && asin.Length == 0)
+        {
+            asin = CoverNames.AsinIn(path);
+        }
+
+        return new Models.CoverItem(
+            id,
+            kind,
+            name,
+            creator,
+            kind == Models.CoverKind.Audiobook ? Text(element, "Album") : string.Empty,
+            Number(element, "ProductionYear") is { } year and > 1000 ? (int)year : null,
+            path,
+            hasCover)
+        {
+            MusicBrainzReleaseGroup = ProviderId(providerIds, "MusicBrainzReleaseGroup"),
+            MusicBrainzRelease = ProviderId(providerIds, "MusicBrainzAlbum"),
+            Isbn = isbn,
+            Asin = kind == Models.CoverKind.Audiobook ? asin : string.Empty
+        };
+    }
+
     private async Task<JellyfinPosterPage> GetPosterItemsAsync(
         string pathAndQuery)
     {

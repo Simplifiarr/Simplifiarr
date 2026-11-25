@@ -1,0 +1,23 @@
+@using Simplifiarr.Core.Models
+
+@* How sure a found cover is: Exact (by an id), Close (by name), Check (something differs). *@
+
+<span class="pill @Class" title="@Title">@Label</span>
+
+@code
+{
+    [Parameter, EditorRequired]
+    public CoverMatch Match { get; set; }
+
+    private string Label => Match switch { CoverMatch.Exact => "Exact", CoverMatch.Close => "Close", _ => "Check" };
+
+    private string Class => Match switch { CoverMatch.Exact => "pill-ok", CoverMatch.Close => "", _ => "pill-warn" };
+
+    private string Title =>
+        Match switch
+        {
+            CoverMatch.Exact => "Found by an id this title already has",
+            CoverMatch.Close => "Found by name; the name and author or artist agree",
+            _ => "Found by name, but something differs. Have a look before adding it"
+        };
+}

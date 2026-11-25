@@ -23,6 +23,7 @@ public enum HistoryActionType
     SeasonMerged,
     MusicTidied,
     MusicConverted,
-    MusicTagged
+    MusicTagged,
+    CoverAdded
 }
 

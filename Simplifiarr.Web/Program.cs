@@ -140,6 +140,13 @@ builder.Services.AddSingleton<ISupportBundleService, SupportBundleService>();
 builder.Services.AddSingleton<IMusicCleanupService, MusicCleanupService>();
 builder.Services.AddSingleton<IMusicConvertService, MusicConvertService>();
 builder.Services.AddHttpClient<IMusicBrainzClient, MusicBrainzClient>();
+builder.Services.AddHttpClient(nameof(CoverService));
+builder.Services.AddSingleton<ICoverService>(services =>
+    new CoverService(
+        services.GetRequiredService<IHttpClientFactory>().CreateClient(nameof(CoverService)),
+        services.GetRequiredService<IJellyfinClient>(),
+        services.GetRequiredService<IHistoryService>(),
+        $"Simplifiarr/{services.GetRequiredService<IUpdateService>().CurrentVersion} ( https://github.com/{UpdateService.Repository} )"));
 
 var app = builder.Build();
 

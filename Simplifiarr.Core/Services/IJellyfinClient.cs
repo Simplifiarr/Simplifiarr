@@ -222,6 +222,27 @@ public interface IJellyfinClient
         string imageType,
         int index,
         int otherIndex);
+
+    /// <summary>
+    /// Every album, book or audiobook in Jellyfin, with what helps find its
+    /// cover (artist or author, ids, where it is).
+    /// </summary>
+    Task<IReadOnlyList<Models.CoverItem>> GetCoverItemsAsync(
+        Models.CoverKind kind);
+
+    /// <summary>Which of these items Jellyfin shows a cover for now.</summary>
+    Task<IReadOnlySet<string>> WithCoverAsync(
+        IReadOnlyCollection<string> itemIds);
+
+    /// <summary>
+    /// Asks Jellyfin to look at one item again now, pictures included,
+    /// without replacing anything it already has.
+    /// </summary>
+    Task RefreshItemAsync(
+        string itemId);
+
+    /// <summary>The folders Jellyfin's libraries are made of.</summary>
+    Task<IReadOnlyList<string>> GetLibraryFoldersAsync();
 }
 
 /// <summary>A movie or show as one Jellyfin user sees it.</summary>

@@ -26,11 +26,12 @@ public static class PictureTypes
 
     private static readonly string[] Titles = ["Movie", "Series", "BoxSet"];
     private static readonly string[] TitlesAndSeasons = ["Movie", "Series", "BoxSet", "Season"];
+    private static readonly string[] Everything = ["Movie", "Series", "BoxSet", "Season", "MusicAlbum", "Book", "AudioBook"];
 
     public static readonly IReadOnlyList<PictureType> All =
     [
         new(Poster, "Poster", "folder.jpg", "poster", false,
-            "The main picture everywhere.", TitlesAndSeasons),
+            "The main picture everywhere.", Everything),
         new(Backdrop, "Backdrop", "backdrop.jpg", "wide", true,
             "The big picture behind the details page. Some apps rotate through several.", Titles),
         new("Logo", "Logo", "logo.png", "logo", false,

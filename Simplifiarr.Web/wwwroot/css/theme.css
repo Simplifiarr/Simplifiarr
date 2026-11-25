@@ -1420,6 +1420,37 @@ a.action-row-title .bi {
     font-size: 1.6rem;
 }
 
+/* Covers: albums and audiobooks are square; books keep the poster shape. */
+
+.cover-grid {
+    grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr));
+}
+
+.cover-group-heading {
+    display: flex;
+    align-items: baseline;
+    gap: .5rem;
+    margin: 1.5rem 0 .75rem;
+    font-size: 1.1rem;
+    font-weight: 600;
+}
+
+.cover-group-heading:first-of-type {
+    margin-top: .5rem;
+}
+
+.cover-card {
+    display: flex;
+    flex-direction: column;
+    gap: .3rem;
+    min-width: 0;
+}
+
+.shape-square .poster-card img,
+.shape-square .poster-missing {
+    aspect-ratio: 1 / 1;
+}
+
 .poster-detail {
     display: flex;
     flex-wrap: wrap;

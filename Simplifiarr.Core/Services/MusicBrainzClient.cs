@@ -156,18 +156,30 @@ public sealed class MusicBrainzClient : IMusicBrainzClient
                 await Task.Delay(wait);
             }
 
-            _lastRequestUtc = DateTime.UtcNow;
-
-            using var response = await _http.GetAsync(Api + path);
-
-            if (!response.IsSuccessStatusCode)
+            // When it is busy it says so (503); waiting a little and asking
+            // again usually works.
+            for (var attempt = 1; ; attempt++)
             {
-                AppLog.Warn($"MusicBrainz answered {(int)response.StatusCode} for {path.Split('?')[0]}.");
+                _lastRequestUtc = DateTime.UtcNow;
 
-                return null;
+                using var response = await _http.GetAsync(Api + path);
+
+                if (response.StatusCode == System.Net.HttpStatusCode.ServiceUnavailable && attempt < 3)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(2 * attempt));
+
+                    continue;
+                }
+
+                if (!response.IsSuccessStatusCode)
+                {
+                    AppLog.Warn($"MusicBrainz answered {(int)response.StatusCode} for {path.Split('?')[0]}.");
+
+                    return null;
+                }
+
+                return JsonDocument.Parse(await response.Content.ReadAsStringAsync());
             }
-
-            return JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         }
         catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or JsonException)
         {

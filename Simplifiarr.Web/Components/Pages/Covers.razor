@@ -1,0 +1,686 @@
+@page "/covers"
+@page "/covers/{Tab}"
+@rendermode InteractiveServer
+@implements IDisposable
+
+@using Simplifiarr.Core.Models
+@using Simplifiarr.Core.Services
+
+@inject ICoverService CoverService
+@inject ISettingsService SettingsService
+@inject NavigationManager Navigation
+
+<PageTitle>Covers - Simplifiarr</PageTitle>
+
+@if (_open is null)
+{
+    <PageHeader Title="Covers"
+                Subtitle="Albums, books and audiobooks Jellyfin shows without a cover. Each gets the best match found online; nothing is added until you say.">
+        @if (_isSetUp && CoverService.SkippedCount > 0)
+        {
+            <button type="button" class="btn btn-secondary" disabled="@_isAdding" @onclick="ShowSkippedAsync">
+                <i class="bi bi-eye" aria-hidden="true"></i>
+                Show skipped (@CoverService.SkippedCount)
+            </button>
+        }
+    </PageHeader>
+
+    <details class="mb-3">
+        <summary>Where covers come from, and where they go</summary>
+
+        <div class="mt-2 text-muted">
+            <p class="mb-2">
+                <strong>Audiobooks</strong> come from Audible, by the Audible id in the folder name when there is one
+                ("Title [B0...]"), otherwise by title and author. <strong>Albums</strong> come from iTunes (up to 3000
+                pixels) and Deezer (1000 pixels), by artist and album, and from the Cover Art Archive when Jellyfin knows
+                the album's MusicBrainz id. <strong>Books</strong> come from Open Library, by ISBN or by title and author.
+                Jellyfin's own picture search is asked too, for books.
+            </p>
+            <p class="mb-2">
+                <strong>Exact</strong> means found by an id the title already has. <strong>Close</strong> means the name and
+                author or artist agree. <strong>Check</strong> means something differs, or there was no author or artist to
+                compare. Each cover is fetched at the full size the site has; anything under 1000 pixels is marked small.
+                "Add every sure match" adds only exact and close covers that aren't small; the rest are yours to look at.
+            </p>
+            <p class="mb-0">
+                A cover is saved in the title's own folder, as cover.jpg for a book and folder.jpg for an album or
+                audiobook (the names Jellyfin reads), then Jellyfin is asked to pick it up. When the folder holds other
+                titles, already has a cover picture, or Jellyfin doesn't pick it up, the cover is given to Jellyfin
+                directly. Nothing already there is replaced.
+            </p>
+        </div>
+    </details>
+
+    @if (!_isSetUp)
+    {
+        <div class="alert alert-warning">
+            Jellyfin isn't set up yet. <a href="settings">Add its address and API key in Settings</a>, under Connections.
+        </div>
+    }
+    else
+    {
+        <div class="app-tabs" role="tablist" aria-label="Kind of title">
+            @foreach (var (key, kind, label) in Tabs)
+            {
+                <button type="button"
+                        role="tab"
+                        aria-selected="@(_kind == kind)"
+                        class="app-tab @(_kind == kind ? "active" : null)"
+                        disabled="@_isAdding"
+                        @onclick="() => ShowAsync(key)">
+                    @label
+                    @if (_missing.TryGetValue(kind, out var list))
+                    {
+                        <span class="app-tab-count">@list.Count(item => !Added(item))</span>
+                    }
+                </button>
+            }
+        </div>
+
+        @if (!string.IsNullOrWhiteSpace(_error))
+        {
+            <div class="alert alert-warning">@_error</div>
+        }
+
+        @if (_confirming)
+        {
+            <div class="alert alert-info" role="alert">
+                <strong>Add @Sure.Count cover@(Sure.Count == 1 ? "" : "s")?</strong>
+                Each is saved in its title's folder (or given to Jellyfin when it can't be), and Jellyfin is asked to show it.
+                Nothing already there is replaced.
+                <div class="d-flex flex-wrap gap-2 mt-2">
+                    <button type="button" class="btn btn-primary btn-sm" @onclick="AddSureAsync">Add them</button>
+                    <button type="button" class="btn btn-secondary btn-sm" @onclick="() => _confirming = false">Cancel</button>
+                </div>
+            </div>
+        }
+
+        @if (_summary is not null)
+        {
+            <div class="alert @(_summaryIsProblem ? "alert-warning" : "alert-info")" role="status">@_summary</div>
+        }
+
+        @if (!_missing.TryGetValue(_kind, out var items))
+        {
+            <p class="cell-note" role="status">Asking Jellyfin...</p>
+        }
+        else if (items.Count == 0)
+        {
+            <EmptyState Icon="check2-circle" Text="@($"Every {KindLabel(_kind, plural: false)} in Jellyfin has a cover.")" />
+        }
+        else
+        {
+            var looked = items.Count(item => _found.ContainsKey(item.Id));
+            var bigger = items.Count(item => _found.GetValueOrDefault(item.Id)?.StillLooking == true);
+            var shown = items.Where(item => Shows(item)).ToList();
+
+            <div class="toolbar">
+                <div class="toolbar-summary">
+                    @if (looked < items.Count)
+                    {
+                        <span role="status">Looking for covers... @looked of @items.Count</span>
+                    }
+                    else if (bigger > 0)
+                    {
+                        <span role="status">Checking iTunes for bigger covers... @(items.Count - bigger) of @items.Count</span>
+                        <span class="cell-note"> It allows a search every few seconds, so this goes artist by artist.</span>
+                    }
+                    else
+                    {
+                        <text><strong>@items.Count(item => !Added(item))</strong> without a cover · <strong>@Sure.Count</strong> sure match@(Sure.Count == 1 ? "" : "es")</text>
+                    }
+                </div>
+
+                <div class="toolbar-actions">
+                    @if (_isAdding)
+                    {
+                        <span class="cell-note" role="status">Adding... @_addedSoFar of @_adding</span>
+                    }
+                    else
+                    {
+                        <button type="button"
+                                class="btn btn-primary"
+                                disabled="@(Sure.Count == 0 || _confirming)"
+                                @onclick="() => _confirming = true">
+                            <i class="bi bi-plus-lg" aria-hidden="true"></i>
+                            Add every sure match (@Sure.Count)
+                        </button>
+                    }
+                </div>
+            </div>
+
+            <div class="toolbar">
+                <div class="toolbar-actions">
+                    <label class="visually-hidden" for="covers-show">Show</label>
+                    <select id="covers-show" class="form-select form-select-sm" style="width: auto" @bind="_show">
+                        @foreach (var (show, label) in Shows())
+                        {
+                            <option value="@show">@label (@items.Count(item => Is(item, show)))</option>
+                        }
+                    </select>
+
+                    <label class="visually-hidden" for="covers-filter">Filter by name or @CreatorWord(_kind)</label>
+                    <input id="covers-filter"
+                           type="search"
+                           class="form-control form-control-sm"
+                           style="width: 14rem"
+                           placeholder="@($"Filter by name or {CreatorWord(_kind)}")"
+                           @bind="_filter"
+                           @bind:event="oninput" />
+                </div>
+            </div>
+
+            @if (shown.Count == 0)
+            {
+                <EmptyState Icon="funnel" Text="Nothing here matches." />
+            }
+
+            @foreach (var group in shown.GroupBy(item => GroupName(item)))
+            {
+                <h2 class="cover-group-heading">
+                    @group.Key
+                    <span class="cell-note">@group.Count()</span>
+                </h2>
+
+                <div class="poster-grid cover-grid @(_kind == CoverKind.Book ? null : "shape-square")">
+                @foreach (var item in group)
+                {
+                    var suggestion = _found.GetValueOrDefault(item.Id);
+                    var best = suggestion?.Best ?? suggestion?.Options.FirstOrDefault();
+                    var result = _results.GetValueOrDefault(item.Id);
+
+                    <div class="cover-card" @key="item.Id">
+                        <button type="button"
+                                class="poster-card"
+                                disabled="@(suggestion is null || _isAdding)"
+                                title="Other choices"
+                                @onclick="() => Open(item)">
+                            @if (best is not null)
+                            {
+                                <img loading="lazy" alt="" referrerpolicy="no-referrer" src="@best.ThumbnailUrl" />
+                            }
+                            else
+                            {
+                                <span class="poster-missing">
+                                    <i class="bi bi-@(suggestion is null ? "hourglass-split" : DidntAnswer(suggestion) ? "wifi-off" : "image")" aria-hidden="true"></i>
+                                    @(suggestion is null ? "Looking..." : DidntAnswer(suggestion) ? "Didn't answer" : "Nothing found")
+                                </span>
+                            }
+                        </button>
+
+                        <span class="poster-card-title">@item.Name</span>
+
+                        @if (item.Year is { } year)
+                        {
+                            <span class="cell-note">@year.ToString(System.Globalization.CultureInfo.InvariantCulture)</span>
+                        }
+
+                        @if (best is not null)
+                        {
+                            <span class="cell-note">
+                                <MatchPill Match="best.Match" />
+                                @best.Source@SizeText(best)
+                            </span>
+                        }
+
+                        @if (suggestion?.StillLooking == true)
+                        {
+                            <span class="cell-note"><i class="bi bi-hourglass-split" aria-hidden="true"></i> Checking iTunes for a bigger one</span>
+                        }
+
+                        @if (result is not null)
+                        {
+                            <span class="cell-note @(result.Done ? null : "text-warning")">
+                                <i class="bi bi-@(result.Done ? "check-circle" : "exclamation-triangle")" aria-hidden="true"></i>
+                                @result.Message
+                            </span>
+                        }
+                        else if (suggestion is not null)
+                        {
+                            <span class="d-flex flex-wrap gap-1">
+                                @if (best is not null)
+                                {
+                                    <button type="button"
+                                            class="btn btn-sm @(best.Match == CoverMatch.Unsure || best.IsSmall ? "btn-secondary" : "btn-primary")"
+                                            disabled="@_isAdding"
+                                            @onclick="() => AddAsync(item, best)">
+                                        Add
+                                    </button>
+                                }
+                                @if (DidntAnswer(suggestion))
+                                {
+                                    <button type="button"
+                                            class="btn btn-secondary btn-sm"
+                                            disabled="@_isAdding"
+                                            title="@string.Join(" ", suggestion.Notes)"
+                                            @onclick="() => LookAgain(item)">
+                                        Try again
+                                    </button>
+                                }
+                                @if (suggestion.Options.Count > 1)
+                                {
+                                    <button type="button" class="btn btn-secondary btn-sm" disabled="@_isAdding" @onclick="() => Open(item)">
+                                        Others (@(suggestion.Options.Count - 1))
+                                    </button>
+                                }
+                                <button type="button" class="btn btn-link btn-sm px-1" disabled="@_isAdding" @onclick="() => Skip(item)">
+                                    Skip
+                                </button>
+                            </span>
+                        }
+                    </div>
+                }
+                </div>
+            }
+        }
+    }
+}
+else
+{
+    var suggestion = _found.GetValueOrDefault(_open.Id);
+    var result = _results.GetValueOrDefault(_open.Id);
+
+    <PageHeader Title="@_open.Name"
+                Subtitle="@($"{Byline(_open)}{(Byline(_open).Length > 0 ? " · " : "")}Click a cover to add it.")">
+        <button type="button" class="btn btn-secondary" disabled="@_isAdding" @onclick="() => _open = null">
+            <i class="bi bi-arrow-left" aria-hidden="true"></i>
+            Back
+        </button>
+    </PageHeader>
+
+    @if (result is not null)
+    {
+        <div class="alert @(result.Done ? "alert-info" : "alert-warning")" role="status">@result.Message</div>
+    }
+
+    @foreach (var note in suggestion?.Notes ?? [])
+    {
+        <div class="alert alert-warning">@note</div>
+    }
+
+    @if (suggestion is null || suggestion.Options.Count == 0)
+    {
+        <EmptyState Icon="image" Text="No covers were found online for this. You can still use your own picture." />
+    }
+    else
+    {
+        <div class="poster-grid cover-grid @(_open.Kind == CoverKind.Book ? null : "shape-square")">
+            @foreach (var option in suggestion.Options)
+            {
+                <button type="button"
+                        class="poster-card"
+                        disabled="@(_isAdding || result?.Done == true)"
+                        @key="option.Url"
+                        @onclick="() => AddAsync(_open, option)">
+                    <img loading="lazy" alt="" referrerpolicy="no-referrer" src="@option.ThumbnailUrl" />
+                    <span class="cell-note">
+                        <MatchPill Match="option.Match" />
+                        @option.Source@SizeText(option)
+                    </span>
+                    <span class="cell-note">@option.FoundAs</span>
+                </button>
+            }
+        </div>
+    }
+
+    <p class="cell-note mt-3">
+        Have a better one? <a href="@($"posters?item={Uri.EscapeDataString(_open.Id)}")">Use your own picture or a web address in Posters</a>.
+    </p>
+}
+
+@code
+{
+    private static readonly (string Key, CoverKind Kind, string Label)[] Tabs =
+    [
+        ("albums", CoverKind.Album, "Albums"),
+        ("books", CoverKind.Book, "Books"),
+        ("audiobooks", CoverKind.Audiobook, "Audiobooks")
+    ];
+
+    [Parameter]
+    public string? Tab { get; set; }
+
+    private bool _isSetUp;
+    private CoverKind _kind = CoverKind.Album;
+    private readonly Dictionary<CoverKind, List<CoverItem>> _missing = [];
+    private readonly Dictionary<string, CoverSuggestion> _found = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, CoverResult> _results = new(StringComparer.OrdinalIgnoreCase);
+    private string? _error;
+
+    private CoverItem? _open;
+
+    private bool _confirming;
+    private bool _isAdding;
+    private int _adding;
+    private int _addedSoFar;
+    private string? _summary;
+    private bool _summaryIsProblem;
+
+    private CancellationTokenSource? _looking;
+    private DateTime _lastRefreshUtc = DateTime.MinValue;
+
+    private enum Show
+    {
+        All,
+        Sure,
+        NeedsLook,
+        Added
+    }
+
+    private Show _show = Show.All;
+    private string _filter = string.Empty;
+
+    private static IEnumerable<(Show Show, string Label)> Shows() =>
+    [
+        (Show.All, "All"),
+        (Show.Sure, "Sure matches"),
+        (Show.NeedsLook, "Needs a look"),
+        (Show.Added, "Added")
+    ];
+
+    /// <summary>
+    /// Sure: its suggestion can be added without a look. Needs a look: it
+    /// was looked for, and it's a guess, small, not found, or didn't work.
+    /// </summary>
+    private bool Is(CoverItem item, Show show) =>
+        show switch
+        {
+            Show.Added => Added(item),
+            Show.Sure => !_results.ContainsKey(item.Id) && _found.GetValueOrDefault(item.Id) is { StillLooking: false, Best.IsSmall: false },
+            Show.NeedsLook => !Added(item) && _found.GetValueOrDefault(item.Id) is { StillLooking: false } && !Is(item, Show.Sure),
+            _ => true
+        };
+
+    private bool Shows(CoverItem item) =>
+        Is(item, _show) &&
+        (string.IsNullOrWhiteSpace(_filter) ||
+         item.Name.Contains(_filter.Trim(), StringComparison.CurrentCultureIgnoreCase) ||
+         item.Creator.Contains(_filter.Trim(), StringComparison.CurrentCultureIgnoreCase));
+
+    private static string GroupName(CoverItem item) =>
+        item.Creator.Length > 0 ? item.Creator : $"Unknown {CreatorWord(item.Kind)}";
+
+    private static string CreatorWord(CoverKind kind) =>
+        kind == CoverKind.Album ? "artist" : "author";
+
+    /// <summary>By artist or author (unknown last), then oldest first, then by name.</summary>
+    private static List<CoverItem> InOrder(IEnumerable<CoverItem> items) =>
+        items
+            .OrderBy(item => item.Creator.Length == 0)
+            .ThenBy(item => item.Creator, StringComparer.CurrentCultureIgnoreCase)
+            .ThenBy(item => item.Year ?? int.MaxValue)
+            .ThenBy(item => item.Name, StringComparer.CurrentCultureIgnoreCase)
+            .ToList();
+
+    /// <summary>
+    /// The titles on this tab whose suggestion is exact or close and big
+    /// enough to look sharp, not yet added. Small ones are left to look at.
+    /// </summary>
+    private List<(CoverItem Item, CoverOption Option)> Sure =>
+        (_missing.GetValueOrDefault(_kind) ?? [])
+            .Where(item => Is(item, Show.Sure))
+            .Select(item => (item, _found[item.Id].Best!))
+            .ToList();
+
+    protected override async Task OnInitializedAsync()
+    {
+        var settings = await SettingsService.GetSettingsAsync();
+
+        _isSetUp =
+            !string.IsNullOrWhiteSpace(settings.JellyfinUrl) &&
+            !string.IsNullOrWhiteSpace(settings.JellyfinApiKey);
+
+        if (!_isSetUp)
+        {
+            return;
+        }
+
+        await LoadMissingAsync();
+
+        // Open on the tab asked for, or else the first with something to do.
+        _kind =
+            Tabs.FirstOrDefault(tab => tab.Key == Tab).Key is not null
+                ? Tabs.First(tab => tab.Key == Tab).Kind
+                : Tabs.Select(tab => tab.Kind).FirstOrDefault(kind => _missing.GetValueOrDefault(kind)?.Count > 0, CoverKind.Album);
+
+        StartLooking();
+    }
+
+    private async Task LoadMissingAsync()
+    {
+        _error = null;
+
+        foreach (var (_, kind, label) in Tabs)
+        {
+            try
+            {
+                _missing[kind] = InOrder(await CoverService.MissingAsync(kind));
+            }
+            catch (InvalidOperationException exception)
+            {
+                _missing[kind] = [];
+                _error = exception.Message;
+            }
+        }
+
+        foreach (var item in _missing.Values.SelectMany(list => list))
+        {
+            if (CoverService.Found(item.Id) is { } kept)
+            {
+                _found[item.Id] = kept;
+            }
+        }
+    }
+
+    private Task ShowAsync(string key)
+    {
+        var kind = Tabs.First(tab => tab.Key == key).Kind;
+
+        if (kind == _kind)
+        {
+            return Task.CompletedTask;
+        }
+
+        _kind = kind;
+        _confirming = false;
+        _summary = null;
+        _show = Show.All;
+        _filter = string.Empty;
+
+        Navigation.NavigateTo($"covers/{key}", replace: true);
+
+        StartLooking();
+
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Looks for covers for this tab's titles that haven't been looked for yet.</summary>
+    private void StartLooking()
+    {
+        _looking?.Cancel();
+        _looking = new CancellationTokenSource();
+
+        var token = _looking.Token;
+        // Including any whose iTunes look was cut short (by a tab change).
+        var todo =
+            (_missing.GetValueOrDefault(_kind) ?? [])
+                .Where(item => _found.GetValueOrDefault(item.Id) is null or { StillLooking: true })
+                .ToList();
+
+        if (todo.Count == 0)
+        {
+            return;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await CoverService.FindManyAsync(todo, suggestion =>
+                    // Kept and drawn on the page's own thread; redrawn now
+                    // and then, not for every one.
+                    _ = InvokeAsync(() =>
+                    {
+                        _found[suggestion.Item.Id] = suggestion;
+
+                        if (DateTime.UtcNow - _lastRefreshUtc > TimeSpan.FromMilliseconds(700))
+                        {
+                            _lastRefreshUtc = DateTime.UtcNow;
+                            StateHasChanged();
+                        }
+                    }), token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception exception)
+            {
+                await InvokeAsync(() => _error = $"Looking for covers stopped: {exception.Message}");
+            }
+
+            await InvokeAsync(StateHasChanged);
+        }, token);
+    }
+
+    private void Open(CoverItem item)
+    {
+        if (_found.ContainsKey(item.Id))
+        {
+            _open = item;
+        }
+    }
+
+    /// <summary>Nothing found because a site didn't answer, rather than because there's nothing.</summary>
+    private static bool DidntAnswer(CoverSuggestion suggestion) =>
+        suggestion.Options.Count == 0 && suggestion.Notes.Count > 0;
+
+    private void LookAgain(CoverItem item)
+    {
+        _found.Remove(item.Id);
+
+        StartLooking();
+    }
+
+    private void Skip(CoverItem item)
+    {
+        CoverService.Skip(item.Id);
+
+        if (_missing.TryGetValue(item.Kind, out var list))
+        {
+            list.Remove(item);
+        }
+    }
+
+    private async Task ShowSkippedAsync()
+    {
+        CoverService.ShowSkipped();
+
+        await LoadMissingAsync();
+
+        StartLooking();
+    }
+
+    private bool Added(CoverItem item) =>
+        _results.TryGetValue(item.Id, out var result) && result.Done;
+
+    // ------------------------------------------------------------- Adding
+
+    private Task AddAsync(CoverItem item, CoverOption option) =>
+        RunAsync([(item, option)]);
+
+    private async Task AddSureAsync()
+    {
+        _confirming = false;
+
+        await RunAsync(Sure);
+    }
+
+    private async Task RunAsync(IReadOnlyList<(CoverItem Item, CoverOption Option)> choices)
+    {
+        if (_isAdding || choices.Count == 0)
+        {
+            return;
+        }
+
+        _isAdding = true;
+        _adding = choices.Count;
+        _addedSoFar = 0;
+        _summary = null;
+
+        StateHasChanged();
+
+        try
+        {
+            var progress = new Progress<int>(count =>
+            {
+                _addedSoFar = count;
+                _ = InvokeAsync(StateHasChanged);
+            });
+
+            var results = await CoverService.AddAsync(choices, progress);
+
+            foreach (var result in results)
+            {
+                _results[result.ItemId] = result;
+            }
+
+            if (choices.Count > 1)
+            {
+                var done = results.Count(result => result.Done);
+                var failed = results.Count - done;
+
+                _summary = $"Added {done} cover{(done == 1 ? "" : "s")}." + (failed > 0 ? $" {failed} couldn't be added; each says why." : "");
+                _summaryIsProblem = failed > 0;
+            }
+        }
+        catch (Exception exception)
+        {
+            _summary = $"Adding stopped: {exception.Message}";
+            _summaryIsProblem = true;
+        }
+        finally
+        {
+            _isAdding = false;
+        }
+    }
+
+    // ------------------------------------------------------------- Labels
+
+    private static string Byline(CoverItem item)
+    {
+        var parts = new List<string>();
+
+        if (item.Creator.Length > 0)
+        {
+            parts.Add(item.Creator);
+        }
+
+        if (item.Year is { } year)
+        {
+            parts.Add(year.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
+
+        return string.Join(" · ", parts);
+    }
+
+    private static string SizeText(CoverOption option) =>
+        option.Width is { } width && option.Height is { } height
+            ? $" · {width}×{height}{(option.IsSmall ? " (small)" : "")}"
+            : string.Empty;
+
+    private static string KindLabel(CoverKind kind, bool plural) =>
+        (kind, plural) switch
+        {
+            (CoverKind.Album, false) => "album",
+            (CoverKind.Book, false) => "book",
+            (CoverKind.Audiobook, false) => "audiobook",
+            _ => Tabs.First(tab => tab.Kind == kind).Label.ToLowerInvariant()
+        };
+
+    public void Dispose()
+    {
+        _looking?.Cancel();
+        _looking?.Dispose();
+    }
+}

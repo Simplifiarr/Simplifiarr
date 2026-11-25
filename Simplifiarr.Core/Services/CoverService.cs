@@ -1,0 +1,1381 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using Simplifiarr.Core.Models;
+using Simplifiarr.Core.Utilities;
+
+namespace Simplifiarr.Core.Services;
+
+/// <summary>
+/// Finds covers for the albums, books and audiobooks Jellyfin shows
+/// without one, and adds the ones chosen.
+/// </summary>
+public interface ICoverService
+{
+    /// <summary>Titles of this kind Jellyfin shows without a cover, less any skipped.</summary>
+    Task<IReadOnlyList<CoverItem>> MissingAsync(CoverKind kind);
+
+    /// <summary>What was found for this title earlier, if anything.</summary>
+    CoverSuggestion? Found(string itemId);
+
+    /// <summary>Looks for this title's cover on the cover sites.</summary>
+    Task<CoverSuggestion> FindAsync(CoverItem item, CancellationToken cancellation = default);
+
+    /// <summary>
+    /// Looks for every one of these, a few at a time, telling
+    /// <paramref name="found"/> as each one is done.
+    /// </summary>
+    Task FindManyAsync(IReadOnlyList<CoverItem> items, Action<CoverSuggestion> found, CancellationToken cancellation = default);
+
+    /// <summary>
+    /// Adds each chosen cover: saved next to the title when it has a folder
+    /// of its own, then picked up by Jellyfin; given to Jellyfin directly
+    /// when it can't be saved there or Jellyfin doesn't pick it up.
+    /// </summary>
+    Task<IReadOnlyList<CoverResult>> AddAsync(IReadOnlyList<(CoverItem Item, CoverOption Option)> choices, IProgress<int>? progress = null, CancellationToken cancellation = default);
+
+    /// <summary>Leaves this title out of the list from now on.</summary>
+    void Skip(string itemId);
+
+    /// <summary>Puts every skipped title back in the list.</summary>
+    void ShowSkipped();
+
+    int SkippedCount { get; }
+}
+
+/// <summary>Where a cover would be saved, or why it can't be saved there.</summary>
+public sealed record CoverTarget(string? File, string? WhyNot);
+
+public sealed partial class CoverService : ICoverService
+{
+    // Sources are told who is asking (the app and its project page, never
+    // anything about the person using it), which the Cover Art Archive and
+    // Open Library ask for.
+    private const string Deezer = "https://api.deezer.com/search/album";
+    private const string ITunes = "https://itunes.apple.com/search";
+    private const string ITunesLookup = "https://itunes.apple.com/lookup";
+    private const string Audible = "https://api.audible.com/1.0/catalog/products";
+    private const string AudibleGroups = "response_groups=media,product_attrs,contributors&image_sizes=500,2400";
+    private const string CoverArtArchive = "https://coverartarchive.org/";
+    private const string OpenLibrary = "https://openlibrary.org/search.json";
+    private const string OpenLibraryFields = "fields=key,title,author_name,cover_i,first_publish_year";
+    private const string OpenLibraryCovers = "https://covers.openlibrary.org/b/id/";
+
+    private const int FindAtOnce = 4;
+    private const int SizeProbeBytes = 128 * 1024;
+
+    private static readonly TimeSpan FoundKeptFor = TimeSpan.FromHours(6);
+    private static readonly TimeSpan FoldersKeptFor = TimeSpan.FromMinutes(10);
+
+    private static readonly string[] BookExtensions =
+        [".epub", ".pdf", ".mobi", ".azw", ".azw3", ".cbz", ".cbr", ".cb7", ".cbt", ".fb2", ".djvu", ".txt"];
+
+    private static readonly string[] AudioExtensions =
+        [".m4b", ".m4a", ".mp3", ".flac", ".ogg", ".opus", ".aac", ".wma", ".wav", ".mka", ".cue"];
+
+    /// <summary>Picture names Jellyfin reads as a title's cover from its folder.</summary>
+    private static readonly string[] CoverNamesInFolder = ["folder", "cover", "poster", "default", "front"];
+
+    private static readonly string[] PictureExtensions = [".jpg", ".jpeg", ".png", ".webp"];
+
+    // One iTunes search at a time, across the whole app.
+    private static readonly SemaphoreSlim ITunesGate = new(1, 1);
+    private static DateTime _iTunesLastUtc = DateTime.MinValue;
+
+    private readonly HttpClient _web;
+    private readonly IJellyfinClient _jellyfin;
+    private readonly IHistoryService _history;
+    private readonly string _skippedPath;
+    private readonly object _sync = new();
+
+    private readonly ConcurrentDictionary<string, (DateTime FoundUtc, CoverSuggestion Suggestion)> _found = new();
+    private readonly ConcurrentDictionary<string, (DateTime AskedUtc, Task<IReadOnlyList<(CoverOption Option, string Title, string Artist)>?> Albums)> _artistAlbums = new();
+    private HashSet<string> _skipped;
+    private (DateTime ReadUtc, IReadOnlyList<string> Folders)? _libraryFolders;
+
+    public CoverService(
+        HttpClient web,
+        IJellyfinClient jellyfin,
+        IHistoryService history,
+        string userAgent)
+    {
+        _web = web;
+        _web.Timeout = TimeSpan.FromSeconds(30);
+
+        if (_web.DefaultRequestHeaders.UserAgent.Count == 0)
+        {
+            _web.DefaultRequestHeaders.UserAgent.ParseAdd(userAgent);
+        }
+
+        _jellyfin = jellyfin;
+        _history = history;
+
+        _skippedPath = AppPaths.DataFile("covers-skipped.json");
+        _skipped = new HashSet<string>(JsonFileStore.Load<List<string>>(_skippedPath) ?? [], StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// <summary>How long to wait for Jellyfin to pick up a cover saved in a folder.</summary>
+    public TimeSpan PickUpWait { get; set; } = TimeSpan.FromSeconds(20);
+
+    public TimeSpan PickUpCheckEvery { get; set; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>The least time between two iTunes searches (it allows about 20 a minute).</summary>
+    public TimeSpan ITunesGap { get; set; } = TimeSpan.FromSeconds(3);
+
+    /// <summary>How long to wait when iTunes says it's had too many searches.</summary>
+    public TimeSpan ITunesBusyWait { get; set; } = TimeSpan.FromSeconds(30);
+
+    public int SkippedCount
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _skipped.Count;
+            }
+        }
+    }
+
+    public async Task<IReadOnlyList<CoverItem>> MissingAsync(CoverKind kind)
+    {
+        var items = await _jellyfin.GetCoverItemsAsync(kind);
+
+        lock (_sync)
+        {
+            return items.Where(item => !item.HasCover && !_skipped.Contains(item.Id)).ToList();
+        }
+    }
+
+    public void Skip(string itemId)
+    {
+        lock (_sync)
+        {
+            _skipped.Add(itemId);
+            JsonFileStore.Save(_skippedPath, _skipped.Order(StringComparer.OrdinalIgnoreCase).ToList());
+        }
+    }
+
+    public void ShowSkipped()
+    {
+        lock (_sync)
+        {
+            _skipped = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            JsonFileStore.Save(_skippedPath, new List<string>());
+        }
+    }
+
+    public CoverSuggestion? Found(string itemId) =>
+        _found.TryGetValue(itemId, out var kept) && DateTime.UtcNow - kept.FoundUtc < FoundKeptFor
+            ? kept.Suggestion
+            : null;
+
+    // Albums are told twice: first with what the quick sites found, then,
+    // artist by artist, with iTunes's bigger covers added, since iTunes
+    // only allows a search every few seconds.
+    public async Task FindManyAsync(IReadOnlyList<CoverItem> items, Action<CoverSuggestion> found, CancellationToken cancellation = default)
+    {
+        using var gate = new SemaphoreSlim(FindAtOnce);
+
+        var first = new CoverSuggestion[items.Count];
+
+        await Task.WhenAll(items.Select(async (item, index) =>
+        {
+            await gate.WaitAsync(cancellation);
+
+            try
+            {
+                first[index] = Found(item.Id) ?? await FindAsync(item, withITunes: false, cancellation);
+
+                found(first[index]);
+            }
+            finally
+            {
+                gate.Release();
+            }
+        }));
+
+        var stillLooking = first.Where(suggestion => suggestion.StillLooking).ToList();
+
+        // An artist with one album here costs one album search; with more,
+        // two searches (who they are, then all their albums) cover them all.
+        var albumsByArtist =
+            stillLooking
+                .GroupBy(suggestion => CoverNames.Normalize(CoverNames.UsableCreator(suggestion.Item.Creator)))
+                .ToDictionary(group => group.Key, group => group.Count());
+
+        foreach (var quick in stillLooking)
+        {
+            cancellation.ThrowIfCancellationRequested();
+
+            var several = albumsByArtist[CoverNames.Normalize(CoverNames.UsableCreator(quick.Item.Creator))] > 1;
+
+            found(await AddITunesAsync(quick, several, cancellation));
+        }
+    }
+
+    public Task<CoverSuggestion> FindAsync(CoverItem item, CancellationToken cancellation = default) =>
+        FindAsync(item, withITunes: true, cancellation);
+
+    private async Task<CoverSuggestion> AddITunesAsync(CoverSuggestion quick, bool byArtist, CancellationToken cancellation)
+    {
+        var notes = quick.Notes.ToList();
+
+        var more =
+            await FromSiteAsync(
+                "iTunes",
+                notes,
+                () => FromITunesAsync(CoverNames.AlbumForSearch(quick.Item.Name), CoverNames.UsableCreator(quick.Item.Creator), cancellation, byArtist),
+                cancellation);
+
+        return await FinishAsync(quick.Item, [.. quick.Options, .. more], notes, cancellation);
+    }
+
+    private async Task<CoverSuggestion> FindAsync(CoverItem item, bool withITunes, CancellationToken cancellation)
+    {
+        var options = new List<CoverOption>();
+        var notes = new List<string>();
+
+        try
+        {
+            switch (item.Kind)
+            {
+                case CoverKind.Album:
+                    await FindAlbumAsync(item, options, notes, withITunes, cancellation);
+
+                    if (!withITunes)
+                    {
+                        return (await FinishAsync(item, options, notes, cancellation, keep: false)) with { StillLooking = true };
+                    }
+
+                    break;
+                case CoverKind.Book:
+                    await FindBookAsync(item, options, cancellation);
+                    break;
+                default:
+                    await FindAudiobookAsync(item, options, cancellation);
+                    break;
+            }
+        }
+        catch (Exception exception) when (exception is HttpRequestException or JsonException || (exception is TaskCanceledException && !cancellation.IsCancellationRequested))
+        {
+            AppLog.Warn($"Cover search failed for a {item.Kind}.", exception);
+            notes.Add("A cover site didn't answer. Try again later.");
+        }
+
+        // Jellyfin's own picture search (its plugins), for books. For albums
+        // it asks MusicBrainz, taking seconds an album, for what the album
+        // sites already have; for audiobooks it only reads the file.
+        if (item.Kind == CoverKind.Book)
+        {
+            try
+            {
+                options.AddRange(
+                    (await _jellyfin.GetRemotePostersAsync(item.Id))
+                        .Select(image => new CoverOption(
+                            image.Provider.Length > 0 ? image.Provider : "Jellyfin",
+                            image.Url,
+                            image.ThumbnailUrl.Length > 0 ? image.ThumbnailUrl : image.Url,
+                            image.Width,
+                            image.Height,
+                            "Found by Jellyfin for this title",
+                            CoverMatch.Close)));
+            }
+            catch (InvalidOperationException exception)
+            {
+                notes.Add($"Jellyfin's own picture search didn't answer: {exception.Message}");
+            }
+        }
+
+        return await FinishAsync(item, options, notes, cancellation);
+    }
+
+    /// <summary>
+    /// The found covers without repeats, with real sizes read for the likely
+    /// ones, best first; kept for next time unless a site didn't answer.
+    /// </summary>
+    private async Task<CoverSuggestion> FinishAsync(CoverItem item, IReadOnlyList<CoverOption> options, List<string> notes, CancellationToken cancellation, bool keep = true)
+    {
+        var distinct =
+            options
+                .GroupBy(option => option.Url, StringComparer.OrdinalIgnoreCase)
+                .Select(group => group.OrderBy(option => option.Match).First())
+                .ToList();
+
+        // Real sizes, read from the start of each picture, for the ones
+        // that might be suggested.
+        await Task.WhenAll(
+            distinct
+                .Select((option, index) => (option, index))
+                .Where(entry => entry.option.Width is null)
+                .OrderBy(entry => entry.option.Match)
+                .Take(8)
+                .Select(async entry =>
+                {
+                    if (await ProbeSizeAsync(entry.option.Url, cancellation) is { } size)
+                    {
+                        distinct[entry.index] = entry.option with { Width = size.Width, Height = size.Height };
+                    }
+                }));
+
+        var suggestion =
+            new CoverSuggestion(item, Rank(distinct), notes);
+
+        // A search a site didn't answer is asked again next time.
+        if (keep && notes.Count == 0)
+        {
+            _found[item.Id] = (DateTime.UtcNow, suggestion);
+        }
+
+        return suggestion;
+    }
+
+    /// <summary>Surest first; of those, the biggest.</summary>
+    public static IReadOnlyList<CoverOption> Rank(IEnumerable<CoverOption> options) =>
+        options
+            .OrderBy(option => option.Match)
+            .ThenByDescending(option => (long)(option.Width ?? 0) * (option.Height ?? 0))
+            .ToList();
+
+    // ------------------------------------------------------------ Albums
+
+    // Albums are looked for on Deezer and iTunes at once, and on the Cover
+    // Art Archive when Jellyfin knows the album's MusicBrainz id. (Searching
+    // MusicBrainz itself was far too slow: one search a second, and often
+    // "busy".) A site that doesn't answer doesn't stop the others.
+    private async Task FindAlbumAsync(CoverItem item, List<CoverOption> options, List<string> notes, bool withITunes, CancellationToken cancellation)
+    {
+        var title = CoverNames.AlbumForSearch(item.Name);
+        var artist = CoverNames.UsableCreator(item.Creator);
+
+        var found = await Task.WhenAll(
+            FromSiteAsync("The Cover Art Archive", notes, () => ByMusicBrainzIdAsync(item, title, artist, cancellation), cancellation),
+            FromSiteAsync("Deezer", notes, () => FromDeezerAsync(title, artist, cancellation), cancellation),
+            withITunes
+                ? FromSiteAsync("iTunes", notes, () => FromITunesAsync(title, artist, cancellation), cancellation)
+                : Task.FromResult<IReadOnlyList<CoverOption>>([]));
+
+        options.AddRange(found.SelectMany(list => list));
+    }
+
+    private static async Task<IReadOnlyList<CoverOption>> FromSiteAsync(
+        string site,
+        List<string> notes,
+        Func<Task<IReadOnlyList<CoverOption>>> find,
+        CancellationToken cancellation)
+    {
+        try
+        {
+            return await find();
+        }
+        catch (Exception exception) when (exception is HttpRequestException or JsonException || (exception is TaskCanceledException && !cancellation.IsCancellationRequested))
+        {
+            AppLog.Warn($"{site} didn't answer a cover search: {exception.Message}");
+
+            lock (notes)
+            {
+                notes.Add($"{site} didn't answer. Try again later.");
+            }
+
+            return [];
+        }
+    }
+
+    private async Task<IReadOnlyList<CoverOption>> ByMusicBrainzIdAsync(CoverItem item, string title, string artist, CancellationToken cancellation)
+    {
+        foreach (var (kind, id) in new[] { ("release-group", item.MusicBrainzReleaseGroup), ("release", item.MusicBrainzRelease) })
+        {
+            if (id.Length > 0 && await CoverArtAsync(kind, id, cancellation) is { } exact)
+            {
+                return [exact with { FoundAs = $"{title}{(artist.Length > 0 ? $" · {artist}" : "")} (its MusicBrainz id)", Match = CoverMatch.Exact }];
+            }
+        }
+
+        return [];
+    }
+
+    /// <summary>Deezer's album search, by artist and album when the artist is known.</summary>
+    public static string DeezerSearchUrl(string artist, string title, bool strict = true)
+    {
+        static string Plain(string text) => CoverNames.Safe(text).Replace("\"", string.Empty);
+
+        var query =
+            strict && artist.Length > 0
+                ? $"artist:\"{Plain(artist)}\" album:\"{Plain(title)}\""
+                : $"{Plain(artist)} {Plain(title)}".Trim();
+
+        return $"{Deezer}?q={Uri.EscapeDataString(query)}&limit=10";
+    }
+
+    private async Task<IReadOnlyList<CoverOption>> FromDeezerAsync(string title, string artist, CancellationToken cancellation)
+    {
+        if (title.Length == 0)
+        {
+            return [];
+        }
+
+        var found = await DeezerAsync(DeezerSearchUrl(artist, title), cancellation);
+
+        // Its artist-and-album search wants both spelled as it has them;
+        // a plain search is more forgiving.
+        if (found.Count == 0 && artist.Length > 0)
+        {
+            found = await DeezerAsync(DeezerSearchUrl(artist, title, strict: false), cancellation);
+        }
+
+        return Judged(found, title, artist);
+    }
+
+    private async Task<IReadOnlyList<(CoverOption Option, string Title, string Artist)>> DeezerAsync(string url, CancellationToken cancellation)
+    {
+        using var document = await GetJsonAsync(url, cancellation);
+
+        if (document is null)
+        {
+            return [];
+        }
+
+        // Deezer says it is busy in the answer itself, not with a status.
+        if (document.RootElement.TryGetProperty("error", out var error))
+        {
+            throw new HttpRequestException($"Deezer said: {Text(error, "message")}");
+        }
+
+        return ParseDeezer(document.RootElement);
+    }
+
+    /// <summary>Each album in a Deezer search that has a cover, with the title and artist it is under.</summary>
+    public static IReadOnlyList<(CoverOption Option, string Title, string Artist)> ParseDeezer(JsonElement root)
+    {
+        if (!root.TryGetProperty("data", out var albums) || albums.ValueKind != JsonValueKind.Array)
+        {
+            return [];
+        }
+
+        var found = new List<(CoverOption, string, string)>();
+
+        foreach (var album in albums.EnumerateArray())
+        {
+            var url = Text(album, "cover_xl");
+
+            // An album without a cover still has addresses, with no picture id in them.
+            if (url.Length == 0 || Text(album, "md5_image").Length == 0)
+            {
+                continue;
+            }
+
+            var title = Text(album, "title");
+            var artist = album.TryGetProperty("artist", out var credit) ? Text(credit, "name") : string.Empty;
+            var thumbnail = Text(album, "cover_big");
+
+            // Deezer's biggest cover is 1000 pixels square.
+            found.Add((
+                new CoverOption("Deezer", url, thumbnail.Length > 0 ? thumbnail : url, 1000, 1000, $"{title}{(artist.Length > 0 ? $" · {artist}" : "")}", CoverMatch.Close),
+                title,
+                artist));
+        }
+
+        return found;
+    }
+
+    /// <summary>The artists iTunes has under this name.</summary>
+    public static string ITunesArtistUrl(string artist) =>
+        $"{ITunes}?term={Uri.EscapeDataString(CoverNames.Safe(artist))}&media=music&entity=musicArtist&limit=10";
+
+    /// <summary>Every album of these iTunes artists.</summary>
+    public static string ITunesAlbumsUrl(IEnumerable<long> artistIds) =>
+        $"{ITunesLookup}?id={string.Join(',', artistIds)}&entity=album&limit=200";
+
+    /// <summary>iTunes's album search by artist and album together.</summary>
+    public static string ITunesSearchUrl(string artist, string title) =>
+        $"{ITunes}?term={Uri.EscapeDataString($"{CoverNames.Safe(artist)} {CoverNames.Safe(title)}".Trim())}&media=music&entity=album&limit=10";
+
+    // iTunes allows about 20 searches a minute, so it is asked twice per
+    // artist (who they are, then every album of theirs in one answer), and
+    // searched by album name only when it doesn't know the artist.
+    private async Task<IReadOnlyList<CoverOption>> FromITunesAsync(string title, string artist, CancellationToken cancellation, bool byArtist = true)
+    {
+        if (title.Length == 0)
+        {
+            return [];
+        }
+
+        // An artist already asked about costs nothing more.
+        var asked = _artistAlbums.ContainsKey(CoverNames.Normalize(artist));
+
+        if (artist.Length > 0 && (byArtist || asked) && await ITunesArtistAlbumsAsync(artist, cancellation) is { } albums)
+        {
+            return Judged(albums, title, artist);
+        }
+
+        using var search = await ITunesJsonAsync(ITunesSearchUrl(artist, title), cancellation);
+
+        var found = Judged(search is null ? [] : ParseITunes(search.RootElement), title, artist);
+
+        // Not among the album search's few answers: all the artist's albums, then.
+        if (found.Count == 0 && artist.Length > 0 && !byArtist && !asked &&
+            await ITunesArtistAlbumsAsync(artist, cancellation) is { } all)
+        {
+            return Judged(all, title, artist);
+        }
+
+        return found;
+    }
+
+    /// <summary>Every album of the artist's on iTunes; null when iTunes doesn't know the artist.</summary>
+    private Task<IReadOnlyList<(CoverOption Option, string Title, string Artist)>?> ITunesArtistAlbumsAsync(string artist, CancellationToken cancellation)
+    {
+        var key = CoverNames.Normalize(artist);
+
+        if (_artistAlbums.TryGetValue(key, out var kept) &&
+            DateTime.UtcNow - kept.AskedUtc < FoundKeptFor &&
+            !kept.Albums.IsFaulted &&
+            !kept.Albums.IsCanceled)
+        {
+            return kept.Albums;
+        }
+
+        // Albums by the same artist looked for at once share one search.
+        var asked = (DateTime.UtcNow, AskAsync());
+
+        _artistAlbums[key] = asked;
+
+        return asked.Item2;
+
+        async Task<IReadOnlyList<(CoverOption Option, string Title, string Artist)>?> AskAsync()
+        {
+            List<long> ids;
+
+            using (var artists = await ITunesJsonAsync(ITunesArtistUrl(artist), cancellation))
+            {
+                ids = artists is null ? [] : ITunesArtistIds(artists.RootElement, artist);
+            }
+
+            if (ids.Count == 0)
+            {
+                return null;
+            }
+
+            using var albums = await ITunesJsonAsync(ITunesAlbumsUrl(ids), cancellation);
+
+            return albums is null ? [] : ParseITunes(albums.RootElement);
+        }
+    }
+
+    /// <summary>The iTunes ids of the artists with exactly this name (a few, as some names are shared).</summary>
+    public static List<long> ITunesArtistIds(JsonElement root, string artist)
+    {
+        if (!root.TryGetProperty("results", out var results) || results.ValueKind != JsonValueKind.Array)
+        {
+            return [];
+        }
+
+        var name = CoverNames.Normalize(artist);
+
+        return results.EnumerateArray()
+            .Where(result => Text(result, "wrapperType") == "artist" && CoverNames.Normalize(Text(result, "artistName")) == name)
+            .Select(result => result.TryGetProperty("artistId", out var id) && id.TryGetInt64(out var value) ? value : 0)
+            .Where(id => id > 0)
+            .Distinct()
+            .Take(3)
+            .ToList();
+    }
+
+    /// <summary>
+    /// JSON from iTunes, no sooner than <see cref="ITunesGap"/> after the
+    /// last ask. When it says it's busy, it is asked once more after a wait.
+    /// </summary>
+    private async Task<JsonDocument?> ITunesJsonAsync(string url, CancellationToken cancellation)
+    {
+        await ITunesGate.WaitAsync(cancellation);
+
+        try
+        {
+            for (var attempt = 1; ; attempt++)
+            {
+                var wait = _iTunesLastUtc + ITunesGap - DateTime.UtcNow;
+
+                if (wait > TimeSpan.Zero)
+                {
+                    await Task.Delay(wait, cancellation);
+                }
+
+                _iTunesLastUtc = DateTime.UtcNow;
+
+                using var response = await _web.GetAsync(url, cancellation);
+
+                if (response.StatusCode is System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.TooManyRequests && attempt == 1)
+                {
+                    await Task.Delay(ITunesBusyWait, cancellation);
+
+                    continue;
+                }
+
+                if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+                {
+                    return null;
+                }
+
+                response.EnsureSuccessStatusCode();
+
+                return JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellation));
+            }
+        }
+        finally
+        {
+            ITunesGate.Release();
+        }
+    }
+
+    /// <summary>Each album in an iTunes answer, with the title and artist it is under.</summary>
+    public static IReadOnlyList<(CoverOption Option, string Title, string Artist)> ParseITunes(JsonElement root)
+    {
+        if (!root.TryGetProperty("results", out var results) || results.ValueKind != JsonValueKind.Array)
+        {
+            return [];
+        }
+
+        var found = new List<(CoverOption, string, string)>();
+
+        foreach (var album in results.EnumerateArray())
+        {
+            var artwork = Text(album, "artworkUrl100");
+
+            if (Text(album, "wrapperType") != "collection" || artwork.Length == 0)
+            {
+                continue;
+            }
+
+            var title = Text(album, "collectionName");
+            var artist = Text(album, "artistName");
+            var year = Text(album, "releaseDate") is { Length: >= 4 } date ? $" ({date[..4]})" : string.Empty;
+
+            // Its pictures come at any size asked for, up to the one the
+            // label sent (usually 3000 pixels); the real size is read later.
+            found.Add((
+                new CoverOption("iTunes", ITunesArtwork(artwork, 3000), ITunesArtwork(artwork, 600), null, null, $"{title}{(artist.Length > 0 ? $" · {artist}" : "")}{year}", CoverMatch.Close)
+                {
+                    FallbackUrl = ITunesArtwork(artwork, 1200)
+                },
+                title,
+                artist));
+        }
+
+        return found;
+    }
+
+    /// <summary>An iTunes picture address at another size: ".../100x100bb.jpg" becomes ".../3000x3000bb.jpg".</summary>
+    public static string ITunesArtwork(string url, int size)
+    {
+        var slash = url.LastIndexOf('/');
+
+        return slash > 0 && ITunesSize().IsMatch(url[(slash + 1)..])
+            ? $"{url[..(slash + 1)]}{size}x{size}bb.jpg"
+            : url;
+    }
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"^\d+x\d+(bb)?(-\d+)?\.(jpg|jpeg|png|webp)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase)]
+    private static partial System.Text.RegularExpressions.Regex ITunesSize();
+
+    /// <summary>
+    /// The found albums that are this one, judged by name and artist, surest
+    /// first; a few at most from each site.
+    /// </summary>
+    private static IReadOnlyList<CoverOption> Judged(IEnumerable<(CoverOption Option, string Title, string Artist)> found, string title, string artist) =>
+        found
+            .Select(entry => (
+                entry.Option,
+                Match: CoverNames.Judge(
+                    CoverNames.TitleScore(title, CoverNames.StoreTitle(entry.Title)),
+                    CoverNames.SameCreator(artist, [entry.Artist]))))
+            .Where(entry => entry.Match is not null)
+            .OrderBy(entry => entry.Match)
+            .Take(4)
+            .Select(entry => entry.Option with { Match = entry.Match!.Value })
+            .ToList();
+
+    /// <summary>The front cover the Cover Art Archive has for this release or release group.</summary>
+    private async Task<CoverOption?> CoverArtAsync(string kind, string id, CancellationToken cancellation)
+    {
+        using var document =
+            await GetJsonAsync($"{CoverArtArchive}{kind}/{Uri.EscapeDataString(id)}", cancellation);
+
+        return document is null ? null : ParseCoverArt(document.RootElement);
+    }
+
+    public static CoverOption? ParseCoverArt(JsonElement root)
+    {
+        if (!root.TryGetProperty("images", out var images) || images.ValueKind != JsonValueKind.Array)
+        {
+            return null;
+        }
+
+        foreach (var image in images.EnumerateArray())
+        {
+            if (!image.TryGetProperty("front", out var front) || front.ValueKind != JsonValueKind.True)
+            {
+                continue;
+            }
+
+            var url = Https(Text(image, "image"));
+
+            if (url.Length == 0)
+            {
+                continue;
+            }
+
+            var thumbnails =
+                image.TryGetProperty("thumbnails", out var sizes) && sizes.ValueKind == JsonValueKind.Object
+                    ? sizes
+                    : default;
+
+            string Thumb(string name) =>
+                thumbnails.ValueKind == JsonValueKind.Object ? Https(Text(thumbnails, name)) : string.Empty;
+
+            var small = Thumb("500") is { Length: > 0 } five ? five : Thumb("large");
+
+            return new CoverOption("Cover Art Archive", url, small.Length > 0 ? small : url, null, null, string.Empty, CoverMatch.Close)
+            {
+                FallbackUrl = Thumb("1200") is { Length: > 0 } big ? big : small
+            };
+        }
+
+        return null;
+    }
+
+    // -------------------------------------------------------- Audiobooks
+
+    private async Task FindAudiobookAsync(CoverItem item, List<CoverOption> options, CancellationToken cancellation)
+    {
+        var author = CoverNames.UsableCreator(item.Creator);
+
+        if (item.Asin.Length > 0)
+        {
+            using var document =
+                await GetJsonAsync($"{Audible}/{Uri.EscapeDataString(item.Asin)}?{AudibleGroups}", cancellation);
+
+            if (document is not null &&
+                document.RootElement.TryGetProperty("product", out var product) &&
+                ParseAudible(product) is { } exact)
+            {
+                options.Add(exact with { FoundAs = $"{exact.FoundAs} (its Audible id)", Match = CoverMatch.Exact });
+
+                return;
+            }
+        }
+
+        var title = CoverNames.Safe(CoverNames.AudiobookForSearch(item.Name));
+        var full = CoverNames.AudiobookForSearch(item.FullTitle);
+
+        if (title.Length == 0)
+        {
+            return;
+        }
+
+        var query = $"title={Uri.EscapeDataString(title)}" + (author.Length > 0 ? $"&author={Uri.EscapeDataString(CoverNames.Safe(author))}" : "");
+
+        using var search =
+            await GetJsonAsync($"{Audible}?{query}&num_results=10&products_sort_by=Relevance&{AudibleGroups}", cancellation);
+
+        if (search is null ||
+            !search.RootElement.TryGetProperty("products", out var products) ||
+            products.ValueKind != JsonValueKind.Array)
+        {
+            return;
+        }
+
+        foreach (var product in products.EnumerateArray().Take(5))
+        {
+            if (ParseAudible(product) is not { } option)
+            {
+                continue;
+            }
+
+            var theirs = Text(product, "title") + (Text(product, "subtitle") is { Length: > 0 } subtitle ? ": " + subtitle : "");
+
+            var score =
+                Math.Max(
+                    CoverNames.TitleScore(title, theirs),
+                    full.Length > 0 ? CoverNames.TitleScore(full, theirs) : 0);
+
+            if (CoverNames.Judge(score, CoverNames.SameCreator(author, Authors(product))) is { } match)
+            {
+                options.Add(option with { Match = match });
+            }
+        }
+    }
+
+    public static CoverOption? ParseAudible(JsonElement product)
+    {
+        var title = Text(product, "title");
+
+        if (title.Length == 0 ||
+            !product.TryGetProperty("product_images", out var images) ||
+            images.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        var sizes =
+            images.EnumerateObject()
+                .Where(image => image.Value.ValueKind == JsonValueKind.String && int.TryParse(image.Name, out _))
+                .Select(image => (Size: int.Parse(image.Name), Url: image.Value.GetString() ?? string.Empty))
+                .Where(image => image.Url.Length > 0)
+                .OrderBy(image => image.Size)
+                .ToList();
+
+        if (sizes.Count == 0)
+        {
+            return null;
+        }
+
+        var authors = string.Join(", ", Authors(product));
+        var largest = sizes[^1].Url;
+
+        return new CoverOption(
+            "Audible",
+            AmazonOriginal(largest),
+            sizes.FirstOrDefault(image => image.Size >= 300).Url ?? sizes[0].Url,
+            null,
+            null,
+            $"{title}{(Text(product, "subtitle") is { Length: > 0 } subtitle ? ": " + subtitle : "")}{(authors.Length > 0 ? $" · {authors}" : "")}",
+            CoverMatch.Close)
+        {
+            FallbackUrl = largest
+        };
+    }
+
+    /// <summary>
+    /// An Amazon picture at the size it was made, not scaled: "…/91abc._SL2400_.jpg"
+    /// becomes "…/91abc.jpg".
+    /// </summary>
+    public static string AmazonOriginal(string url)
+    {
+        var slash = url.LastIndexOf('/');
+        var name = url[(slash + 1)..];
+        var first = name.IndexOf('.');
+        var last = name.LastIndexOf('.');
+
+        return first > 0 && last > first && url.Contains("media-amazon.com", StringComparison.OrdinalIgnoreCase)
+            ? url[..(slash + 1)] + name[..first] + name[last..]
+            : url;
+    }
+
+    private static IEnumerable<string> Authors(JsonElement product) =>
+        product.TryGetProperty("authors", out var authors) && authors.ValueKind == JsonValueKind.Array
+            ? authors.EnumerateArray().Select(author => Text(author, "name")).Where(name => name.Length > 0).ToList()
+            : [];
+
+    // ------------------------------------------------------------- Books
+
+    private async Task FindBookAsync(CoverItem item, List<CoverOption> options, CancellationToken cancellation)
+    {
+        var (title, writtenAuthor) = CoverNames.BookForSearch(item.Name);
+        var author = CoverNames.UsableCreator(item.Creator.Length > 0 ? item.Creator : writtenAuthor);
+
+        if (item.Isbn.Length > 0)
+        {
+            using var byIsbn =
+                await GetJsonAsync($"{OpenLibrary}?isbn={Uri.EscapeDataString(item.Isbn)}&{OpenLibraryFields}&limit=1", cancellation);
+
+            foreach (var (found, _, _) in ParseOpenLibrary(byIsbn))
+            {
+                options.Add(found with { FoundAs = $"{found.FoundAs} (its ISBN)", Match = CoverMatch.Exact });
+
+                return;
+            }
+        }
+
+        title = CoverNames.Safe(title);
+
+        if (title.Length == 0)
+        {
+            return;
+        }
+
+        var safeAuthor = CoverNames.Safe(author);
+        var query = $"title={Uri.EscapeDataString(title)}" + (safeAuthor.Length > 0 ? $"&author={Uri.EscapeDataString(safeAuthor)}" : "");
+
+        using var search =
+            await GetJsonAsync($"{OpenLibrary}?{query}&{OpenLibraryFields}&limit=5", cancellation);
+
+        var results = ParseOpenLibrary(search).ToList();
+
+        // An author written only in the name may be wrong; try without it.
+        if (results.Count == 0 && safeAuthor.Length > 0)
+        {
+            using var titleOnly =
+                await GetJsonAsync($"{OpenLibrary}?title={Uri.EscapeDataString(title)}&{OpenLibraryFields}&limit=5", cancellation);
+
+            results = ParseOpenLibrary(titleOnly).ToList();
+        }
+
+        foreach (var (found, foundTitle, foundAuthors) in results)
+        {
+            if (CoverNames.Judge(CoverNames.TitleScore(title, foundTitle), CoverNames.SameCreator(author, foundAuthors)) is { } match)
+            {
+                options.Add(found with { Match = match });
+            }
+        }
+    }
+
+    /// <summary>Each book with a cover, with the title and authors it was found under.</summary>
+    public static IEnumerable<(CoverOption Option, string Title, IReadOnlyList<string> Authors)> ParseOpenLibrary(JsonDocument? document)
+    {
+        if (document is null ||
+            !document.RootElement.TryGetProperty("docs", out var docs) ||
+            docs.ValueKind != JsonValueKind.Array)
+        {
+            yield break;
+        }
+
+        foreach (var book in docs.EnumerateArray())
+        {
+            if (!book.TryGetProperty("cover_i", out var cover) || !cover.TryGetInt64(out var coverId) || coverId <= 0)
+            {
+                continue;
+            }
+
+            var title = Text(book, "title");
+
+            IReadOnlyList<string> authors =
+                book.TryGetProperty("author_name", out var names) && names.ValueKind == JsonValueKind.Array
+                    ? names.EnumerateArray().Select(name => name.GetString() ?? string.Empty).Where(name => name.Length > 0).ToList()
+                    : [];
+
+            var year =
+                book.TryGetProperty("first_publish_year", out var published) && published.TryGetInt32(out var value) ? $" ({value})" : "";
+
+            // Without a size, Open Library sends the picture as it was
+            // uploaded, often three times the size of its "large" one.
+            var option =
+                new CoverOption(
+                    "Open Library",
+                    $"{OpenLibraryCovers}{coverId}.jpg",
+                    $"{OpenLibraryCovers}{coverId}-M.jpg",
+                    null,
+                    null,
+                    $"{title}{(authors.Count > 0 ? $" · {string.Join(", ", authors.Take(2))}" : "")}{year}",
+                    CoverMatch.Close)
+                {
+                    FallbackUrl = $"{OpenLibraryCovers}{coverId}-L.jpg"
+                };
+
+            yield return (option, title, authors);
+        }
+    }
+
+    // ------------------------------------------------------------ Adding
+
+    public async Task<IReadOnlyList<CoverResult>> AddAsync(
+        IReadOnlyList<(CoverItem Item, CoverOption Option)> choices,
+        IProgress<int>? progress = null,
+        CancellationToken cancellation = default)
+    {
+        var results = new Dictionary<string, CoverResult>(StringComparer.OrdinalIgnoreCase);
+        var waiting = new List<(CoverItem Item, byte[] Image, string Type, string File)>();
+        var done = 0;
+
+        IReadOnlyList<string> libraryFolders;
+
+        try
+        {
+            libraryFolders = await LibraryFoldersAsync();
+        }
+        catch (InvalidOperationException exception)
+        {
+            return choices.Select(choice => new CoverResult(choice.Item.Id, false, exception.Message)).ToList();
+        }
+
+        // First every cover is fetched and saved, and Jellyfin asked to look...
+        foreach (var (item, option) in choices)
+        {
+            cancellation.ThrowIfCancellationRequested();
+
+            try
+            {
+                var image = await DownloadAsync(option, cancellation);
+
+                var type =
+                    PosterService.ImageType(image)
+                    ?? throw new InvalidOperationException("What the cover site sent isn't a picture.");
+
+                var target = TargetFor(item, type, libraryFolders);
+                var whyNot = target.WhyNot;
+
+                if (target.File is { } file)
+                {
+                    if (TryWrite(file, image, out var writeProblem))
+                    {
+                        await _jellyfin.RefreshItemAsync(item.Id);
+
+                        waiting.Add((item, image, type, file));
+
+                        continue;
+                    }
+
+                    whyNot = $"it couldn't be saved in its folder ({writeProblem})";
+                }
+
+                // ...or, when it can't go in the title's folder, given to Jellyfin.
+                await _jellyfin.SetPosterAsync(item.Id, image, type);
+
+                results[item.Id] = new CoverResult(item.Id, true, $"Given to Jellyfin: {whyNot}.");
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or HttpRequestException or IOException or TaskCanceledException && !cancellation.IsCancellationRequested)
+            {
+                results[item.Id] = new CoverResult(item.Id, false, exception.Message);
+            }
+
+            progress?.Report(++done);
+        }
+
+        // ...then a wait for Jellyfin to pick up the saved ones, which are
+        // given to it directly if it hasn't by then.
+        var pickedUp = await WaitForCoversAsync(waiting.Select(entry => entry.Item.Id).ToList(), cancellation);
+
+        foreach (var (item, image, type, file) in waiting)
+        {
+            var name = Path.GetFileName(file);
+
+            if (pickedUp.Contains(item.Id))
+            {
+                results[item.Id] = new CoverResult(item.Id, true, $"Saved as {name} in its folder. Jellyfin shows it now.", file);
+            }
+            else
+            {
+                try
+                {
+                    await _jellyfin.SetPosterAsync(item.Id, image, type);
+
+                    results[item.Id] = new CoverResult(item.Id, true, $"Saved as {name} in its folder, and given to Jellyfin too, as it hadn't picked it up yet.", file);
+                }
+                catch (InvalidOperationException exception)
+                {
+                    results[item.Id] = new CoverResult(item.Id, true, $"Saved as {name} in its folder. Jellyfin hasn't shown it yet ({exception.Message}); it will at its next library scan.", file);
+                }
+            }
+
+            progress?.Report(++done);
+        }
+
+        var ordered = choices.Select(choice => results[choice.Item.Id]).ToList();
+
+        foreach (var (result, (item, _)) in ordered.Zip(choices))
+        {
+            if (result.Done)
+            {
+                _found.TryRemove(item.Id, out _);
+            }
+
+            await _history.AddRecordAsync(new HistoryRecord
+            {
+                ActionType = HistoryActionType.CoverAdded,
+                FileName = item.Name,
+                LibraryPath = result.SavedTo ?? item.Path,
+                Success = result.Done,
+                Message = result.Message
+            });
+        }
+
+        return ordered;
+    }
+
+    /// <summary>
+    /// Where this title's cover is saved: "cover" for a book, "folder" for an
+    /// album or audiobook (the names Jellyfin reads for each), in the
+    /// title's own folder. Not when the folder holds other titles, is a
+    /// library's own folder, or already has a cover picture.
+    /// </summary>
+    public static CoverTarget TargetFor(CoverItem item, string contentType, IReadOnlyCollection<string> libraryFolders)
+    {
+        var extension = contentType switch { "image/png" => ".png", "image/webp" => ".webp", _ => ".jpg" };
+        var name = (item.Kind == CoverKind.Book ? "cover" : "folder") + extension;
+
+        string? folder;
+        var isFolderItem = Directory.Exists(item.Path);
+
+        if (item.Kind == CoverKind.Album || isFolderItem)
+        {
+            folder = isFolderItem ? item.Path : null;
+        }
+        else
+        {
+            folder = File.Exists(item.Path) ? Path.GetDirectoryName(item.Path) : null;
+        }
+
+        if (folder is null)
+        {
+            return new CoverTarget(null, "its folder can't be reached from here");
+        }
+
+        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
+
+        if (libraryFolders.Any(library => string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(library)), full, StringComparison.OrdinalIgnoreCase)))
+        {
+            return new CoverTarget(null, "it sits straight in a library folder, not one of its own");
+        }
+
+        if (!isFolderItem && item.Kind != CoverKind.Album)
+        {
+            var own = Path.GetFileNameWithoutExtension(item.Path);
+            var extensions = item.Kind == CoverKind.Book ? BookExtensions : AudioExtensions;
+
+            var others =
+                Directory.EnumerateFiles(full)
+                    .Where(file => extensions.Contains(Path.GetExtension(file), StringComparer.OrdinalIgnoreCase))
+                    .Any(file => !string.Equals(Path.GetFileNameWithoutExtension(file), own, StringComparison.OrdinalIgnoreCase));
+
+            if (others)
+            {
+                return new CoverTarget(null, "its folder holds other titles too");
+            }
+        }
+
+        var existing =
+            Directory.EnumerateFiles(full)
+                .FirstOrDefault(file =>
+                    CoverNamesInFolder.Contains(Path.GetFileNameWithoutExtension(file), StringComparer.OrdinalIgnoreCase) &&
+                    PictureExtensions.Contains(Path.GetExtension(file), StringComparer.OrdinalIgnoreCase));
+
+        if (existing is not null)
+        {
+            return new CoverTarget(null, $"its folder already has {Path.GetFileName(existing)}, which is left as it is");
+        }
+
+        return new CoverTarget(Path.Combine(full, name), null);
+    }
+
+    private static bool TryWrite(string file, byte[] image, out string? whyNot)
+    {
+        try
+        {
+            // Never over a file that is already there.
+            using (var stream = new FileStream(file, FileMode.CreateNew, FileAccess.Write))
+            {
+                stream.Write(image);
+            }
+
+            whyNot = null;
+
+            return true;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            AppLog.Warn("Couldn't save a cover in its title's folder.", exception);
+
+            whyNot = exception.Message;
+
+            return false;
+        }
+    }
+
+    private async Task<IReadOnlySet<string>> WaitForCoversAsync(IReadOnlyList<string> ids, CancellationToken cancellation)
+    {
+        var picked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        if (ids.Count == 0)
+        {
+            return picked;
+        }
+
+        var until = DateTime.UtcNow + PickUpWait;
+
+        while (true)
+        {
+            try
+            {
+                picked.UnionWith(await _jellyfin.WithCoverAsync(ids.Where(id => !picked.Contains(id)).ToList()));
+            }
+            catch (InvalidOperationException exception)
+            {
+                AppLog.Warn($"Couldn't check whether Jellyfin picked up the covers: {exception.Message}");
+            }
+
+            if (picked.Count == ids.Count || DateTime.UtcNow >= until)
+            {
+                return picked;
+            }
+
+            await Task.Delay(PickUpCheckEvery, cancellation);
+        }
+    }
+
+    private async Task<IReadOnlyList<string>> LibraryFoldersAsync()
+    {
+        if (_libraryFolders is { } kept && DateTime.UtcNow - kept.ReadUtc < FoldersKeptFor)
+        {
+            return kept.Folders;
+        }
+
+        var folders = await _jellyfin.GetLibraryFoldersAsync();
+
+        _libraryFolders = (DateTime.UtcNow, folders);
+
+        return folders;
+    }
+
+    private async Task<byte[]> DownloadAsync(CoverOption option, CancellationToken cancellation)
+    {
+        try
+        {
+            return await DownloadAsync(option.Url, cancellation);
+        }
+        catch (InvalidOperationException) when (option.FallbackUrl.Length > 0 && option.FallbackUrl != option.Url)
+        {
+            return await DownloadAsync(option.FallbackUrl, cancellation);
+        }
+    }
+
+    private async Task<byte[]> DownloadAsync(string url, CancellationToken cancellation)
+    {
+        try
+        {
+            using var response = await _web.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellation);
+
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new InvalidOperationException($"The cover couldn't be fetched ({(int)response.StatusCode} {response.ReasonPhrase}).");
+            }
+
+            if (response.Content.Headers.ContentLength > PosterService.MaxImageBytes)
+            {
+                throw new InvalidOperationException("That cover is too big (over 25 MB).");
+            }
+
+            return await PosterService.ReadLimitedAsync(await response.Content.ReadAsStreamAsync(cancellation));
+        }
+        catch (HttpRequestException exception)
+        {
+            throw new InvalidOperationException($"The cover couldn't be fetched from {new Uri(url).Host}.", exception);
+        }
+    }
+
+    // ------------------------------------------------------------- Sizes
+
+    private async Task<(int Width, int Height)?> ProbeSizeAsync(string url, CancellationToken cancellation)
+    {
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+
+            request.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, SizeProbeBytes - 1);
+
+            using var response = await _web.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation);
+
+            if (!response.IsSuccessStatusCode)
+            {
+                return null;
+            }
+
+            await using var stream = await response.Content.ReadAsStreamAsync(cancellation);
+
+            var buffer = new byte[SizeProbeBytes];
+            var read = 0;
+
+            while (read < buffer.Length)
+            {
+                var count = await stream.ReadAsync(buffer.AsMemory(read), cancellation);
+
+                if (count == 0)
+                {
+                    break;
+                }
+
+                read += count;
+            }
+
+            return ImageSize(buffer.AsSpan(0, read));
+        }
+        catch (Exception exception) when (exception is HttpRequestException or IOException || (exception is TaskCanceledException && !cancellation.IsCancellationRequested))
+        {
+            return null;
+        }
+    }
+
+    /// <summary>A JPEG's, PNG's or WebP's width and height, from its first bytes.</summary>
+    public static (int Width, int Height)? ImageSize(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.Length >= 24 && PosterService.ImageType(bytes) == "image/png")
+        {
+            return (ReadBigEndian(bytes[16..20]), ReadBigEndian(bytes[20..24]));
+        }
+
+        if (bytes.Length >= 30 && PosterService.ImageType(bytes) == "image/webp")
+        {
+            var chunk = System.Text.Encoding.ASCII.GetString(bytes[12..16]);
+
+            return chunk switch
+            {
+                "VP8X" => (1 + (bytes[24] | bytes[25] << 8 | bytes[26] << 16), 1 + (bytes[27] | bytes[28] << 8 | bytes[29] << 16)),
+                "VP8 " => ((bytes[26] | bytes[27] << 8) & 0x3FFF, (bytes[28] | bytes[29] << 8) & 0x3FFF),
+                "VP8L" => (1 + ((bytes[21] | bytes[22] << 8) & 0x3FFF), 1 + ((bytes[22] >> 6 | bytes[23] << 2 | bytes[24] << 10) & 0x3FFF)),
+                _ => null
+            };
+        }
+
+        if (bytes.Length < 4 || PosterService.ImageType(bytes) != "image/jpeg")
+        {
+            return null;
+        }
+
+        var index = 2;
+
+        while (index + 9 < bytes.Length)
+        {
+            if (bytes[index] != 0xFF)
+            {
+                index++;
+
+                continue;
+            }
+
+            var marker = bytes[index + 1];
+
+            // Start-of-frame markers carry the size; DHT, JPG and DAC don't.
+            if (marker is >= 0xC0 and <= 0xCF and not 0xC4 and not 0xC8 and not 0xCC)
+            {
+                return ((bytes[index + 7] << 8) | bytes[index + 8], (bytes[index + 5] << 8) | bytes[index + 6]);
+            }
+
+            if (marker is 0xD8 or 0x01 or (>= 0xD0 and <= 0xD7) or 0xFF)
+            {
+                index += marker == 0xFF ? 1 : 2;
+
+                continue;
+            }
+
+            index += 2 + ((bytes[index + 2] << 8) | bytes[index + 3]);
+        }
+
+        return null;
+    }
+
+    private static int ReadBigEndian(ReadOnlySpan<byte> bytes) =>
+        bytes[0] << 24 | bytes[1] << 16 | bytes[2] << 8 | bytes[3];
+
+    // ----------------------------------------------------------- Helpers
+
+    /// <summary>JSON from a cover site; null for "not found".</summary>
+    private async Task<JsonDocument?> GetJsonAsync(string url, CancellationToken cancellation)
+    {
+        using var response = await _web.GetAsync(url, cancellation);
+
+        if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            return null;
+        }
+
+        response.EnsureSuccessStatusCode();
+
+        return JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellation));
+    }
+
+    private static string Https(string url) =>
+        url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ? "https://" + url[7..] : url;
+
+    private static string Text(JsonElement element, string property) =>
+        element.ValueKind == JsonValueKind.Object &&
+        element.TryGetProperty(property, out var value) &&
+        value.ValueKind == JsonValueKind.String
+            ? value.GetString() ?? string.Empty
+            : string.Empty;
+}

@@ -432,7 +432,7 @@ public class PosterService : IPosterService
         return url;
     }
 
-    private static async Task<byte[]> ReadLimitedAsync(
+    internal static async Task<byte[]> ReadLimitedAsync(
         Stream stream)
     {
         await using (stream)
