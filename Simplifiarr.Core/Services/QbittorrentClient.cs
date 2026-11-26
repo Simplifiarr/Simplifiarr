@@ -182,7 +182,8 @@ public class QbittorrentClient : ITorrentClient
                     new TorrentContentFile(
                         // qBittorrent always uses "/" here.
                         GetString(file, "name").Replace('/', Path.DirectorySeparatorChar),
-                        GetLong(file, "size")))
+                        GetLong(file, "size"),
+                        file.TryGetProperty("progress", out var progress) && progress.TryGetDouble(out var done) ? done : 1))
                 .ToList();
         }
         catch (Exception exception) when (IsConnectionProblem(exception))

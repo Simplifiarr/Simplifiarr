@@ -17,6 +17,13 @@ public class SeedMoveService : ISeedMoveService
     // Generous: a recheck reads every byte. Allows for a slow drive.
     private const long SlowestBytesPerSecond = 20L * 1024 * 1024;
 
+    // qBittorrent's name for a file it doesn't have all of yet, when
+    // "Append .!qB extension to incomplete files" is on. A recheck renames
+    // every file to it until each one passes.
+    private const string IncompleteSuffix = ".!qB";
+
+    private const string DifferentFileName = "seed-move-different.json";
+
     private readonly DriveCandidateCache<SeedMoveCandidate> _cache =
         new(
             "seed-move-cache.json",
@@ -26,6 +33,12 @@ public class SeedMoveService : ISeedMoveService
                 File.Exists(Path.Combine(candidate.SavePath, candidate.Files[0].RelativePath)));
 
     private readonly SemaphoreSlim _oneAtATime = new(1, 1);
+
+    // Library files a check showed aren't the same as the torrent's, though
+    // the size is: damaged, or another encode. Kept as path, size and time
+    // written, so a replaced file is trusted again.
+    private readonly string _differentPath = AppPaths.DataFile(DifferentFileName);
+    private readonly HashSet<string> _different;
 
     private readonly ISettingsService _settings;
     private readonly IFileInventoryService _inventory;
@@ -45,6 +58,7 @@ public class SeedMoveService : ISeedMoveService
         _client = client;
         _hardlinks = hardlinks;
         _history = history;
+        _different = new HashSet<string>(JsonFileStore.Load<List<string>>(_differentPath) ?? [], StringComparer.OrdinalIgnoreCase);
     }
 
     public event Action? Changed;
@@ -190,7 +204,7 @@ public class SeedMoveService : ISeedMoveService
                                     SizeBytes = file.SizeBytes,
                                     LibraryCandidates =
                                         librarySizes.TryGetValue(file.SizeBytes, out var matches)
-                                            ? matches.Where(match => ReferenceEquals(match.Owner, target)).Select(match => match.Path).ToList()
+                                            ? matches.Where(match => ReferenceEquals(match.Owner, target) && !KnownDifferent(match.Path)).Select(match => match.Path).ToList()
                                             : []
                                 })
                             .ToList()
@@ -472,11 +486,18 @@ public class SeedMoveService : ISeedMoveService
 
         foreach (var link in links)
         {
-            if (File.Exists(link.Link) && !await _hardlinks.AreHardlinkedAsync(link.Link, link.Library))
+            foreach (var name in new[] { link.Link, link.Link + IncompleteSuffix })
             {
-                return new(false, $"A different file is already at {link.Link}. Nothing was changed.");
+                if (File.Exists(name) && !await _hardlinks.AreHardlinkedAsync(name, link.Library))
+                {
+                    return new(false, $"A different file is already at {name}. Nothing was changed.");
+                }
             }
         }
+
+        // A link left under qBittorrent's incomplete name by an earlier try
+        // would stop qBittorrent renaming the new one.
+        await RemoveLinksAsync(links.Where(link => File.Exists(link.Link + IncompleteSuffix)).Select(link => (link.Library, link.Link + IncompleteSuffix)));
 
         // 4. Pause, link, move, recheck.
         var wasStopped = torrent.Status == TorrentStatus.Stopped;
@@ -541,7 +562,20 @@ public class SeedMoveService : ISeedMoveService
 
         if (!proven)
         {
-            return await RollBackAsync(candidate, created, moved);
+            // Which shared files didn't pass, asked before moving back.
+            var notPassed =
+                moved
+                    ? (await _client.GetTorrentFilesAsync(candidate.TorrentHash) ?? [])
+                        .Where(file => file.Progress < 1)
+                        .Select(file => file.RelativePath)
+                        .ToHashSet(StringComparer.OrdinalIgnoreCase)
+                    : [];
+
+            var result = await RollBackAsync(candidate, created, moved);
+
+            return moved
+                ? await ExplainFailedCheckAsync(candidate, links.Where(link => notPassed.Contains(Path.GetRelativePath(candidate.TargetSavePath, link.Link))), result, cancellationToken)
+                : result;
         }
 
         // 5. The torrent now seeds from the library's drive. The old files
@@ -626,10 +660,80 @@ public class SeedMoveService : ISeedMoveService
         return new(false, $"{note} The torrent is back in {candidate.SavePath}, paused, and is being rechecked. Nothing was deleted.");
     }
 
+    /// <summary>
+    /// After a check that didn't pass: compares each shared file that
+    /// didn't pass with the torrent's own copy. One that differs is a
+    /// damaged or different library file, and is copied across next time
+    /// instead of shared. None differing means the check was stopped or
+    /// didn't finish.
+    /// </summary>
+    private async Task<SeedMoveResult> ExplainFailedCheckAsync(
+        SeedMoveCandidate candidate,
+        IEnumerable<(string Library, string Link, string Source, long Size)> notPassed,
+        SeedMoveResult rolledBack,
+        CancellationToken cancellationToken)
+    {
+        var different = new List<string>();
+
+        foreach (var link in notPassed)
+        {
+            Report(candidate, $"Comparing {Path.GetFileName(link.Library)} with the torrent's copy");
+
+            if (File.Exists(link.Source) && File.Exists(link.Library) &&
+                !await FileContentComparer.AreIdenticalAsync(link.Source, link.Library, cancellationToken))
+            {
+                different.Add(link.Library);
+                _different.Add(DifferentKey(link.Library));
+            }
+        }
+
+        if (different.Count == 0)
+        {
+            return rolledBack with
+            {
+                Message = rolledBack.Message.Replace(
+                    $"{_client.Name}'s check didn't pass.",
+                    $"{_client.Name}'s check didn't finish (was it stopped?). The library's files match the torrent's, so try again and let the check run: it reads every file.")
+            };
+        }
+
+        JsonFileStore.Save(_differentPath, _different.ToList());
+        AppLog.Warn($"Move Seeds: {different.Count} library file(s) aren't the same as {candidate.TorrentName}'s: {string.Join(", ", different)}");
+
+        var names = string.Join(", ", different.Take(5).Select(Path.GetFileName));
+
+        if (different.Count > 5)
+        {
+            names += $" and {different.Count - 5} more";
+        }
+
+        return rolledBack with
+        {
+            Message =
+                rolledBack.Message +
+                $" {different.Count} library file(s) aren't the same as the torrent's, though the size is: {names}. " +
+                "They may be damaged; replace them through Sonarr or Radarr. " +
+                $"Move it again and {_client.Name} copies those across instead of sharing them."
+        };
+    }
+
+    private bool KnownDifferent(
+        string path) =>
+        _different.Count > 0 && _different.Contains(DifferentKey(path));
+
+    private static string DifferentKey(
+        string path)
+    {
+        var file = new FileInfo(path);
+
+        return file.Exists ? $"{file.FullName}|{file.Length}|{file.LastWriteTimeUtc.Ticks}" : file.FullName;
+    }
+
     private async Task RemoveLinksAsync(
         IEnumerable<(string Library, string Link)> created)
     {
-        foreach (var (library, link) in created)
+        // qBittorrent may have renamed a link to its incomplete name.
+        foreach (var (library, link) in created.SelectMany(made => new[] { made, (made.Library, made.Link + IncompleteSuffix) }).Distinct())
         {
             // Only a name Simplifiarr made that still points at the library file.
             if (File.Exists(link) && await _hardlinks.AreHardlinkedAsync(link, library))
@@ -651,7 +755,7 @@ public class SeedMoveService : ISeedMoveService
         string source,
         CancellationToken cancellationToken)
     {
-        var existing = file.LibraryCandidates.Where(File.Exists).ToList();
+        var existing = file.LibraryCandidates.Where(path => File.Exists(path) && !KnownDifferent(path)).ToList();
 
         // One file of exactly this size is it; the recheck proves it. With
         // several, compare each to find the right one.

@@ -26,7 +26,14 @@
             on the library's drive (instant, and it takes no space), and tells @Client.Name to
             seed from there. @Client.Name then checks every piece of the torrent. Only if every
             piece passes is the old copy deleted. If the check doesn't pass,
-            the torrent is pointed back at its old files, which were never touched.
+            the torrent is pointed back at its old files, which were never touched, and
+            @Client.Name checks them again.
+        </p>
+        <p class="mb-2">
+            Let each check finish: it reads every file, so a big torrent takes minutes. A check
+            stopped in @Client.Name counts as not passing. When a library file isn't the same as
+            the torrent's (damaged, or a different encode of the same size), Simplifiarr names it,
+            and the next move has @Client.Name copy that file across instead of sharing it.
         </p>
         <p class="mb-2">
             Files the library doesn't have, such as samples or episodes Sonarr skipped, are
@@ -153,6 +160,7 @@ else
                 <strong>Move @_pending.Count torrent(s) to their library's drive?</strong>
                 They're moved one after another, each checked by @Client.Name before its old copy
                 is deleted. That frees @SizeFormatter.FormatBytes(_pending.Sum(candidate => candidate.LinkedBytes)).
+                Leave the checks running in @Client.Name until they finish.
             </Message>
         </BatchConfirmBanner>
     }

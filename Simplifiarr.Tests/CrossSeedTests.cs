@@ -185,19 +185,37 @@ internal sealed class FakeTorrentClient : ITorrentClient
         return Task.FromResult<string?>(null);
     }
 
+    /// <summary>Like "Append .!qB extension to incomplete files": a file that fails a check is renamed.</summary>
+    public bool RenameIncomplete { get; set; }
+
+    /// <summary>The next check is stopped before it reads anything, as if stopped by hand.</summary>
+    public bool StopNextCheck { get; set; }
+
     public Task<string?> RecheckTorrentAsync(string torrentHash)
     {
         Calls.Add("recheck");
 
         var torrent = Torrent(torrentHash);
+        var stopped = StopNextCheck;
+        StopNextCheck = false;
 
-        var complete =
-            Files[torrentHash].All(file =>
+        var files = Files[torrentHash];
+
+        for (var index = 0; index < files.Count; index++)
+        {
+            var (file, content) = files[index];
+            var path = Path.Combine(torrent.SavePath, file.RelativePath);
+            var passed = !stopped && File.Exists(path) && File.ReadAllBytes(path).AsSpan().SequenceEqual(content);
+
+            if (!passed && RenameIncomplete && File.Exists(path))
             {
-                var path = Path.Combine(torrent.SavePath, file.File.RelativePath);
+                File.Move(path, path + ".!qB");
+            }
 
-                return File.Exists(path) && File.ReadAllBytes(path).AsSpan().SequenceEqual(file.Content);
-            });
+            files[index] = (file with { Progress = passed ? 1 : 0 }, content);
+        }
+
+        var complete = files.All(file => file.File.Progress >= 1);
 
         torrent.Progress = complete ? 1 : 0;
         Set(torrent, complete ? "stoppedUP" : "stoppedDL");

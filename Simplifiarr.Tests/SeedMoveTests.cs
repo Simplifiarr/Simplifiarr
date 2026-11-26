@@ -254,6 +254,63 @@ public class SeedMoveTests : TempFolderTest
     }
 
     [TestMethod]
+    public async Task A_damaged_library_file_is_named_and_copied_across_next_time()
+    {
+        _qbittorrent.RenameIncomplete = true;
+
+        var oldFolder = Seed(
+            (@"Night Shift S01\E01.mkv", "episode one"),
+            (@"Night Shift S01\E02.mkv", "the second episode"));
+        var good = Write(Path.Combine(_secondTv, @"Night Shift\Season 1\E01.mkv"), "episode one");
+
+        // Same size, but part of it is lost.
+        var damaged = Write(Path.Combine(_secondTv, @"Night Shift\Season 1\E02.mkv"), "the second \0\0\0\0\0\0\0");
+        var newFolder = Path.Combine(_secondDownloads, "tv", "Night Shift S01");
+
+        var candidate = await FindAsync();
+        var first = await _service.MoveAsync(candidate);
+
+        Assert.IsFalse(first.Succeeded);
+        StringAssert.Contains(first.Message, "1 library file(s) aren't the same");
+        StringAssert.Contains(first.Message, "E02.mkv");
+        Assert.AreEqual(oldFolder, _qbittorrent.Torrents.Single().SavePath);
+        Assert.IsEmpty(
+            Directory.Exists(newFolder) ? Directory.GetFiles(newFolder) : [],
+            "No link is left behind, not even under qBittorrent's incomplete name.");
+
+        // A new scan no longer counts it as in the library (here that leaves
+        // too little shared to list it); moving again copies it instead.
+        await _service.ScanAsync("First");
+        Assert.IsEmpty(_service.GetCandidates("First"));
+
+        var second = await _service.MoveAsync(candidate);
+
+        Assert.IsTrue(second.Succeeded, second.Message);
+        Assert.IsTrue(await _hardlinks.AreHardlinkedAsync(Path.Combine(newFolder, "E01.mkv"), good));
+        Assert.IsFalse(await _hardlinks.AreHardlinkedAsync(Path.Combine(newFolder, "E02.mkv"), damaged));
+        Assert.AreEqual("the second episode", File.ReadAllText(Path.Combine(newFolder, "E02.mkv")));
+        Assert.AreEqual("the second \0\0\0\0\0\0\0", File.ReadAllText(damaged), "The library's file is left for you to replace.");
+    }
+
+    [TestMethod]
+    public async Task A_check_stopped_before_it_finished_says_so()
+    {
+        Seed((@"Night Shift S01\E01.mkv", "episode one"));
+        Write(Path.Combine(_secondTv, @"Night Shift\Season 1\E01.mkv"), "episode one");
+        _qbittorrent.StopNextCheck = true;
+
+        var result = await _service.MoveAsync(await FindAsync());
+
+        Assert.IsFalse(result.Succeeded);
+        StringAssert.Contains(result.Message, "didn't finish");
+        Assert.DoesNotContain("aren't the same", result.Message);
+
+        var again = await _service.MoveAsync(await FindAsync());
+
+        Assert.IsTrue(again.Succeeded, again.Message);
+    }
+
+    [TestMethod]
     public async Task A_torrent_moved_since_the_scan_is_left_alone()
     {
         Seed((@"Night Shift S01\E01.mkv", "episode one"));
