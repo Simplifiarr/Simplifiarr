@@ -48,9 +48,11 @@ public static class StoragePlanner
         IReadOnlyList<Destination> destinations,
         Func<StorageTitle, WatchRecord?>? watch = null,
         long largestBytes = long.MaxValue,
-        DateTime? recentAfterUtc = null)
+        DateTime? recentAfterUtc = null,
+        StoragePlanRules rules = StoragePlanRules.All)
     {
         var recent = recentAfterUtc ?? DateTime.MaxValue;
+        var onlyFull = rules.HasFlag(StoragePlanRules.OnlyFullDrives);
 
         var suggestions = new List<StorageMoveSuggestion>();
 
@@ -58,9 +60,16 @@ public static class StoragePlanner
         var used =
             drives.ToDictionary(drive => drive.Root, drive => drive.UsedBytes, StringComparer.OrdinalIgnoreCase);
 
-        foreach (var drive in drives.Where(drive => drive.IsAvailable && drive.IsOverLimit).OrderByDescending(drive => drive.ToFreeBytes))
+        var from =
+            onlyFull
+                ? drives.Where(drive => drive.IsAvailable && drive.IsOverLimit).OrderByDescending(drive => drive.ToFreeBytes)
+                : drives.Where(drive => drive.IsAvailable).OrderByDescending(drive => drive.UsedPercent);
+
+        foreach (var drive in from)
         {
-            var needed = used[drive.Root] - drive.TargetBytes;
+            // Without the full-drive rule there is no target: every title
+            // that can move is listed.
+            var needed = onlyFull ? used[drive.Root] - drive.TargetBytes : long.MaxValue;
 
             if (needed <= 0)
             {
@@ -68,10 +77,7 @@ public static class StoragePlanner
             }
 
             var movable =
-                drive.Titles.Where(title =>
-                    title.CanMove &&
-                    title.SizeBytes <= largestBytes &&
-                    !IsRecent(title, watch?.Invoke(title), recent));
+                drive.Titles.Where(title => Allowed(title, watch?.Invoke(title), rules, largestBytes, recent));
 
             foreach (var title in MoveOrder(movable, watch))
             {
@@ -110,14 +116,32 @@ public static class StoragePlanner
                         target.DriveName,
                         target.LibraryPath));
 
-                used[drive.Root] -= title.SizeBytes;
-                used[target.Root] += title.SizeBytes;
-                needed -= title.SizeBytes;
+                // A plan adds up; a list of everything that could move
+                // shows each title on its own (the mover checks for room).
+                if (onlyFull)
+                {
+                    used[drive.Root] -= title.SizeBytes;
+                    used[target.Root] += title.SizeBytes;
+                    needed -= title.SizeBytes;
+                }
             }
         }
 
         return suggestions;
     }
+
+    /// <summary>A movie or show, not seeding, that the rules let move.</summary>
+    public static bool Allowed(
+        StorageTitle title,
+        WatchRecord? watch,
+        StoragePlanRules rules,
+        long largestBytes,
+        DateTime recentAfterUtc) =>
+        title.Kind is StorageKinds.Movies or StorageKinds.Tv &&
+        !title.IsSeeding &&
+        !(rules.HasFlag(StoragePlanRules.NotAiring) && title.StaysForNewEpisodes) &&
+        !(rules.HasFlag(StoragePlanRules.NotTooBig) && title.SizeBytes > largestBytes) &&
+        !(rules.HasFlag(StoragePlanRules.NotRecent) && IsRecent(title, watch, recentAfterUtc));
 
     /// <summary>
     /// The order titles leave a full drive: favorites last, then fewest
@@ -141,18 +165,19 @@ public static class StoragePlanner
         IEnumerable<StorageDrive> drives,
         Func<StorageTitle, WatchRecord?>? watch,
         long largestBytes,
-        DateTime recentAfterUtc) =>
+        DateTime recentAfterUtc,
+        StoragePlanRules rules = StoragePlanRules.All) =>
         drives
-            .Where(drive => drive.IsAvailable && drive.IsOverLimit)
+            .Where(drive => drive.IsAvailable && (drive.IsOverLimit || !rules.HasFlag(StoragePlanRules.OnlyFullDrives)))
             .SelectMany(drive => drive.Titles)
             .Where(title => title.Kind is StorageKinds.Movies or StorageKinds.Tv)
             .Select(title => (
                 Title: title,
                 Reason:
                     title.IsSeeding ? "Still seeding"
-                    : title.StaysForNewEpisodes ? "Still airing"
-                    : IsRecent(title, watch?.Invoke(title), recentAfterUtc) ? "Added or changed recently"
-                    : title.SizeBytes > largestBytes ? "Too big to move by itself"
+                    : rules.HasFlag(StoragePlanRules.NotAiring) && title.StaysForNewEpisodes ? "Still airing"
+                    : rules.HasFlag(StoragePlanRules.NotRecent) && IsRecent(title, watch?.Invoke(title), recentAfterUtc) ? "Added or changed recently"
+                    : rules.HasFlag(StoragePlanRules.NotTooBig) && title.SizeBytes > largestBytes ? "Too big to move by itself"
                     : null))
             .Where(entry => entry.Reason is not null)
             .Select(entry => (entry.Title, entry.Reason!))

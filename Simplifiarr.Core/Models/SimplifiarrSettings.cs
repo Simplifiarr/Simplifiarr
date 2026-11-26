@@ -158,6 +158,12 @@ public class SimplifiarrSettings
     public int StorageRecentDays { get; set; } = 14;
 
     /// <summary>
+    /// The rules Storage's plan follows (all of them unless you untick
+    /// some on the Storage page). Automatic moves always follow all of them.
+    /// </summary>
+    public StoragePlanRules StoragePlanRules { get; set; } = StoragePlanRules.All;
+
+    /// <summary>
     /// The drive entry new downloads land on, or blank when each drive has
     /// its own downloads. When set, that drive is the one kept clear: its
     /// finished titles move to the other drives as it fills, and nothing is

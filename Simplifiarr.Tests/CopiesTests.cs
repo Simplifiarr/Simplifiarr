@@ -101,6 +101,25 @@ public class CopiesTests : TempFolderTest
     }
 
     [TestMethod]
+    public async Task A_file_still_downloading_under_its_unfinished_name_is_not_a_leftover()
+    {
+        // qBittorrent lists "Snow Lodge.mkv"; on disk it is "Snow Lodge.mkv.!qB" until done.
+        var listed = Path.Combine(_torrents, "Movies", "Snow Lodge (2026) 1080p.mkv");
+        var part = Write(_torrents, @"Movies\Snow Lodge (2026) 1080p.mkv.!qB", "half a film");
+        File.SetLastWriteTimeUtc(part, DateTime.UtcNow.AddDays(-3));
+        _client.Torrents.Add(new TorrentRecord { Name = Path.GetFileName(listed), SavePath = Path.GetDirectoryName(listed)!, ContentPath = listed });
+
+        Assert.IsEmpty((await _service.ScanAsync()).ToDelete, "Its torrent is still downloading it.");
+
+        // With no torrent, an old part is a leftover; one written to lately isn't.
+        _client.Torrents.Clear();
+        Assert.HasCount(1, (await _service.ScanAsync()).ToDelete);
+
+        File.SetLastWriteTimeUtc(part, DateTime.UtcNow);
+        Assert.IsEmpty((await _service.ScanAsync()).ToDelete, "Something is still writing it.");
+    }
+
+    [TestMethod]
     public async Task The_same_bytes_seeding_on_the_same_drive_are_linked_not_deleted()
     {
         var film = Write(_movies, @"Night Pier (2021)\Night Pier (2021).mkv", "the film");

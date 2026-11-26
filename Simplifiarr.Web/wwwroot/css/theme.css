@@ -2079,3 +2079,12 @@ tr.is-left-out > td {
     border-radius: var(--app-radius);
     background: var(--app-surface);
 }
+
+/* Storage: the plan's rules */
+.plan-rules-title {
+  float: none;
+  width: auto;
+  margin-bottom: .35rem;
+  font-size: .9375rem;
+  font-weight: 600;
+}

@@ -64,6 +64,38 @@ public class StoragePlannerTests
     }
 
     [TestMethod]
+    public void With_the_rules_unticked_every_title_that_can_move_is_listed()
+    {
+        var airing = Title("Harbor Lights", 40, StorageKinds.Tv);
+        airing.StaysForNewEpisodes = true;
+
+        var drives = new List<StorageDrive>
+        {
+            // Under its limit: the plan alone lists nothing.
+            Protected(@"C:\", 1000, 500, 80, 60, Title("Quiet Field", 20), Title("Big Sky", 150), airing, Title("Seeded", 30, seedingGb: 30)),
+            Overflow(@"O:\", 4000, 1000, null, Title("Long Road", 25)),
+            Overflow(@"F:\", 1000, 200)
+        };
+
+        Assert.IsEmpty(StoragePlanner.Suggest(drives, Everywhere, largestBytes: 100 * Gb));
+
+        var everything = StoragePlanner.Suggest(drives, Everywhere, largestBytes: 100 * Gb, rules: StoragePlanRules.None);
+
+        CollectionAssert.AreEquivalent(
+            new[] { "Quiet Field", "Big Sky", "Harbor Lights", "Long Road" },
+            everything.Select(suggestion => suggestion.Title.Name).ToArray(),
+            "Everything but the seeding title, from every drive.");
+        Assert.AreEqual(@"F:\", everything.Single(suggestion => suggestion.Title.Name == "Long Road").ToRoot, "Never onto the protected drive.");
+        Assert.AreEqual(@"O:\", everything.Single(suggestion => suggestion.Title.Name == "Big Sky").ToRoot, "The most free space.");
+
+        // One rule back on: the size limit.
+        var smaller = StoragePlanner.Suggest(drives, Everywhere, largestBytes: 100 * Gb, rules: StoragePlanRules.NotTooBig);
+
+        Assert.DoesNotContain("Big Sky", smaller.Select(suggestion => suggestion.Title.Name).ToList());
+        Assert.Contains("Harbor Lights", smaller.Select(suggestion => suggestion.Title.Name).ToList());
+    }
+
+    [TestMethod]
     public void Over_its_start_a_protected_drive_is_brought_back_to_its_target()
     {
         // 850 used: over 80%, so down to 60% (600): 250 GB has to go.

@@ -197,25 +197,61 @@ else
         @* ------------------------------------------------------ Plan *@
 
         var full = _drives!.Where(drive => drive.IsAvailable && drive.IsOverLimit).ToList();
+        var onlyFull = _rules.HasFlag(StoragePlanRules.OnlyFullDrives);
 
-        @if (full.Count == 0)
+        <fieldset class="panel storage-box mb-3">
+            <legend class="plan-rules-title">What the plan follows</legend>
+
+            @foreach (var (rule, label) in RuleLabels)
+            {
+                var id = $"plan-rule-{(int)rule}";
+
+                <div class="form-check">
+                    <input id="@id" class="form-check-input" type="checkbox"
+                           checked="@_rules.HasFlag(rule)"
+                           @onchange="change => SetRuleAsync(rule, change.Value is true)" />
+                    <label class="form-check-label" for="@id">@label</label>
+                </div>
+            }
+
+            <div class="cell-note mt-1">
+                Untick them all to list every movie and show that could move. Titles still seeding are never listed:
+                moving them would free nothing. Automatic moves always follow every rule.
+            </div>
+        </fieldset>
+
+        @if (onlyFull && full.Count == 0)
         {
             <EmptyState Icon="check-circle" Text="Every drive is fine. Nothing needs to move." />
         }
         else
         {
-            @foreach (var drive in full)
+            @if (onlyFull)
             {
-                var moves = _suggestions.Where(suggestion => suggestion.FromRoot == drive.Root).ToList();
+                @foreach (var drive in full)
+                {
+                    var moves = _suggestions.Where(suggestion => suggestion.FromRoot == drive.Root).ToList();
 
-                <div class="panel storage-box mb-3">
-                    <p class="mb-2">@PlanSentence(drive, moves)</p>
+                    <div class="panel storage-box mb-3">
+                        <p class="mb-2">@PlanSentence(drive, moves)</p>
 
-                    @if (moves.Count == 0)
-                    {
-                        <div class="cell-note">@NoMovesReason()</div>
-                    }
-                </div>
+                        @if (moves.Count == 0)
+                        {
+                            <div class="cell-note">@NoMovesReason()</div>
+                        }
+                    </div>
+                }
+            }
+            else if (_suggestions.Count == 0)
+            {
+                <EmptyState Icon="check-circle" Text="Nothing can move: no other drive has room for any title the rules allow." />
+            }
+            else
+            {
+                <p class="cell-note">
+                    Every title the ticked rules allow, from every drive, with the drive that has the most room for it.
+                    Each one is shown on its own, so pick a few at a time: the move checks for room before it starts.
+                </p>
             }
 
             @if (_suggestions.Count > 0)
@@ -228,22 +264,25 @@ else
                     </div>
 
                     <div class="toolbar-actions">
-                        <button type="button"
-                                class="btn btn-secondary btn-sm"
-                                @onclick="() => _showPlanList = !_showPlanList">
-                            @(_showPlanList ? "Hide titles" : "Review titles")
-                        </button>
+                        @if (onlyFull)
+                        {
+                            <button type="button"
+                                    class="btn btn-secondary btn-sm"
+                                    @onclick="() => _showPlanList = !_showPlanList">
+                                @(_showPlanList ? "Hide titles" : "Review titles")
+                            </button>
 
-                        <button type="button"
-                                class="btn btn-primary btn-sm"
-                                disabled="@(waiting == 0)"
-                                @onclick="MoveAllSuggestions">
-                            Move all (@waiting)
-                        </button>
+                            <button type="button"
+                                    class="btn btn-primary btn-sm"
+                                    disabled="@(waiting == 0)"
+                                    @onclick="MoveAllSuggestions">
+                                Move all (@waiting)
+                            </button>
+                        }
                     </div>
                 </div>
 
-                @if (_showPlanList)
+                @if (_showPlanList || !onlyFull)
                 {
                     <div class="toolbar">
                         <div class="toolbar-summary cell-note">
@@ -269,6 +308,10 @@ else
                                 <tr>
                                     <th class="col-check">Select</th>
                                     <th>Title</th>
+                                    @if (!onlyFull)
+                                    {
+                                        <th>From</th>
+                                    }
                                     <th>To</th>
                                     <th class="col-num">Size</th>
                                 </tr>
@@ -292,6 +335,10 @@ else
                                                 }
                                             </div>
                                         </td>
+                                        @if (!onlyFull)
+                                        {
+                                            <td>@suggestion.FromRoot</td>
+                                        }
                                         <td>@suggestion.ToRoot</td>
                                         <td class="col-num">@SizeFormatter.FormatBytes(suggestion.Title.SizeBytes)</td>
                                     </tr>
@@ -622,6 +669,27 @@ else
 
     private List<StorageReview> _reviews = [];
 
+    private StoragePlanRules _rules = StoragePlanRules.All;
+
+    private List<(StoragePlanRules Rule, string Label)> RuleLabels =>
+    [
+        (StoragePlanRules.OnlyFullDrives, "Only move off drives past their limit, until they're back under it"),
+        (StoragePlanRules.NotAiring, "Leave shows Sonarr still gets episodes of"),
+        (StoragePlanRules.NotRecent, _recentDays > 0 ? $"Leave titles added or changed in the last {_recentDays} day(s)" : "Leave titles added or changed lately (no wait is set)"),
+        (StoragePlanRules.NotTooBig, _largestGb > 0 ? $"Leave titles over {_largestGb} GB" : "Leave very big titles (no size limit is set)")
+    ];
+
+    private async Task SetRuleAsync(StoragePlanRules rule, bool on)
+    {
+        var settings = await SettingsService.GetSettingsAsync();
+
+        settings.StoragePlanRules = on ? settings.StoragePlanRules | rule : settings.StoragePlanRules & ~rule;
+        await SettingsService.SaveSettingsAsync(settings);
+
+        _showPlanList = false;
+        await LoadAsync();
+    }
+
     // Title folder -> the most Size Reduction has found it could save.
     private Dictionary<string, long> _shrinkable = new(StringComparer.OrdinalIgnoreCase);
     private int _unwatchedMonths = 6;
@@ -725,7 +793,15 @@ else
 
         _destinations = StoragePlanner.Destinations(settings.DriveProfiles);
         _drives = await StorageService.GetDrivesAsync();
-        _suggestions = await StorageService.GetSuggestionsAsync(WatchHistory.Find);
+        _rules = settings.StoragePlanRules;
+        _suggestions =
+            StoragePlanner.Suggest(
+                _drives,
+                _destinations,
+                WatchHistory.Find,
+                StoragePlanner.LargestToMoveBytes(settings),
+                StoragePlanner.RecentAfterUtc(settings, DateTime.UtcNow),
+                _rules);
 
         _largestGb = settings.StorageLargestToMoveGb;
         _recentDays = settings.StorageRecentDays;
@@ -734,7 +810,8 @@ else
                 _drives,
                 WatchHistory.Find,
                 StoragePlanner.LargestToMoveBytes(settings),
-                StoragePlanner.RecentAfterUtc(settings, DateTime.UtcNow));
+                StoragePlanner.RecentAfterUtc(settings, DateTime.UtcNow),
+                _rules);
 
         _unwatchedMonths = settings.StorageUnwatchedMonths;
 

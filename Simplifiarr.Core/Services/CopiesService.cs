@@ -599,6 +599,15 @@ public sealed class CopiesService : ICopiesService
             return null;
         }
 
+        // An unfinished part written to lately is still downloading, even
+        // if no torrent seems to own it (one added since, say).
+        if (entries.Any(seen =>
+                seen.File.FullPath.EndsWith(PartSuffix, StringComparison.OrdinalIgnoreCase) &&
+                DateTime.UtcNow - seen.File.LastModifiedUtc < TimeSpan.FromDays(1)))
+        {
+            return null;
+        }
+
         var media = new List<DownloadCleanupCandidate>();
         var junk = new List<FileRecord>();
         var unmatched = new List<FileRecord>();
@@ -1626,7 +1635,7 @@ public sealed class CopiesService : ICopiesService
                 fileLists[hash] = files;
             }
 
-            if (files is null || files.Contains(Path.GetFullPath(name)))
+            if (files is null || files.Contains(Path.GetFullPath(WithoutPartSuffix(name))))
             {
                 return found.Name;
             }
@@ -1634,6 +1643,14 @@ public sealed class CopiesService : ICopiesService
 
         return null;
     }
+
+    // qBittorrent's name for a file it is still downloading, when "Append
+    // .!qB extension to incomplete files" is on: "Film.mkv.!qB" is its
+    // "Film.mkv".
+    private const string PartSuffix = ".!qB";
+
+    private static string WithoutPartSuffix(string path) =>
+        path.EndsWith(PartSuffix, StringComparison.OrdinalIgnoreCase) ? path[..^PartSuffix.Length] : path;
 
     private sealed class TorrentLookup
     {
@@ -1671,7 +1688,7 @@ public sealed class CopiesService : ICopiesService
         /// <summary>The torrent whose file or folder this is in, and that file or folder.</summary>
         public (string Name, TorrentRecord Record, string Root)? FindTorrent(string path)
         {
-            var current = Path.TrimEndingDirectorySeparator(path);
+            var current = Path.TrimEndingDirectorySeparator(WithoutPartSuffix(path));
 
             while (!string.IsNullOrEmpty(current))
             {

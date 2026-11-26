@@ -57,6 +57,31 @@ public sealed class StorageTitle
         Kind is StorageKinds.Movies or StorageKinds.Tv;
 }
 
+/// <summary>
+/// Which rules Storage's plan follows when it picks titles to move. With
+/// none, every movie and show that can move is listed, on every drive.
+/// Seeding titles never are: moving them would free nothing.
+/// </summary>
+[Flags]
+public enum StoragePlanRules
+{
+    None = 0,
+
+    /// <summary>Only from drives past their limit, and only until they're back under it.</summary>
+    OnlyFullDrives = 1,
+
+    /// <summary>Leave shows Sonarr still gets episodes of where they are.</summary>
+    NotAiring = 2,
+
+    /// <summary>Leave titles added or changed lately.</summary>
+    NotRecent = 4,
+
+    /// <summary>Leave titles over the size limit.</summary>
+    NotTooBig = 8,
+
+    All = OnlyFullDrives | NotAiring | NotRecent | NotTooBig
+}
+
 public static class StorageKinds
 {
     public const string Movies = "Movies";
