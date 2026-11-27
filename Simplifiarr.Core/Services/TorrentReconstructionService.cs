@@ -13,6 +13,13 @@ namespace Simplifiarr.Core.Services;
 public class TorrentReconstructionService
     : ITorrentReconstructionService
 {
+    /// <summary>
+    /// Pieces checked per file before it is linked, spread over the file.
+    /// The torrent client checks every piece when the torrent is added, so
+    /// this only has to tell the right file from a wrong one of the same size.
+    /// </summary>
+    public const int PiecesCheckedPerFile = 32;
+
     private readonly ITorrentPieceVerificationService _verificationService;
     private readonly IHardlinkService _hardlinkService;
 
@@ -174,7 +181,8 @@ public class TorrentReconstructionService
                 await _verificationService.VerifyFileEntryAsync(
                     torrent,
                     fileEntry,
-                    candidate.CanonicalPath);
+                    candidate.CanonicalPath,
+                    PiecesCheckedPerFile);
 
             lastVerification = verification;
 
@@ -218,8 +226,21 @@ public class TorrentReconstructionService
         var targetPath =
             Path.Combine(
                 effectiveRoot,
-                torrent.Name,
-                Path.Combine(fileEntry.PathSegments.ToArray()));
+                WindowsName(torrent.Name),
+                Path.Combine(fileEntry.PathSegments.Select(WindowsName).ToArray()));
+
+        // A torrent can list one file twice, under folders that differ only
+        // by a trailing space: on Windows both are the same file.
+        if (File.Exists(targetPath) && await _hardlinkService.AreHardlinkedAsync(targetPath, candidateFilePath))
+        {
+            return new TorrentReconstructionResult
+            {
+                Success = true,
+                TargetPath = targetPath,
+                OutputRoot = effectiveRoot,
+                VerificationResult = verification
+            };
+        }
 
         var hardlinkResult =
             await _hardlinkService.CreateHardlinkAsync(
@@ -235,6 +256,17 @@ public class TorrentReconstructionService
             FailureReason =
                 hardlinkResult.Success ? null : hardlinkResult.ErrorMessage
         };
+    }
+
+    /// <summary>
+    /// A folder or file name as Windows keeps it: no trailing spaces or
+    /// dots. The torrent client names them the same way.
+    /// </summary>
+    public static string WindowsName(string name)
+    {
+        var trimmed = name.TrimEnd(' ', '.');
+
+        return trimmed.Length > 0 ? trimmed : name;
     }
 
     private async Task<TorrentReconstructionResult> LinkIntoPlaceAsync(

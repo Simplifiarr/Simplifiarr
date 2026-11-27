@@ -102,7 +102,8 @@ public class TorrentPieceVerificationService
     public async Task<PieceVerificationResult> VerifyFileEntryAsync(
         TorrentMetadata torrent,
         TorrentFileEntry fileEntry,
-        string candidateFilePath)
+        string candidateFilePath,
+        int mostPieces = 0)
     {
         if (fileEntry.LengthBytes == 0)
         {
@@ -155,20 +156,46 @@ public class TorrentPieceVerificationService
         var mismatchCount = 0;
         string? failureReason = null;
 
+        // Pieces wholly inside this file; the ones it shares with the files
+        // either side can't be checked from this file alone.
+        var clean = new List<int>();
+
         for (var pieceIndex = firstPieceIndex; pieceIndex <= lastPieceIndex; pieceIndex++)
         {
+            var pieceStart = (long)pieceIndex * torrent.PieceLengthBytes;
+            var pieceEnd = Math.Min(pieceStart + torrent.PieceLengthBytes, torrent.TotalLengthBytes);
+
+            if (pieceStart >= entryStart && pieceEnd <= entryEnd)
+            {
+                clean.Add(pieceIndex);
+            }
+            else
+            {
+                boundaryCount++;
+            }
+        }
+
+        // A spread from first to last, when asked for fewer.
+        var toCheck =
+            mostPieces > 0 && clean.Count > mostPieces
+                ? Enumerable.Range(0, mostPieces)
+                    .Select(step => clean[(int)((long)step * (clean.Count - 1) / Math.Max(1, mostPieces - 1))])
+                    .Distinct()
+                    .ToList()
+                : clean;
+
+        foreach (var pieceIndex in toCheck)
+        {
+            // One wrong piece settles it: no need to read the rest.
+            if (mismatchCount > 0)
+            {
+                break;
+            }
+
             var pieceStart = (long)pieceIndex * torrent.PieceLengthBytes;
 
             var pieceEnd =
                 Math.Min(pieceStart + torrent.PieceLengthBytes, torrent.TotalLengthBytes);
-
-            var isClean = pieceStart >= entryStart && pieceEnd <= entryEnd;
-
-            if (!isClean)
-            {
-                boundaryCount++;
-                continue;
-            }
 
             var pieceLength = (int)(pieceEnd - pieceStart);
             var fileRelativeOffset = pieceStart - entryStart;

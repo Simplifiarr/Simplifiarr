@@ -15,10 +15,15 @@ public interface ITorrentPieceVerificationService
     /// reported separately as BoundaryPieceCount rather than counted as
     /// failures.
     /// </summary>
+    /// <param name="mostPieces">
+    /// At most this many pieces, spread over the whole file, are checked;
+    /// 0 checks every one. For files the torrent client checks again anyway.
+    /// </param>
     Task<PieceVerificationResult> VerifyFileEntryAsync(
         TorrentMetadata torrent,
         TorrentFileEntry fileEntry,
-        string candidateFilePath);
+        string candidateFilePath,
+        int mostPieces = 0);
 
     /// <summary>
     /// Re-hashes a multi-file torrent's entire virtual byte stream, reading

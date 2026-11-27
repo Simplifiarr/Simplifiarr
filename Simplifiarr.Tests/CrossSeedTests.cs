@@ -50,6 +50,63 @@ internal static class TestTorrent
 
         return torrent.ToArray();
     }
+
+    /// <summary>A multi-file .torrent: each file's folders and name, and its bytes.</summary>
+    public static byte[] ForFiles(string name, string tracker, params (string[] Path, byte[] Content)[] files)
+    {
+        var stream = files.SelectMany(file => file.Content).ToArray();
+        var pieces = new MemoryStream();
+
+        for (var offset = 0; offset < stream.Length; offset += PieceLength)
+        {
+            pieces.Write(SHA1.HashData(stream.AsSpan(offset, Math.Min(PieceLength, stream.Length - offset))));
+        }
+
+        var torrent = new MemoryStream();
+
+        void Text(string value) =>
+            torrent.Write(Encoding.UTF8.GetBytes(value));
+
+        void Word(string value) =>
+            Text($"{Encoding.UTF8.GetByteCount(value)}:{value}");
+
+        Text("d");
+        Word("announce");
+        Word(tracker);
+        Word("info");
+        Text("d");
+        Word("files");
+        Text("l");
+
+        foreach (var (path, content) in files)
+        {
+            Text("d");
+            Word("length");
+            Text($"i{content.Length}e");
+            Word("path");
+            Text("l");
+
+            foreach (var part in path)
+            {
+                Word(part);
+            }
+
+            Text("e");
+            Text("e");
+        }
+
+        Text("e");
+        Word("name");
+        Word(name);
+        Word("piece length");
+        Text($"i{PieceLength}e");
+        Word("pieces");
+        Text($"{pieces.Length}:");
+        torrent.Write(pieces.ToArray());
+        Text("ee");
+
+        return torrent.ToArray();
+    }
 }
 
 /// <summary>
@@ -464,6 +521,71 @@ public class CrossSeedTests : TempFolderTest
         Assert.IsFalse(_crossSeed.LastSucceeded);
         Assert.IsFalse(_crossSeed.IsScanning);
         Assert.AreEqual(0, _prowlarr.Searches);
+    }
+
+    [TestMethod]
+    public async Task The_rebuilder_links_every_file_of_a_big_torrent_even_under_a_folder_ending_in_a_space()
+    {
+        const int Piece = 16384;
+
+        var lodge = Bytes(21, 5 * Piece);
+        var hollow = Bytes(22, 40 * Piece);
+
+        // The same film twice, the first under a folder with a trailing space.
+        var metadata =
+            BencodeTorrentReader.TryParse(
+                TestTorrent.ForFiles(
+                    "Winter Films 2026",
+                    FirstTracker,
+                    (["Snow Lodge (2026) ", "Snow.Lodge.2026.mkv"], lodge),
+                    (["Snow Lodge (2026)", "Snow.Lodge.2026.mkv"], lodge),
+                    (["Pine Hollow (2026)", "Pine.Hollow.2026.mkv"], hollow)))!;
+
+        string Library(string relative, byte[] content)
+        {
+            var path = Path.Combine(Folder, "movies", relative);
+
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllBytes(path, content);
+
+            return path;
+        }
+
+        var lodgeFile = Library(@"Snow Lodge (2026)\Snow Lodge (2026).mkv", lodge);
+        var hollowFile = Library(@"Pine Hollow (2026)\Pine Hollow (2026).mkv", hollow);
+
+        // Same size, one piece near the end wrong: only the spread can tell.
+        var nearly = (byte[])hollow.Clone();
+        nearly[^100] ^= 0xFF;
+        var wrongFile = Library(@"Other (2026)\Other (2026).mkv", nearly);
+
+        var assets =
+            new[] { wrongFile, lodgeFile, hollowFile }
+                .Select(path => new MediaAsset
+                {
+                    Title = Path.GetFileNameWithoutExtension(path),
+                    MediaType = MediaType.Movie,
+                    CanonicalPath = path,
+                    FileSizeBytes = new FileInfo(path).Length
+                })
+                .ToList();
+
+        var storage = Path.Combine(Folder, "rebuilt");
+        var results = new List<TorrentReconstructionResult>();
+
+        foreach (var entry in metadata.Files)
+        {
+            results.Add(await _reconstruction.ReconstructFileEntryFromCatalogAsync(metadata, entry, assets, storage));
+        }
+
+        Assert.IsTrue(results.All(result => result.Success), string.Join("; ", results.Select(result => result.FailureReason)));
+
+        var lodgeLink = Path.Combine(storage, "Winter Films 2026", "Snow Lodge (2026)", "Snow.Lodge.2026.mkv");
+
+        Assert.AreEqual(lodgeLink, results[0].TargetPath, "The trailing space is dropped, as Windows does.");
+        Assert.AreEqual(lodgeLink, results[1].TargetPath, "Both entries are the one file.");
+        Assert.IsTrue(await new HardlinkService().AreHardlinkedAsync(lodgeLink, lodgeFile));
+        Assert.AreEqual(hollowFile, results[2].MatchedAsset!.CanonicalPath, "Not the same-size file with a wrong piece.");
     }
 
     [TestMethod]

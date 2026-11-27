@@ -15,7 +15,7 @@
 <PageTitle>Torrent Rebuilder - Simplifiarr</PageTitle>
 
 <PageHeader Title="Torrent Rebuilder"
-            Subtitle="Takes one torrent and rebuilds its files from what is already in your library, even if those files have since been renamed. Each file is checked piece by piece before it is linked, so a rebuilt torrent can seed straight away." />
+            Subtitle="Takes one torrent and rebuilds its files from what is already in your library, even if those files have since been renamed. Each file is checked against the torrent's piece hashes before it is linked (for a torrent of many files, a spread of pieces from each), and the torrent client checks every piece when it is added." />
 
 @* ------------------------------------------------------------ 1. Choose *@
 
