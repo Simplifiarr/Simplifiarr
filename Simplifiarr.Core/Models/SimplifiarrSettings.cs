@@ -156,6 +156,24 @@ public class SimplifiarrSettings
         return all;
     }
 
+    /// <summary>
+    /// The entries one drive covers: the drive itself and its custom
+    /// libraries (every drive's, when <paramref name="driveName"/> is blank).
+    /// Turned-off drives are left out.
+    /// </summary>
+    public List<DriveProfile> ProfilesFor(string? driveName) =>
+        ScanProfiles()
+            .Where(profile => profile.Enabled)
+            .Where(profile =>
+                string.IsNullOrWhiteSpace(driveName) ||
+                string.Equals(profile.Name, driveName, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(profile.ParentName, driveName, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+    /// <summary>The real drive an entry is on: results are listed under it.</summary>
+    public static string DriveOf(DriveProfile profile) =>
+        profile.IsCustomLibrary ? profile.ParentName : profile.Name;
+
     /// <summary>How each Metadata Fixer tab fills its fields.</summary>
     public MetadataRules MetadataRules { get; set; } = new();
 

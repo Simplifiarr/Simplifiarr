@@ -108,7 +108,7 @@ public class PlaybackErrorService : IPlaybackErrorService
         var settings = await _settings.GetSettingsAsync();
 
         var profile =
-            settings.ScanProfiles().FirstOrDefault(candidate =>
+            settings.DriveProfiles.FirstOrDefault(candidate =>
                 candidate.Enabled &&
                 string.Equals(candidate.Name, driveName, StringComparison.OrdinalIgnoreCase));
 
@@ -120,16 +120,19 @@ public class PlaybackErrorService : IPlaybackErrorService
         var account = await GetMediaServerAccountAsync();
         var identities = FilePermissions.IdentitiesFor(account);
 
+        // The drive's libraries, and its custom libraries'.
         var libraries =
-            new[]
+            settings.ProfilesFor(profile.Name)
+            .SelectMany(entry => new[]
             {
-                profile.MovieLibraryPath,
-                profile.TvLibraryPath,
-                profile.BookLibraryPath,
-                profile.AudiobookLibraryPath,
-                profile.MusicLibraryPath,
-                profile.ComicLibraryPath
-            }
+                entry.MovieLibraryPath,
+                entry.TvLibraryPath,
+                entry.BookLibraryPath,
+                entry.AudiobookLibraryPath,
+                entry.MusicLibraryPath,
+                entry.ComicLibraryPath,
+                entry.VideoLibraryPath
+            })
             .Where(path => !string.IsNullOrWhiteSpace(path) && Directory.Exists(path))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();

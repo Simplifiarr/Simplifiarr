@@ -36,8 +36,9 @@ public class SettingsService : ISettingsService
         var settings =
             await GetSettingsAsync();
 
-        // Custom libraries' entries too: tools scan and cache by these.
-        return settings.ScanProfiles()
+        // Real drives only: a drive's custom libraries are covered when that
+        // drive is scanned (SimplifiarrSettings.ProfilesFor).
+        return settings.DriveProfiles
             .Where(profile => profile.Enabled)
             .ToList();
     }

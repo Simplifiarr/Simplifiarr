@@ -92,7 +92,7 @@ public class JunkFileScannerService
         _rules = rules;
 
         var profile =
-            settings.ScanProfiles().FirstOrDefault(profile =>
+            settings.DriveProfiles.FirstOrDefault(profile =>
                 profile.Enabled &&
                 string.Equals(
                     profile.Name,
@@ -104,16 +104,19 @@ public class JunkFileScannerService
             return [];
         }
 
+        // The drive's libraries, and its custom libraries'.
         var libraryPaths =
-            new[]
+            settings.ProfilesFor(profile.Name)
+            .SelectMany(entry => new[]
             {
-                (Path: profile.MovieLibraryPath, IsBookLibrary: false),
-                (Path: profile.TvLibraryPath, IsBookLibrary: false),
-                (Path: profile.BookLibraryPath, IsBookLibrary: true),
-                (Path: profile.AudiobookLibraryPath, IsBookLibrary: true),
-                (Path: profile.MusicLibraryPath, IsBookLibrary: false),
-                (Path: profile.ComicLibraryPath, IsBookLibrary: true)
-            }
+                (Path: entry.MovieLibraryPath, IsBookLibrary: false),
+                (Path: entry.TvLibraryPath, IsBookLibrary: false),
+                (Path: entry.BookLibraryPath, IsBookLibrary: true),
+                (Path: entry.AudiobookLibraryPath, IsBookLibrary: true),
+                (Path: entry.MusicLibraryPath, IsBookLibrary: false),
+                (Path: entry.ComicLibraryPath, IsBookLibrary: true),
+                (Path: entry.VideoLibraryPath, IsBookLibrary: false)
+            })
             .Where(entry =>
                 !string.IsNullOrWhiteSpace(entry.Path) &&
                 Directory.Exists(entry.Path))

@@ -109,15 +109,7 @@ public class MediaPromotionService
             await _settingsService.GetSettingsAsync();
 
         var profiles =
-            settings.ScanProfiles()
-                .Where(profile =>
-                    profile.Enabled &&
-                    (string.IsNullOrWhiteSpace(driveName) ||
-                     string.Equals(
-                         profile.Name,
-                         driveName,
-                         StringComparison.OrdinalIgnoreCase)))
-                .ToList();
+            settings.ProfilesFor(driveName);
 
         if (definition.UsesCatalog)
         {
@@ -345,7 +337,7 @@ public class MediaPromotionService
             Year = metadata.Year,
             Format = format,
             DiscoveredUtc = DateTime.UtcNow,
-            DriveProfileName = profile.Name,
+            DriveProfileName = SimplifiarrSettings.DriveOf(profile),
             Plan = new PromotionPlan
             {
                 SourcePath = file.FullPath,

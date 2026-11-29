@@ -98,7 +98,7 @@ public class SeasonCleanupService : ISeasonCleanupService
         var showFolders =
             new Dictionary<string, ArrItem?>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var profile in await _settings.GetEnabledDriveProfilesAsync())
+        foreach (var profile in (await _settings.GetSettingsAsync()).ProfilesFor(null))
         {
             if (!string.IsNullOrWhiteSpace(profile.TvLibraryPath) && Directory.Exists(profile.TvLibraryPath))
             {

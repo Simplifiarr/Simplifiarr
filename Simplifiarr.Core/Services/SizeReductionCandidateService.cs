@@ -202,11 +202,17 @@ public class SizeReductionCandidateService
         DriveProfile profile,
         CancellationToken token)
     {
+        // The drive's own libraries and its custom libraries' (Holiday...).
+        var covered =
+            (await _settingsService.GetSettingsAsync()).ProfilesFor(profile.Name) is { Count: > 0 } entries
+                ? entries
+                : [profile];
+
         var assets =
             _mediaCatalogService.GetAssets()
                 .Where(asset =>
                     IsVideo(asset) &&
-                    IsUnderAnyProfile(asset, [profile]) &&
+                    IsUnderAnyProfile(asset, covered) &&
                     TierNames.Contains(asset.Resolution, StringComparer.OrdinalIgnoreCase))
                 .OrderBy(asset => asset.Title, StringComparer.OrdinalIgnoreCase)
                 .ToList();

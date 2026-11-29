@@ -60,15 +60,7 @@ public class MoviePromotionCandidateService
             await _settingsService.GetSettingsAsync();
 
         var profiles =
-            settings.ScanProfiles()
-                .Where(profile =>
-                    profile.Enabled &&
-                    (string.IsNullOrWhiteSpace(driveName) ||
-                     string.Equals(
-                         profile.Name,
-                         driveName,
-                         StringComparison.OrdinalIgnoreCase)))
-                .ToList();
+            settings.ProfilesFor(driveName);
 
         if (!forceRefresh)
         {
@@ -308,8 +300,9 @@ public class MoviePromotionCandidateService
                     continue;
                 }
 
+                // Listed under the real drive, custom library or not.
                 var driveProfileName =
-                    owningProfile?.Name ?? string.Empty;
+                    owningProfile is null ? string.Empty : SimplifiarrSettings.DriveOf(owningProfile);
 
                 var wasPreviouslyPromoted =
                     previousPromotions.TryGetValue(

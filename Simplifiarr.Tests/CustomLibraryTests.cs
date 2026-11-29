@@ -80,6 +80,22 @@ public class CustomLibraryTests : TempFolderTest
     }
 
     [TestMethod]
+    public void Pages_list_the_real_drives_and_a_drives_scan_covers_its_custom_libraries()
+    {
+        var settings = Settings();
+
+        settings.DriveProfiles.Add(new DriveProfile { Name = "Y Drive", DriveRoot = Folder });
+
+        CollectionAssert.AreEquivalent(new[] { "Y Drive" }, settings.ProfilesFor("Y Drive").Select(profile => profile.Name).ToList(), "A drive without custom folders is just itself.");
+
+        CollectionAssert.AreEquivalent(
+            new[] { "X Drive", "X Drive · Holiday", "X Drive · Music videos" },
+            settings.ProfilesFor("X Drive").Select(profile => profile.Name).ToList());
+
+        Assert.AreEqual("X Drive", SimplifiarrSettings.DriveOf(settings.ProfilesFor("X Drive").Single(profile => profile.IsCustomLibrary && profile.Name.EndsWith("Holiday"))));
+    }
+
+    [TestMethod]
     public async Task A_download_in_a_custom_librarys_folder_goes_to_that_library_not_the_drives_movies()
     {
         var settings = Settings();
