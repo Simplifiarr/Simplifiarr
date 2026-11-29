@@ -662,6 +662,97 @@ public class JellyfinClient : IJellyfinClient
                 null);
     }
 
+    private const string MetadataFields =
+        "Path,Overview,Genres,Studios,People,Taglines,SortName,ForcedSortName,OriginalTitle," +
+        "OfficialRating,CommunityRating,ProviderIds,ProductionYear,PremiereDate,LockData,LockedFields";
+
+    public async Task<IReadOnlyList<JsonElement>> GetMetadataItemsAsync(
+        string itemType,
+        string? parentId = null)
+    {
+        var items = new List<JsonElement>();
+
+        for (var start = 0; ; start += PageSize)
+        {
+            using var document =
+                await SendAsync(
+                    HttpMethod.Get,
+                    $"/Items?Recursive=true&IncludeItemTypes={Uri.EscapeDataString(itemType)}&CollapseBoxSetItems=false" +
+                    $"&Fields={MetadataFields}&EnableTotalRecordCount=false&StartIndex={start}&Limit={PageSize}" +
+                    (string.IsNullOrWhiteSpace(parentId) ? string.Empty : $"&ParentId={Uri.EscapeDataString(parentId)}"));
+
+            var count = 0;
+
+            if (document is not null &&
+                document.RootElement.TryGetProperty("Items", out var array) &&
+                array.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var element in array.EnumerateArray())
+                {
+                    count++;
+                    items.Add(element.Clone());
+                }
+            }
+
+            if (count < PageSize)
+            {
+                return items;
+            }
+        }
+    }
+
+    public async Task<string?> GetItemJsonAsync(
+        string itemId)
+    {
+        var userId =
+            await GetAdministratorIdAsync();
+
+        using var response =
+            await SendRawAsync(
+                HttpMethod.Get,
+                $"/Users/{Uri.EscapeDataString(userId)}/Items/{Uri.EscapeDataString(itemId)}",
+                null,
+                notFoundIsFine: true);
+
+        return response is null
+            ? null
+            : await response.Content.ReadAsStringAsync();
+    }
+
+    public async Task UpdateItemAsync(
+        string itemId,
+        string itemJson)
+    {
+        using var content =
+            new StringContent(itemJson, System.Text.Encoding.UTF8, "application/json");
+
+        using var _ =
+            await SendRawAsync(
+                HttpMethod.Post,
+                $"/Items/{Uri.EscapeDataString(itemId)}",
+                content);
+    }
+
+    public async Task ReportMovedAsync(
+        IReadOnlyCollection<(string From, string To)> moves)
+    {
+        var updates =
+            moves.SelectMany(move => new[]
+            {
+                new Dictionary<string, string> { ["Path"] = move.From, ["UpdateType"] = "Deleted" },
+                new Dictionary<string, string> { ["Path"] = move.To, ["UpdateType"] = "Created" }
+            });
+
+        using var content =
+            new StringContent(
+                JsonSerializer.Serialize(new Dictionary<string, object> { ["Updates"] = updates }),
+                System.Text.Encoding.UTF8,
+                "application/json");
+
+        using var _ =
+            await SendRawAsync(HttpMethod.Post, "/Library/Media/Updated", content);
+    }
+
     public async Task<IReadOnlyList<string>> GetLibraryFoldersAsync()
     {
         using var document =

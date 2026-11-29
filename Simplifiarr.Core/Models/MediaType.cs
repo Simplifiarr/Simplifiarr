@@ -18,5 +18,8 @@ public enum MediaType
 
     Comic = 7,
 
+    /// <summary>A video that isn't a film or an episode: a custom "plain videos" library's.</summary>
+    Video = 8,
+
     Other = 99
 }

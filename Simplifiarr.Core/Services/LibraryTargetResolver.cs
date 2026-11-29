@@ -38,7 +38,7 @@ public class LibraryTargetResolver
         // the same drive letter" - which on its own would send a file to
         // the wrong library whenever two entries share a drive.
         var profile =
-            settings.DriveProfiles
+            settings.ScanProfiles()
                 .Where(profile => profile.Enabled)
                 .Select(profile => (
                     Profile: profile,
@@ -51,7 +51,7 @@ public class LibraryTargetResolver
                 .Select(match => match.Profile)
                 .FirstOrDefault()
             ??
-            settings.DriveProfiles
+            settings.ScanProfiles()
                 .FirstOrDefault(profile =>
                     profile.Enabled &&
                     !string.IsNullOrWhiteSpace(profile.DriveRoot) &&

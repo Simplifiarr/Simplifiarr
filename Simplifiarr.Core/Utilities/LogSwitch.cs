@@ -38,6 +38,9 @@ public static class LogSwitch
         settings.ProwlarrApiKey,
         settings.SeerrApiKey,
         settings.JellyfinApiKey,
-        settings.FanartApiKey
+        settings.FanartApiKey,
+        settings.TmdbApiKey,
+        settings.TvdbApiKey,
+        settings.TvdbPin
     ];
 }

@@ -60,7 +60,7 @@ public class MoviePromotionCandidateService
             await _settingsService.GetSettingsAsync();
 
         var profiles =
-            settings.DriveProfiles
+            settings.ScanProfiles()
                 .Where(profile =>
                     profile.Enabled &&
                     (string.IsNullOrWhiteSpace(driveName) ||
@@ -126,11 +126,19 @@ public class MoviePromotionCandidateService
             }
         }
 
+        var allProfiles =
+            settings.ScanProfiles()
+                .Where(profile => profile.Enabled)
+                .ToList();
+
         var torrents =
             await _torrentScanner.GetTorrentsAsync();
 
         await _torrentCatalogPopulationService.PopulateAsync(
             torrents);
+
+        var unfinished =
+            UnfinishedDownloads.From(torrents);
 
         var history =
             await _historyService.GetHistoryAsync();
@@ -151,14 +159,14 @@ public class MoviePromotionCandidateService
                     StringComparer.OrdinalIgnoreCase);
 
         var libraryRoots =
-            settings.DriveProfiles
+            settings.ScanProfiles()
                 .Where(profile => profile.Enabled)
                 .SelectMany(profile => GetLibraryPaths(profile, MediaKind.All))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
         var allDownloadRoots =
-            settings.DriveProfiles
+            settings.ScanProfiles()
                 .Where(profile => profile.Enabled)
                 .SelectMany(profile => profile.AllDownloadPaths())
                 .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -193,6 +201,13 @@ public class MoviePromotionCandidateService
                     continue;
                 }
 
+                // Still downloading: Sonarr or Radarr imports it once it
+                // finishes, so it's only offered after that.
+                if (unfinished.Contains(file.FullPath))
+                {
+                    continue;
+                }
+
                 // Already linked into a library, whatever that folder is
                 // called now: nothing to do.
                 if (FindLibraryLink(file.FullPath, libraryRoots, allDownloadRoots) is not null)
@@ -200,8 +215,17 @@ public class MoviePromotionCandidateService
                     continue;
                 }
 
+                // The entry whose downloads folder is closest owns the file,
+                // among every entry: a drive scanned alone mustn't take what
+                // lands in its Holiday downloads folder for its own Movies.
                 var owningProfile =
-                    OwningProfile(profiles, file.FullPath);
+                    OwningProfile(allProfiles, file.FullPath);
+
+                if (owningProfile is not null &&
+                    !profiles.Any(profile => string.Equals(profile.Name, owningProfile.Name, StringComparison.OrdinalIgnoreCase)))
+                {
+                    continue;
+                }
 
                 if (owningProfile is not null &&
                     !string.IsNullOrWhiteSpace(owningProfile.SeedOnlyPath) &&

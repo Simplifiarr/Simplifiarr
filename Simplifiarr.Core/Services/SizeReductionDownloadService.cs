@@ -189,7 +189,7 @@ public class SizeReductionDownloadService : ISizeReductionDownloadService
         var isTv = candidate.Season.HasValue;
 
         var profile =
-            settings.DriveProfiles.FirstOrDefault(entry =>
+            settings.ScanProfiles().FirstOrDefault(entry =>
                 entry.Enabled &&
                 PathContainment.IsPathUnderRoot(candidate.CanonicalPath, isTv ? entry.TvLibraryPath : entry.MovieLibraryPath));
 

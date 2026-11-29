@@ -2088,3 +2088,275 @@ tr.is-left-out > td {
   font-size: .9375rem;
   font-weight: 600;
 }
+
+/* Metadata Fixer */
+.metadata-sources {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .5rem;
+    margin: 1rem 0;
+}
+
+.metadata-rules-toggle {
+    width: 100%;
+    background: none;
+    border: 0;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.metadata-rules-body {
+    display: grid;
+    gap: 1rem;
+    padding: 0 1.1rem 1.1rem;
+}
+
+.metadata-field-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+    gap: .35rem 1rem;
+}
+
+.metadata-order {
+    display: grid;
+    gap: .25rem;
+}
+
+.metadata-item .group-card-header {
+    align-items: flex-start;
+}
+
+.metadata-choose {
+    padding: 0 1.1rem .85rem;
+}
+
+.metadata-changes td {
+    vertical-align: top;
+}
+
+.metadata-changes .metadata-field-name {
+    white-space: nowrap;
+}
+
+.metadata-changes .metadata-field-name .cell-note {
+    display: block;
+}
+
+.metadata-changes .metadata-value {
+    overflow-wrap: anywhere;
+}
+
+.metadata-changes th:nth-child(3),
+.metadata-changes th:nth-child(4) {
+    width: 42%;
+}
+
+/* On a phone each field is a small block: the tick and the field's name
+   on one line, then what it is now and what it would be, each full width. */
+@media (max-width: 860px) {
+    .app-content .table-scroll > .table.metadata-changes,
+    .metadata-changes tbody {
+        display: block;
+        width: 100%;
+        min-width: 0;
+    }
+
+    .metadata-changes thead {
+        display: none;
+    }
+
+    .metadata-changes tr {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr);
+        gap: .35rem .75rem;
+        padding: .75rem 1.1rem;
+        border-bottom: 1px solid var(--app-border);
+    }
+
+    .metadata-changes tr:last-child {
+        border-bottom: 0;
+    }
+
+    .metadata-changes td {
+        display: block;
+        padding: 0;
+        border: 0;
+        width: auto;
+    }
+
+    .metadata-changes .metadata-field-name {
+        white-space: normal;
+        font-weight: 600;
+    }
+
+    .metadata-changes .metadata-field-name .cell-note {
+        display: inline;
+        margin-left: .4rem;
+        font-weight: normal;
+    }
+
+    .metadata-changes .metadata-value {
+        grid-column: 2;
+    }
+
+    .metadata-changes .metadata-value::before {
+        content: attr(data-label);
+        display: block;
+        font-size: .75rem;
+        text-transform: uppercase;
+        letter-spacing: .04em;
+        color: var(--app-muted);
+    }
+}
+
+.metadata-plot {
+    display: -webkit-box;
+    -webkit-line-clamp: 4;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+
+.metadata-picture {
+    width: 5rem;
+    aspect-ratio: 2 / 3;
+    object-fit: cover;
+    border-radius: 4px;
+    border: 1px solid var(--app-border);
+}
+
+.metadata-picture.wide {
+    width: 9rem;
+    aspect-ratio: 16 / 9;
+}
+
+.metadata-episodes {
+    border-top: 1px solid var(--app-border);
+}
+
+.metadata-episodes-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .25rem .75rem;
+    padding: .5rem 1.1rem;
+}
+
+.metadata-episode {
+    border-top: 1px solid var(--app-border);
+    background: color-mix(in srgb, var(--app-muted) 5%, transparent);
+}
+
+.metadata-episode .group-card-title {
+    font-size: .95rem;
+}
+
+.metadata-locked {
+    list-style: none;
+    padding: 0;
+}
+
+.metadata-locked li {
+    overflow-wrap: anywhere;
+}
+
+/* Settings: one drive's editor, in sections */
+.drive-editor {
+    padding: 0 1.1rem 1.1rem;
+}
+
+.drive-section {
+    border-top: 1px solid var(--app-border);
+    padding-top: 1rem;
+    margin-top: 1rem;
+}
+
+.drive-section:first-child {
+    margin-top: 0;
+}
+
+.drive-section > h3 {
+    font-size: 1rem;
+    font-weight: 600;
+    margin-bottom: .75rem;
+}
+
+/* Each kind of media: its name, its library, its downloads, on one line. */
+.drive-media {
+    display: grid;
+    gap: .75rem;
+}
+
+.drive-media-row {
+    display: grid;
+    grid-template-columns: 9rem minmax(0, 1fr) minmax(0, 1fr);
+    gap: .5rem 1rem;
+    align-items: start;
+    padding-bottom: .75rem;
+    border-bottom: 1px dashed var(--app-border);
+}
+
+.drive-media-row:last-child {
+    border-bottom: 0;
+    padding-bottom: 0;
+}
+
+.drive-media-name {
+    font-weight: 600;
+    padding-top: 2.1rem;
+    display: flex;
+    gap: .4rem;
+    align-items: center;
+}
+
+@media (max-width: 760px) {
+    .drive-media-row {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .drive-media-name {
+        padding-top: 0;
+    }
+}
+
+/* On a wide screen the "Library" / "Downloads" labels show once, as headings. */
+@media (min-width: 761px) {
+    .drive-media-row:not(:first-child) .form-label {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip: rect(0 0 0 0);
+        white-space: nowrap;
+    }
+
+    .drive-media-row:not(:first-child) .drive-media-name {
+        padding-top: .45rem;
+    }
+}
+
+/* Settings: one custom library per line - name, what it works like, remove. */
+.custom-library-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto;
+    gap: .5rem 1rem;
+    align-items: end;
+    padding: .75rem 0;
+    border-top: 1px dashed var(--app-border);
+}
+
+.custom-library-actions {
+    display: flex;
+    gap: .5rem;
+}
+
+.custom-library-note {
+    grid-column: 1 / -1;
+}
+
+@media (max-width: 760px) {
+    .custom-library-row {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}

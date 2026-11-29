@@ -138,7 +138,7 @@ public class DownloadCleanupService
             await _settingsService.GetSettingsAsync();
 
         var profile =
-            settings.DriveProfiles.FirstOrDefault(profile =>
+            settings.ScanProfiles().FirstOrDefault(profile =>
                 profile.Enabled &&
                 string.Equals(
                     profile.Name,
@@ -169,7 +169,7 @@ public class DownloadCleanupService
         // hardlinked to it, so once the client is done with the download it
         // is a whole second copy.
         var otherLibraryRoots =
-            settings.DriveProfiles
+            settings.ScanProfiles()
                 .Where(other => other.Enabled && !ReferenceEquals(other, profile))
                 .SelectMany(other =>
                     ExistingFolders(
@@ -283,7 +283,7 @@ public class DownloadCleanupService
         // Where torrents are saved: every drive's download folders and the
         // client's own save paths. A torrent's folder is the one just inside.
         var containers =
-            settings.DriveProfiles
+            settings.ScanProfiles()
                 .SelectMany(other => other.AllDownloadPaths().Append(other.MovieDownloadPath).Append(other.TvDownloadPath).Append(other.SeedOnlyPath))
                 .Concat(torrents.Select(torrent => torrent.SavePath))
                 .Where(path => !string.IsNullOrWhiteSpace(path))

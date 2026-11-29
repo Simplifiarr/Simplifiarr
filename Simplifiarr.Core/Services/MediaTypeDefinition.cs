@@ -65,6 +65,12 @@ public abstract class MediaTypeDefinition
     /// </summary>
     public virtual MediaType? CatalogTypeOverride => null;
 
+    /// <summary>
+    /// Whether its libraries are read into the catalog that duplicates are
+    /// found in. Plain videos aren't: their names aren't titles to compare.
+    /// </summary>
+    public virtual bool UsesCatalog => true;
+
     public virtual string DescribeNewItem(MediaFileMetadata metadata) =>
         metadata.FromEmbeddedTags
             ? $"New {SingularName} identified from embedded metadata."
@@ -185,8 +191,10 @@ public static class MediaTypeDefinitions
 
     public static ComicDefinition Comic { get; } = new();
 
+    public static VideoDefinition Video { get; } = new();
+
     public static IReadOnlyList<MediaTypeDefinition> All { get; } =
-        [Book, Audiobook, Music, Comic];
+        [Book, Audiobook, Music, Comic, Video];
 
     public static MediaTypeDefinition Get(MediaType mediaType) =>
         All.FirstOrDefault(definition => definition.MediaType == mediaType)
@@ -210,6 +218,75 @@ public static class MediaTypeDefinitions
             _ => null
         };
     }
+}
+
+/// <summary>
+/// Plain videos, for a custom library like "Music videos" or "YouTube":
+/// nothing to look up, so each is linked in as it is, under the folder it
+/// came in (a channel's folder stays a folder).
+/// </summary>
+public sealed class VideoDefinition : MediaTypeDefinition
+{
+    public override MediaType MediaType => MediaType.Video;
+
+    public override IgnoredCategory IgnoredCategory => IgnoredCategory.Video;
+
+    public override string PluralName => "Videos";
+
+    public override string SingularName => "video";
+
+    public override FileType FileType => FileType.Video;
+
+    public override string CacheFileName => "video-promotion-cache.json";
+
+    public override bool UsesCatalog => false;
+
+    public override string GetLibraryPath(DriveProfile profile) =>
+        profile.VideoLibraryPath;
+
+    public override string GetDownloadPath(DriveProfile profile) =>
+        profile.VideoDownloadPath;
+
+    public override IReadOnlyList<MediaTypeColumn> Columns { get; } =
+    [
+        new("Folder", candidate => string.IsNullOrWhiteSpace(candidate.Album) ? "-" : candidate.Album),
+        FormatColumn
+    ];
+
+    public override MediaFileMetadata ReadMetadata(string filePath) =>
+        new() { Title = Path.GetFileNameWithoutExtension(filePath) };
+
+    // Library layout: the folder it was in under the downloads folder (kept
+    // in Album), then its own file name, unchanged.
+    public override LibraryTarget ResolveTarget(
+        MediaFileMetadata metadata,
+        string format,
+        string libraryPath,
+        string? originalFileName,
+        bool preserveOriginalFileName)
+    {
+        if (string.IsNullOrWhiteSpace(libraryPath) || string.IsNullOrWhiteSpace(originalFileName))
+        {
+            return new LibraryTarget();
+        }
+
+        var folder =
+            string.IsNullOrWhiteSpace(metadata.Album)
+                ? libraryPath
+                : Path.Combine(
+                    [libraryPath, .. metadata.Album.Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries).Select(SanitizeForPath)]);
+
+        return BuildTarget(folder, originalFileName, originalFileName, preserveOriginalFileName: true);
+    }
+
+    public override MediaAsset? FindInCatalog(
+        IMediaCatalogService catalog,
+        MediaFileMetadata metadata,
+        string format) =>
+        null;
+
+    public override string DescribeNewItem(MediaFileMetadata metadata) =>
+        "New video: linked in as it is.";
 }
 
 public sealed class BookDefinition : MediaTypeDefinition

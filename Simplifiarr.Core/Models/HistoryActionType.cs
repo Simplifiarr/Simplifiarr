@@ -24,6 +24,8 @@ public enum HistoryActionType
     MusicTidied,
     MusicConverted,
     MusicTagged,
-    CoverAdded
+    CoverAdded,
+    MetadataFixed,
+    MetadataUndone
 }
 

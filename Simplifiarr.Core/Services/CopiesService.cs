@@ -149,7 +149,7 @@ public sealed class CopiesService : ICopiesService
     private async Task<CopiesScanResult> BuildAsync(CancellationToken cancellationToken)
     {
         var settings = await _settings.GetSettingsAsync();
-        var profiles = settings.DriveProfiles.Where(profile => profile.Enabled).ToList();
+        var profiles = settings.ScanProfiles().Where(profile => profile.Enabled).ToList();
         var torrents = await _client.TryGetTorrentsAsync();
         var lookup = new TorrentLookup(torrents ?? []);
 

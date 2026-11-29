@@ -1,3 +1,4 @@
+using Simplifiarr.Core.Services.Metadata;
 using Simplifiarr.Core.Models;
 using Simplifiarr.Core.Services;
 using Simplifiarr.Core.Utilities;
@@ -147,6 +148,29 @@ builder.Services.AddSingleton<ICoverService>(services =>
         services.GetRequiredService<IJellyfinClient>(),
         services.GetRequiredService<IHistoryService>(),
         $"Simplifiarr/{services.GetRequiredService<IUpdateService>().CurrentVersion} ( https://github.com/{UpdateService.Repository} )"));
+
+builder.Services.AddHttpClient(nameof(MetadataFixerService));
+builder.Services.AddSingleton<IMetadataFixerService>(services =>
+{
+    var http = services.GetRequiredService<IHttpClientFactory>().CreateClient(nameof(MetadataFixerService));
+    var tmdb = new TmdbClient(http);
+
+    // Within a tab, matchers are asked in this order: TVDB before TMDB for TV.
+    return new MetadataFixerService(
+        services.GetRequiredService<IJellyfinClient>(),
+        services.GetRequiredService<ISettingsService>(),
+        services.GetRequiredService<IHistoryService>(),
+        http,
+        [
+            new TmdbMovieSource(tmdb),
+            new FanartMovieSource(http),
+            new TvdbSource(http),
+            new TmdbTvSource(tmdb),
+            new FanartTvSource(http),
+            new AniDbSource(http)
+        ],
+        torrents: services.GetRequiredService<ITorrentClient>());
+});
 
 var app = builder.Build();
 

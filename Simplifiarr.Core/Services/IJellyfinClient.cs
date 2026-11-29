@@ -86,9 +86,9 @@ public sealed record JellyfinImage(
 
 /// <summary>
 /// The few Jellyfin calls Simplifiarr makes. Reads list what Jellyfin has;
-/// the only things ever written are collections, what is in them, and an
-/// item's pictures (poster, backdrop, logo...) - never a library, a file
-/// or a user.
+/// the only things ever written are collections, what is in them, an
+/// item's pictures (poster, backdrop, logo...) and, from the Metadata
+/// Fixer, an item's metadata - never a library, a file or a user.
 /// </summary>
 public interface IJellyfinClient
 {
@@ -244,8 +244,32 @@ public interface IJellyfinClient
     Task RefreshItemAsync(
         string itemId);
 
+    /// <summary>Tells Jellyfin files went away from one place and arrived at another, so it looks now.</summary>
+    Task ReportMovedAsync(
+        IReadOnlyCollection<(string From, string To)> moves);
+
     /// <summary>The folders Jellyfin's libraries are made of.</summary>
     Task<IReadOnlyList<string>> GetLibraryFoldersAsync();
+
+    /// <summary>
+    /// Every item of one type ("Movie"...) with the metadata the Metadata
+    /// Fixer compares: names, plot, genres, people, ids, pictures, locks.
+    /// </summary>
+    Task<IReadOnlyList<System.Text.Json.JsonElement>> GetMetadataItemsAsync(
+        string itemType,
+        string? parentId = null);
+
+    /// <summary>One item in full, as Jellyfin's own metadata editor reads it; null when it's gone.</summary>
+    Task<string?> GetItemJsonAsync(
+        string itemId);
+
+    /// <summary>
+    /// Saves an item's metadata, as Jellyfin's metadata editor does: the
+    /// whole item is sent back with the fields changed.
+    /// </summary>
+    Task UpdateItemAsync(
+        string itemId,
+        string itemJson);
 }
 
 /// <summary>A movie or show as one Jellyfin user sees it.</summary>

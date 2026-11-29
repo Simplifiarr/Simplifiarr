@@ -36,7 +36,8 @@ public class SettingsService : ISettingsService
         var settings =
             await GetSettingsAsync();
 
-        return settings.DriveProfiles
+        // Custom libraries' entries too: tools scan and cache by these.
+        return settings.ScanProfiles()
             .Where(profile => profile.Enabled)
             .ToList();
     }

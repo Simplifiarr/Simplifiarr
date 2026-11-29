@@ -1,0 +1,1279 @@
+using System.Collections.Concurrent;
+using Simplifiarr.Core.Models;
+using Simplifiarr.Core.Utilities;
+
+namespace Simplifiarr.Core.Services.Metadata;
+
+/// <summary>Where one tab's check is up to, and what it found.</summary>
+public sealed class MetadataScanState
+{
+    public bool Running { get; set; }
+
+    public int Done { get; set; }
+
+    public int Total { get; set; }
+
+    /// <summary>Items that need nothing: every field they should have, they have.</summary>
+    public int Complete { get; set; }
+
+    public List<MetadataReview> Reviews { get; set; } = [];
+
+    public string? Error { get; set; }
+
+    public DateTime? FinishedUtc { get; set; }
+}
+
+/// <summary>One item to apply, and which of its changes.</summary>
+public sealed record MetadataApply(
+    MetadataReview Review,
+    IReadOnlyCollection<string> Fields);
+
+public sealed record MetadataApplyResult(
+    int Fixed,
+    IReadOnlyList<string> Problems);
+
+public interface IMetadataFixerService
+{
+    event Action? Changed;
+
+    IReadOnlyList<IMetadataSource> Sources(MetadataKind kind);
+
+    MetadataScanState State(MetadataKind kind);
+
+    /// <summary>Looks every item of this kind up and keeps what would change.</summary>
+    Task ScanAsync(MetadataKind kind, CancellationToken cancellationToken = default);
+
+    /// <summary>Looks one item up again, by an id someone picked when given.</summary>
+    Task<MetadataReview> RecheckAsync(MetadataKind kind, string itemId, string? chosenId);
+
+    Task<MetadataApplyResult> ApplyAsync(MetadataKind kind, IReadOnlyList<MetadataApply> items);
+
+    IReadOnlyList<string> Locked(MetadataKind kind);
+
+    void Lock(MetadataKind kind, string path);
+
+    void Unlock(MetadataKind kind, string path);
+
+    IReadOnlyList<MetadataUndo> Undos(MetadataKind kind);
+
+    /// <summary>Puts an applied change back as it was. Returns what happened, in a sentence.</summary>
+    Task<(bool Done, string Message)> UndoAsync(string undoId);
+
+    /// <summary>
+    /// Moves a film that was kept among a show's episodes (and the files
+    /// named after it) into the Movies library on the same drive.
+    /// </summary>
+    Task<(bool Done, string Message)> MoveToMoviesAsync(MetadataReview review);
+}
+
+public class MetadataFixerService : IMetadataFixerService
+{
+    private const int LookupsAtOnce = 4;
+    /// <summary>Changes kept to undo, per tab: a big TV batch doesn't push out the films'.</summary>
+    private const int UndosKept = 500;
+
+    private readonly IJellyfinClient _jellyfin;
+    private readonly ISettingsService _settings;
+    private readonly IHistoryService _history;
+    private readonly HttpClient _httpClient;
+    private readonly IReadOnlyList<IMetadataSource> _sources;
+    private readonly ITorrentClient? _torrents;
+    private readonly string _lockedFile;
+    private readonly string _undoFile;
+    private readonly string _undoFolder;
+    private readonly ConcurrentDictionary<MetadataKind, MetadataScanState> _states = new();
+    private readonly SemaphoreSlim _storeLock = new(1, 1);
+    private readonly object _undoSync = new();
+
+    // Read from disk once, then kept: the page asks for it on every update.
+    private List<MetadataUndo>? _undos;
+
+    public MetadataFixerService(
+        IJellyfinClient jellyfin,
+        ISettingsService settings,
+        IHistoryService history,
+        HttpClient httpClient,
+        IEnumerable<IMetadataSource> sources,
+        string? dataFolder = null,
+        ITorrentClient? torrents = null)
+    {
+        _torrents = torrents;
+        _jellyfin = jellyfin;
+        _settings = settings;
+        _history = history;
+        _httpClient = httpClient;
+        _sources = sources.ToList();
+
+        var folder = dataFolder ?? AppPaths.DataDirectory;
+
+        _lockedFile = Path.Combine(folder, "metadata-locked.json");
+        _undoFile = Path.Combine(folder, "metadata-undo.json");
+        _undoFolder = Path.Combine(folder, "metadata-undo");
+    }
+
+    public event Action? Changed;
+
+    /// <summary>A kind's sources, the matching one first.</summary>
+    public IReadOnlyList<IMetadataSource> Sources(MetadataKind kind) =>
+        _sources.Where(source => source.Kind == kind).OrderBy(source => source.IsMatcher ? 0 : 1).ToList();
+
+    public MetadataScanState State(MetadataKind kind) =>
+        _states.GetOrAdd(kind, _ => new MetadataScanState());
+
+    public async Task ScanAsync(MetadataKind kind, CancellationToken cancellationToken = default)
+    {
+        var state = State(kind);
+
+        if (state.Running)
+        {
+            return;
+        }
+
+        state.Running = true;
+        state.Error = null;
+        state.Done = 0;
+        state.Total = 0;
+        state.Complete = 0;
+        state.Reviews = [];
+        Changed?.Invoke();
+
+        try
+        {
+            var settings = await _settings.GetSettingsAsync();
+            var sources = Ready(kind, settings);
+
+            if (sources.Count == 0 || !sources[0].IsMatcher)
+            {
+                var matchers = Sources(kind).Where(source => source.IsMatcher).ToList();
+
+                throw new InvalidOperationException(
+                    matchers.Count switch
+                    {
+                        0 => "This tab has no sources yet.",
+                        1 => matchers[0].NotReady(settings) ?? "This tab's source isn't ready.",
+                        _ => $"Add a {string.Join(" or ", matchers.Select(source => source.Name))} API key in Settings, under Connections."
+                    });
+            }
+
+            var rules = settings.MetadataRules.For(kind);
+            var locked = Locked(kind);
+
+            var items =
+                (await ItemsAsync(kind))
+                    .Where(item => item.Path.Length > 0 && !IsLocked(item.Path, locked))
+                    .ToList();
+
+            // Shows first: their episodes are looked up by the ids found for them.
+            var parents = items.Where(item => item.Level != MetadataLevel.Episode).ToList();
+            var episodes = items.Where(item => item.Level == MetadataLevel.Episode).ToList();
+            var shows = parents.Where(item => item.Level == MetadataLevel.Series).ToDictionary(item => item.Id);
+            var contexts = new ConcurrentDictionary<string, Task<SeriesContext>>();
+
+            state.Total = items.Count;
+            Changed?.Invoke();
+
+            var reviews = new ConcurrentBag<MetadataReview>();
+
+            void Complete()
+            {
+                lock (state)
+                {
+                    state.Complete++;
+                }
+            }
+
+            await EachAsync(state, parents, cancellationToken, async (item, token) =>
+            {
+                var fields = MetadataFields.For(kind, item.Level);
+
+                if (MetadataPlanner.Needed(item, rules, fields).Count == 0)
+                {
+                    Complete();
+
+                    return;
+                }
+
+                var (review, ids) = await ReviewAsync(item, rules, fields, sources, settings, null, token);
+
+                if (item.Level == MetadataLevel.Series)
+                {
+                    contexts[item.Id] = Task.FromResult(new SeriesContext(ids, review.Match));
+                }
+
+                if (review.Changes.Count > 0 || review.Match == MetadataMatch.None || review.Problem is not null)
+                {
+                    reviews.Add(review);
+                }
+                else
+                {
+                    Complete();
+                }
+            });
+
+            await EachAsync(state, episodes, cancellationToken, async (episode, token) =>
+            {
+                // One file with several episodes has one set of details for
+                // all of them; Sonarr keeps those, so it's left alone.
+                if (episode.IsMultiEpisode)
+                {
+                    Complete();
+
+                    return;
+                }
+
+                // A film kept among the episodes: offered a move to Movies instead.
+                if (await FilmReviewAsync(episode, settings, token) is { } film)
+                {
+                    reviews.Add(film);
+
+                    return;
+                }
+
+                if (MetadataPlanner.Needed(episode, rules, MetadataFields.Episode).Count == 0)
+                {
+                    Complete();
+
+                    return;
+                }
+
+                // An episode of a show that isn't found (or isn't listed) is left
+                // out: the show's own card says it wasn't found.
+                if (!shows.TryGetValue(episode.SeriesId, out var show))
+                {
+                    return;
+                }
+
+                var context = await contexts.GetOrAdd(show.Id, _ => ContextAsync(show, rules, sources, settings, token));
+
+                if (context.Match == MetadataMatch.None)
+                {
+                    return;
+                }
+
+                if (await EpisodeReviewAsync(episode, context, rules, sources, settings, token) is { } review)
+                {
+                    reviews.Add(review);
+                }
+                else
+                {
+                    Complete();
+                }
+            });
+
+            state.Reviews =
+                reviews
+                    .OrderBy(review => review.Match)
+                    .ThenBy(review => review.Item.Level == MetadataLevel.Episode ? review.Item.SeriesName : review.Item.Name, StringComparer.OrdinalIgnoreCase)
+                    .ThenBy(review => review.Item.Season)
+                    .ThenBy(review => review.Item.Episode)
+                    .ToList();
+
+            state.FinishedUtc = DateTime.UtcNow;
+        }
+        catch (OperationCanceledException)
+        {
+            state.Error = "Stopped.";
+        }
+        catch (InvalidOperationException exception)
+        {
+            state.Error = exception.Message;
+        }
+        catch (Exception exception)
+        {
+            AppLog.Warn("Metadata check failed.", exception);
+            state.Error = $"The check failed: {exception.Message}";
+        }
+        finally
+        {
+            state.Running = false;
+            Changed?.Invoke();
+        }
+    }
+
+    /// <summary>A show's ids for looking its episodes up, and how sure the show's match is.</summary>
+    private sealed record SeriesContext(List<string> Ids, MetadataMatch Match);
+
+    private async Task EachAsync(
+        MetadataScanState state,
+        IReadOnlyList<MetadataItem> items,
+        CancellationToken cancellationToken,
+        Func<MetadataItem, CancellationToken, Task> look)
+    {
+        await Parallel.ForEachAsync(
+            items,
+            new ParallelOptions { MaxDegreeOfParallelism = LookupsAtOnce, CancellationToken = cancellationToken },
+            async (item, token) =>
+            {
+                await look(item, token);
+
+                lock (state)
+                {
+                    state.Done++;
+                }
+
+                if (state.Done % 10 == 0)
+                {
+                    Changed?.Invoke();
+                }
+            });
+    }
+
+    /// <summary>
+    /// A show the scan didn't look up (it had everything): its own ids do,
+    /// when it has TVDB's or TMDB's; otherwise it's looked up for them.
+    /// </summary>
+    private static async Task<SeriesContext> ContextAsync(
+        MetadataItem show,
+        MetadataKindRules rules,
+        IReadOnlyList<IMetadataSource> sources,
+        SimplifiarrSettings settings,
+        CancellationToken cancellationToken)
+    {
+        var ids = show.Get(MetadataFields.Ids).ToList();
+
+        if (MetadataIds.Get(ids, "tvdb").Length > 0 || MetadataIds.Get(ids, "tmdb").Length > 0)
+        {
+            return new SeriesContext(ids, MetadataMatch.Exact);
+        }
+
+        var (review, found) = await ReviewAsync(show, rules, MetadataFields.Series, sources, settings, null, cancellationToken);
+
+        return new SeriesContext(found, review.Match);
+    }
+
+    /// <summary>What would change on one episode; null when nothing would. Never surer than its show.</summary>
+    private static async Task<MetadataReview?> EpisodeReviewAsync(
+        MetadataItem episode,
+        SeriesContext context,
+        MetadataKindRules rules,
+        IReadOnlyList<IMetadataSource> sources,
+        SimplifiarrSettings settings,
+        CancellationToken cancellationToken)
+    {
+        episode.SeriesIds = context.Ids;
+
+        var (review, _) = await ReviewAsync(episode, rules, MetadataFields.Episode, sources, settings, null, cancellationToken);
+
+        // Specials are often missing from the sources: not worth listing.
+        if (review.Changes.Count == 0 && review.Problem is null && (review.Match != MetadataMatch.None || episode.Season == 0))
+        {
+            return null;
+        }
+
+        if (review.Problem is not null)
+        {
+            return review;
+        }
+
+        if (review.Match == MetadataMatch.None)
+        {
+            var names = string.Join(" or ", sources.Where(source => source.IsMatcher).Select(source => source.Name));
+
+            return With(
+                review,
+                MetadataMatch.None,
+                $"{names} has no {episode.EpisodeCode} for this show." +
+                (sources.Any(source => source.Name == TvdbSource.SourceName)
+                    ? string.Empty
+                    : " TMDB sometimes numbers seasons differently from Sonarr; with a TVDB key (Settings, Connections) episodes are matched the way Sonarr numbers them."));
+        }
+
+        // Never surer than its show, nor than its own file name and details say.
+        var doubts = new List<string>();
+
+        if (context.Match == MetadataMatch.Unsure)
+        {
+            doubts.Add("Its show's match is a guess.");
+        }
+
+        if (!MetadataPlanner.FileNameHasEpisode(episode))
+        {
+            doubts.Add($"Its file name doesn't say it's {episode.EpisodeCode}, so check Jellyfin numbered it right (a film kept in the show's folder gets numbered this way).");
+        }
+
+        if (review.Found.FirstOrDefault(found => found.Source == review.MatchSource) is { } matched &&
+            MetadataPlanner.EpisodeDoubt(episode, matched) is { } doubt)
+        {
+            doubts.Add(doubt);
+        }
+
+        return doubts.Count == 0 ? review : With(review, MetadataMatch.Unsure, string.Join(" ", doubts));
+
+        static MetadataReview With(MetadataReview review, MetadataMatch match, string problem) =>
+            new()
+            {
+                Item = review.Item,
+                Match = match,
+                FoundAs = review.FoundAs,
+                Link = review.Link,
+                MatchSource = review.MatchSource,
+                Changes = review.Changes,
+                Problem = problem,
+                Found = review.Found
+            };
+    }
+
+    /// <summary>
+    /// An episode whose file name doesn't say which episode it is, and that
+    /// TMDB knows as a film (or that has a year in its name): a film kept in
+    /// the show's folder. Null when it doesn't look like one.
+    /// </summary>
+    private async Task<MetadataReview?> FilmReviewAsync(MetadataItem episode, SimplifiarrSettings settings, CancellationToken cancellationToken)
+    {
+        if (MetadataPlanner.FileNameHasEpisode(episode))
+        {
+            return null;
+        }
+
+        var (title, year, alternative) = FilmInShowFolder.Guess(Path.GetFileNameWithoutExtension(episode.Path));
+        var films = _sources.FirstOrDefault(source => source.Kind == MetadataKind.Movies && source.IsMatcher && source.NotReady(settings) is null);
+        MetadataFound? found = null;
+
+        if (films is not null)
+        {
+            foreach (var query in new[] { title, alternative }.OfType<string>().Where(query => query.Length > 0).Distinct())
+            {
+                MetadataFound? result;
+
+                try
+                {
+                    result = await films.LookupAsync(
+                        new MetadataItem { Id = episode.Id, Kind = MetadataKind.Movies, Name = query, Year = year, Path = string.Empty },
+                        [],
+                        settings,
+                        null,
+                        cancellationToken);
+                }
+                catch (InvalidOperationException)
+                {
+                    break;
+                }
+
+                if (result is { Match: not MetadataMatch.None })
+                {
+                    found = result;
+
+                    break;
+                }
+            }
+        }
+
+        // Not a film TMDB knows, and nothing in the name says film: an odd episode.
+        if (found is null && year is null)
+        {
+            return null;
+        }
+
+        var folder =
+            found?.Values.GetValueOrDefault(MetadataFields.Title)?.FirstOrDefault() is { } foundTitle
+                ? FilmInShowFolder.FolderName(foundTitle, int.TryParse(found.Values.GetValueOrDefault(MetadataFields.Year)?.FirstOrDefault(), out var foundYear) ? foundYear : year)
+                : FilmInShowFolder.FolderName(title, year);
+
+        var (target, problem) = FilmInShowFolder.Target(episode.Path, folder, settings.DriveProfiles);
+
+        return new MetadataReview
+        {
+            Item = episode,
+            Match = found?.Match ?? MetadataMatch.Unsure,
+            FoundAs = found?.FoundAs ?? string.Empty,
+            Link = found?.Link ?? string.Empty,
+            MatchSource = found?.Source ?? string.Empty,
+            Film = new MetadataFilm(folder, target, problem)
+        };
+    }
+
+    public async Task<(bool Done, string Message)> MoveToMoviesAsync(MetadataReview review)
+    {
+        var film = review.Film;
+        var source = review.Item.Path;
+
+        if (film?.Target is not { } target)
+        {
+            return (false, film?.Problem ?? "It isn't a film to move.");
+        }
+
+        if (!File.Exists(source))
+        {
+            return (false, "Its file isn't where Jellyfin says it is any more.");
+        }
+
+        if (File.Exists(target))
+        {
+            return (false, $"{target} is already there.");
+        }
+
+        if (!string.Equals(Path.GetPathRoot(source), Path.GetPathRoot(target), StringComparison.OrdinalIgnoreCase))
+        {
+            return (false, "The Movies library is on another drive; moving there would mean copying, so it was left where it is.");
+        }
+
+        // Moving on one drive keeps hardlinks (and the torrent's own name for
+        // it), but a torrent that uses this very path would lose its file.
+        var seeding = await SeedingCheck.CreateAsync(_torrents);
+
+        if (seeding.TorrentAt(source) is { } torrent)
+        {
+            return (false, $"The torrent \"{torrent}\" seeds from this very file, so moving it would stop the seeding. It was left where it is.");
+        }
+
+        var folder = Path.GetDirectoryName(target)!;
+        var moves = FilmInShowFolder.FilesOf(source).Select(file => new MetadataUndoMove { From = file, To = Path.Combine(folder, Path.GetFileName(file)) }).ToList();
+
+        if (moves.FirstOrDefault(move => File.Exists(move.To)) is { } taken)
+        {
+            return (false, $"{taken.To} is already there.");
+        }
+
+        var done = new List<MetadataUndoMove>();
+
+        try
+        {
+            Directory.CreateDirectory(folder);
+
+            foreach (var move in moves)
+            {
+                File.Move(move.From, move.To);
+                done.Add(move);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // Half a move is worse than none: put back what went.
+            foreach (var move in done)
+            {
+                try
+                {
+                    File.Move(move.To, move.From);
+                }
+                catch (Exception back) when (back is IOException or UnauthorizedAccessException)
+                {
+                    AppLog.Warn($"Couldn't move {move.To} back to {move.From}: {back.Message}");
+                }
+            }
+
+            DeleteIfEmpty(folder);
+
+            return (false, $"It couldn't be moved ({exception.Message}), so it was left where it was.");
+        }
+
+        var undo = new MetadataUndo
+        {
+            Kind = review.Item.Kind,
+            ItemId = review.Item.Id,
+            Name = $"{film.FolderName} (from {review.Item.SeriesName})",
+            Fields = [MetadataFields.Moved],
+            Moves = done
+        };
+
+        await SaveUndoAsync(undo);
+
+        var note = string.Empty;
+
+        try
+        {
+            await _jellyfin.ReportMovedAsync(done.Select(move => (move.From, move.To)).ToList());
+        }
+        catch (InvalidOperationException)
+        {
+            note = " Jellyfin will see it at its next library scan.";
+        }
+
+        var message = $"Moved {Path.GetFileName(source)} to {folder}.{note}";
+
+        await _history.AddRecordAsync(
+            new HistoryRecord
+            {
+                ActionType = HistoryActionType.MetadataFixed,
+                FileName = Path.GetFileName(source),
+                DownloadPath = source,
+                LibraryPath = target,
+                Success = true,
+                Message = message
+            });
+
+        var state = State(review.Item.Kind);
+
+        lock (state)
+        {
+            state.Reviews.RemoveAll(existing => existing.Item.Id == review.Item.Id);
+        }
+
+        Changed?.Invoke();
+
+        return (true, message);
+    }
+
+    private static void DeleteIfEmpty(string folder)
+    {
+        try
+        {
+            if (Directory.Exists(folder) && !Directory.EnumerateFileSystemEntries(folder).Any())
+            {
+                Directory.Delete(folder);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    public async Task<MetadataReview> RecheckAsync(MetadataKind kind, string itemId, string? chosenId)
+    {
+        var settings = await _settings.GetSettingsAsync();
+        var item = await ItemAsync(itemId, kind) ?? throw new InvalidOperationException("Jellyfin doesn't have this item any more.");
+        var rules = settings.MetadataRules.For(kind);
+        var sources = Ready(kind, settings);
+
+        MetadataReview review;
+        var episodes = new List<MetadataReview>();
+
+        if (item.Level == MetadataLevel.Episode)
+        {
+            var show = await ItemAsync(item.SeriesId, kind) ?? throw new InvalidOperationException("Jellyfin doesn't have this episode's show any more.");
+            var context = await ContextAsync(show, rules, sources, settings, CancellationToken.None);
+
+            item.SeriesIds = context.Ids;
+            review = (await ReviewAsync(item, rules, MetadataFields.Episode, sources, settings, null, CancellationToken.None)).Review;
+        }
+        else
+        {
+            (review, var ids) = await ReviewAsync(item, rules, MetadataFields.For(kind, item.Level), sources, settings, chosenId, CancellationToken.None);
+
+            // A show matched again: its episodes are looked up again by the new match.
+            if (item.Level == MetadataLevel.Series && review.Match != MetadataMatch.None)
+            {
+                var context = new SeriesContext(ids, review.Match);
+                var locked = Locked(kind);
+
+                foreach (var element in await _jellyfin.GetMetadataItemsAsync("Episode", item.Id))
+                {
+                    var episode = JellyfinMetadataMap.FromJellyfin(element, kind);
+
+                    if (episode.Id.Length == 0 ||
+                        episode.Path.Length == 0 ||
+                        episode.IsMultiEpisode ||
+                        IsLocked(episode.Path, locked))
+                    {
+                        continue;
+                    }
+
+                    if (await FilmReviewAsync(episode, settings, CancellationToken.None) is { } film)
+                    {
+                        episodes.Add(film);
+
+                        continue;
+                    }
+
+                    if (MetadataPlanner.Needed(episode, rules, MetadataFields.Episode).Count == 0)
+                    {
+                        continue;
+                    }
+
+                    if (await EpisodeReviewAsync(episode, context, rules, sources, settings, CancellationToken.None) is { } found)
+                    {
+                        episodes.Add(found);
+                    }
+                }
+            }
+        }
+
+        var state = State(kind);
+
+        lock (state)
+        {
+            var index = state.Reviews.FindIndex(existing => existing.Item.Id == itemId);
+
+            if (index >= 0)
+            {
+                state.Reviews[index] = review;
+            }
+            else
+            {
+                state.Reviews.Add(review);
+            }
+
+            if (item.Level == MetadataLevel.Series && review.Match != MetadataMatch.None)
+            {
+                state.Reviews.RemoveAll(existing => existing.Item.Level == MetadataLevel.Episode && existing.Item.SeriesId == itemId);
+                state.Reviews.AddRange(episodes);
+            }
+        }
+
+        Changed?.Invoke();
+
+        return review;
+    }
+
+    private async Task<MetadataItem?> ItemAsync(string itemId, MetadataKind kind)
+    {
+        if (string.IsNullOrWhiteSpace(itemId) || await _jellyfin.GetItemJsonAsync(itemId) is not { } json)
+        {
+            return null;
+        }
+
+        using var document = System.Text.Json.JsonDocument.Parse(json);
+
+        return JellyfinMetadataMap.FromJellyfin(document.RootElement, kind);
+    }
+
+    private static bool IsLocked(string path, IReadOnlyList<string> locked) =>
+        locked.Any(entry => string.Equals(entry, path, StringComparison.OrdinalIgnoreCase) || PathContainment.IsPathUnderRoot(path, entry));
+
+    private List<IMetadataSource> Ready(MetadataKind kind, SimplifiarrSettings settings) =>
+        Sources(kind).Where(source => source.NotReady(settings) is null).ToList();
+
+    private async Task<List<MetadataItem>> ItemsAsync(MetadataKind kind)
+    {
+        string[] types =
+            kind switch
+            {
+                MetadataKind.Movies => ["Movie"],
+                MetadataKind.Tv => ["Series", "Episode"],
+                _ => throw new InvalidOperationException("This tab isn't ready yet.")
+            };
+
+        var items = new List<MetadataItem>();
+
+        foreach (var type in types)
+        {
+            items.AddRange(
+                (await _jellyfin.GetMetadataItemsAsync(type))
+                    .Select(element => JellyfinMetadataMap.FromJellyfin(element, kind))
+                    .Where(item => item.Id.Length > 0));
+        }
+
+        return items;
+    }
+
+    /// <summary>What would change on one item, and every id known for it by the end.</summary>
+    private static async Task<(MetadataReview Review, List<string> Ids)> ReviewAsync(
+        MetadataItem item,
+        MetadataKindRules rules,
+        IReadOnlyList<MetadataField> fields,
+        IReadOnlyList<IMetadataSource> sources,
+        SimplifiarrSettings settings,
+        string? chosenId,
+        CancellationToken cancellationToken)
+    {
+        var needed = MetadataPlanner.Needed(item, rules, fields).Select(field => field.Key).ToHashSet();
+        var found = new List<MetadataFound>();
+        var ids = item.Get(MetadataFields.Ids).ToList();
+        var matched = false;
+        var firstMatcher = true;
+
+        try
+        {
+            foreach (var source in sources)
+            {
+                // Other sources look the title up by the ids a matcher found,
+                // and a picture-only one only when a picture is wanted.
+                if (!source.IsMatcher && (!matched || !source.Provides.Any(needed.Contains)))
+                {
+                    continue;
+                }
+
+                // An id picked by hand is the first matcher's.
+                var chosen = source.IsMatcher && firstMatcher ? chosenId : null;
+
+                if (source.IsMatcher)
+                {
+                    firstMatcher = false;
+                }
+
+                var result = await source.LookupAsync(item, ids, settings, chosen, cancellationToken);
+
+                if (result is null)
+                {
+                    continue;
+                }
+
+                found.Add(result);
+
+                if (result.Match != MetadataMatch.None)
+                {
+                    matched = true;
+
+                    // Later sources look the title up by the ids found so far.
+                    ids.AddRange(result.Values.GetValueOrDefault(MetadataFields.Ids) ?? []);
+                }
+            }
+        }
+        catch (InvalidOperationException exception)
+        {
+            return (new MetadataReview { Item = item, Match = MetadataMatch.None, Problem = exception.Message }, ids);
+        }
+
+        return (MetadataPlanner.Plan(item, rules, fields, sources.Select(source => source.Name).ToList(), found), ids);
+    }
+
+    public async Task<MetadataApplyResult> ApplyAsync(MetadataKind kind, IReadOnlyList<MetadataApply> items)
+    {
+        var fixedCount = 0;
+        var problems = new List<string>();
+        var state = State(kind);
+
+        foreach (var (review, fields) in items)
+        {
+            var changes = review.Changes.Where(change => fields.Contains(change.Field)).ToList();
+
+            if (changes.Count == 0)
+            {
+                continue;
+            }
+
+            var (undo, itemProblems) = await ApplyOneAsync(kind, review.Item, changes);
+
+            if (undo.Files.Count > 0 || undo.ServerItemJson is not null || undo.ServerImages.Count > 0)
+            {
+                await SaveUndoAsync(undo);
+            }
+
+            problems.AddRange(itemProblems.Select(problem => $"{review.Item.DisplayName}: {problem}"));
+
+            if (itemProblems.Count == 0)
+            {
+                fixedCount++;
+            }
+
+            await _history.AddRecordAsync(
+                new HistoryRecord
+                {
+                    ActionType = HistoryActionType.MetadataFixed,
+                    FileName = review.Item.DisplayName,
+                    LibraryPath = review.Item.Path,
+                    Success = itemProblems.Count == 0,
+                    Message =
+                        $"{review.Item.DisplayName}: {string.Join(", ", changes.Select(change => Label(kind, change.Field)))} from {string.Join(", ", changes.Select(change => change.Source).Distinct())}" +
+                        (itemProblems.Count > 0 ? $". {string.Join(" ", itemProblems)}" : ".")
+                });
+
+            // What was applied is no longer waiting.
+            lock (state)
+            {
+                var left = review.Changes.Where(change => !fields.Contains(change.Field) || itemProblems.Count > 0).ToList();
+
+                state.Reviews.RemoveAll(existing => existing.Item.Id == review.Item.Id);
+
+                if (left.Count > 0)
+                {
+                    state.Reviews.Add(new MetadataReview
+                    {
+                        Item = review.Item,
+                        Match = review.Match,
+                        FoundAs = review.FoundAs,
+                        Link = review.Link,
+                        MatchSource = review.MatchSource,
+                        Changes = left
+                    });
+                }
+            }
+        }
+
+        Changed?.Invoke();
+
+        return new MetadataApplyResult(fixedCount, problems);
+    }
+
+    private async Task<(MetadataUndo Undo, List<string> Problems)> ApplyOneAsync(MetadataKind kind, MetadataItem item, List<MetadataChange> changes)
+    {
+        var undo = new MetadataUndo
+        {
+            Kind = kind,
+            ItemId = item.Id,
+            Name = item.DisplayName,
+            Fields = changes.Select(change => change.Field).ToList()
+        };
+
+        var problems = new List<string>();
+
+        if (item.Level == MetadataLevel.Series ? !Directory.Exists(item.Path) : !File.Exists(item.Path))
+        {
+            problems.Add(item.Level == MetadataLevel.Series ? "its folder isn't where Jellyfin says it is." : "its file isn't where Jellyfin says it is.");
+
+            return (undo, problems);
+        }
+
+        var text = changes.Where(change => !IsPicture(change.Field)).ToList();
+
+        // Where its .nfo goes. When that can't be written (the name is taken
+        // by a release's notes), nothing is changed at all: the files and
+        // Jellyfin would otherwise disagree.
+        string? problem;
+
+        var nfo =
+            item.Level switch
+            {
+                MetadataLevel.Series => TvNfoWriter.SeriesNfoPath(item.Path, out problem),
+                MetadataLevel.Episode => TvNfoWriter.EpisodeNfoPath(item.Path, out problem),
+                _ => MovieNfoWriter.PathFor(item.Path, out problem)
+            };
+
+        if (nfo is null)
+        {
+            problems.Add($"{problem} Nothing was changed.");
+
+            return (undo, problems);
+        }
+
+        // 1. The .nfo beside it.
+        if (text.Count > 0)
+        {
+            try
+            {
+                var old = File.Exists(nfo) ? await File.ReadAllTextAsync(nfo) : null;
+
+                var written =
+                    item.Level switch
+                    {
+                        MetadataLevel.Series => TvNfoWriter.WriteSeries(old, text),
+                        MetadataLevel.Episode => TvNfoWriter.WriteEpisode(old, text, item),
+                        _ => MovieNfoWriter.Write(old, text)
+                    };
+
+                undo.Files.Add(new MetadataUndoFile { Path = nfo, OldText = old });
+
+                await WriteTextAsync(nfo, written);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Xml.XmlException)
+            {
+                problems.Add($"the .nfo couldn't be written ({exception.Message}). Nothing was changed.");
+
+                return (undo, problems);
+            }
+        }
+
+        // 2. Pictures: saved beside it, then given to Jellyfin.
+        foreach (var change in changes.Where(change => IsPicture(change.Field)))
+        {
+            var url = change.New.FirstOrDefault();
+
+            if (url is null)
+            {
+                continue;
+            }
+
+            try
+            {
+                var (bytes, type) = await FetchPictureAsync(url);
+                var extension = type switch { "image/png" => ".png", "image/webp" => ".webp", _ => ".jpg" };
+                var name = change.Field == MetadataFields.Backdrop ? "fanart" : "poster";
+
+                var path =
+                    item.Level switch
+                    {
+                        MetadataLevel.Series => TvNfoWriter.SeriesPicturePath(item.Path, name, extension),
+                        MetadataLevel.Episode => TvNfoWriter.EpisodeThumbPath(item.Path, extension),
+                        _ => MovieNfoWriter.PicturePath(item.Path, name, extension)
+                    };
+
+                var record = new MetadataUndoFile { Path = path };
+
+                if (File.Exists(path))
+                {
+                    Directory.CreateDirectory(_undoFolder);
+                    record.Backup = Path.Combine(_undoFolder, $"{undo.Id}-{Path.GetFileName(path)}");
+                    File.Copy(path, record.Backup, overwrite: true);
+                }
+
+                undo.Files.Add(record);
+                await File.WriteAllBytesAsync(path, bytes);
+
+                var imageType = change.Field == MetadataFields.Backdrop ? "Backdrop" : "Primary";
+
+                await _jellyfin.SetPosterAsync(item.Id, bytes, type, imageType);
+                undo.ServerImages.Add(imageType);
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or IOException or UnauthorizedAccessException or HttpRequestException or TaskCanceledException)
+            {
+                problems.Add($"the {Label(kind, change.Field).ToLowerInvariant()} couldn't be saved ({exception.Message}).");
+            }
+        }
+
+        // 3. Jellyfin's own copy, so it shows now.
+        if (text.Count > 0)
+        {
+            try
+            {
+                var json = await _jellyfin.GetItemJsonAsync(item.Id);
+
+                if (json is null)
+                {
+                    problems.Add("Jellyfin doesn't have it any more.");
+                }
+                else
+                {
+                    undo.ServerItemJson = json;
+                    await _jellyfin.UpdateItemAsync(item.Id, JellyfinMetadataMap.Apply(json, text));
+                }
+            }
+            catch (InvalidOperationException exception)
+            {
+                problems.Add($"Jellyfin wasn't updated ({exception.Message}). It reads the .nfo at its next library scan.");
+            }
+        }
+
+        return (undo, problems);
+    }
+
+    private async Task<(byte[] Bytes, string Type)> FetchPictureAsync(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp)
+        {
+            throw new InvalidOperationException("its address isn't a web address");
+        }
+
+        using var response = await _httpClient.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead);
+
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new InvalidOperationException($"{uri.Host} answered {(int)response.StatusCode}");
+        }
+
+        var bytes = await PosterService.ReadLimitedAsync(await response.Content.ReadAsStreamAsync());
+
+        return (bytes, PosterService.ImageType(bytes) ?? throw new InvalidOperationException("what came back isn't a picture"));
+    }
+
+    public async Task<(bool Done, string Message)> UndoAsync(string undoId)
+    {
+        MetadataUndo? undo;
+
+        lock (_undoSync)
+        {
+            undo = LoadUndos().FirstOrDefault(entry => entry.Id == undoId);
+        }
+
+        if (undo is null)
+        {
+            return (false, "That change isn't in the list any more.");
+        }
+
+        var problems = new List<string>();
+
+        // A film moved to Movies goes back into the show's folder.
+        foreach (var move in undo.Moves)
+        {
+            try
+            {
+                if (File.Exists(move.From))
+                {
+                    problems.Add($"{Path.GetFileName(move.From)} is back in its old place already, so it was left.");
+                }
+                else if (File.Exists(move.To))
+                {
+                    File.Move(move.To, move.From);
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                problems.Add($"{Path.GetFileName(move.To)} couldn't be moved back ({exception.Message}).");
+            }
+        }
+
+        if (undo.Moves.Count > 0)
+        {
+            DeleteIfEmpty(Path.GetDirectoryName(undo.Moves[0].To)!);
+
+            try
+            {
+                await _jellyfin.ReportMovedAsync(undo.Moves.Select(move => (move.To, move.From)).ToList());
+            }
+            catch (InvalidOperationException)
+            {
+            }
+        }
+
+        foreach (var file in undo.Files)
+        {
+            try
+            {
+                if (file.OldText is not null)
+                {
+                    await WriteTextAsync(file.Path, file.OldText);
+                }
+                else if (file.Backup is not null)
+                {
+                    File.Copy(file.Backup, file.Path, overwrite: true);
+                    File.Delete(file.Backup);
+                }
+                else if (File.Exists(file.Path))
+                {
+                    File.Delete(file.Path);
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                problems.Add($"{Path.GetFileName(file.Path)} couldn't be put back ({exception.Message}).");
+            }
+        }
+
+        try
+        {
+            if (undo.ServerItemJson is not null)
+            {
+                await _jellyfin.UpdateItemAsync(undo.ItemId, undo.ServerItemJson);
+            }
+
+            // A picture that was added where there was none is taken away again.
+            foreach (var imageType in undo.ServerImages)
+            {
+                var file =
+                    undo.Files.FirstOrDefault(entry =>
+                        imageType == "Primary"
+                            ? Path.GetFileNameWithoutExtension(entry.Path).EndsWith("poster", StringComparison.OrdinalIgnoreCase) ||
+                              Path.GetFileNameWithoutExtension(entry.Path).EndsWith("-thumb", StringComparison.OrdinalIgnoreCase)
+                            : Path.GetFileNameWithoutExtension(entry.Path).EndsWith("fanart", StringComparison.OrdinalIgnoreCase));
+
+                if (file?.Backup is null)
+                {
+                    await _jellyfin.DeleteImageAsync(undo.ItemId, imageType, imageType == "Backdrop" ? await LastBackdropAsync(undo.ItemId) : 0);
+                }
+            }
+        }
+        catch (InvalidOperationException exception)
+        {
+            problems.Add($"Jellyfin wasn't put back ({exception.Message}).");
+        }
+
+        await _storeLock.WaitAsync();
+
+        try
+        {
+            lock (_undoSync)
+            {
+                var kept = LoadUndos();
+                kept.RemoveAll(entry => entry.Id == undoId);
+                JsonFileStore.Save(_undoFile, kept);
+            }
+        }
+        finally
+        {
+            _storeLock.Release();
+        }
+
+        var message =
+            problems.Count == 0
+                ? $"{undo.Name} is back as it was."
+                : $"{undo.Name} is partly back: {string.Join(" ", problems)}";
+
+        await _history.AddRecordAsync(
+            new HistoryRecord
+            {
+                ActionType = HistoryActionType.MetadataUndone,
+                FileName = undo.Name,
+                Success = problems.Count == 0,
+                Message = message
+            });
+
+        Changed?.Invoke();
+
+        return (problems.Count == 0, message);
+    }
+
+    private async Task<int> LastBackdropAsync(string itemId)
+    {
+        using var document = System.Text.Json.JsonDocument.Parse(await _jellyfin.GetItemJsonAsync(itemId) ?? "{}");
+
+        return document.RootElement.TryGetProperty("BackdropImageTags", out var tags) && tags.ValueKind == System.Text.Json.JsonValueKind.Array
+            ? Math.Max(0, tags.GetArrayLength() - 1)
+            : 0;
+    }
+
+    public IReadOnlyList<string> Locked(MetadataKind kind) =>
+        LoadLocked().GetValueOrDefault(kind.ToString()) ?? [];
+
+    public void Lock(MetadataKind kind, string path)
+    {
+        var all = LoadLocked();
+        var list = all.GetValueOrDefault(kind.ToString()) ?? [];
+
+        if (!list.Contains(path, StringComparer.OrdinalIgnoreCase))
+        {
+            list.Add(path);
+        }
+
+        all[kind.ToString()] = list;
+        JsonFileStore.Save(_lockedFile, all, indented: true);
+
+        var state = State(kind);
+
+        lock (state)
+        {
+            state.Reviews.RemoveAll(review => IsLocked(review.Item.Path, [path]));
+        }
+
+        Changed?.Invoke();
+    }
+
+    public void Unlock(MetadataKind kind, string path)
+    {
+        var all = LoadLocked();
+
+        if (all.TryGetValue(kind.ToString(), out var list))
+        {
+            list.RemoveAll(entry => string.Equals(entry, path, StringComparison.OrdinalIgnoreCase));
+            JsonFileStore.Save(_lockedFile, all, indented: true);
+        }
+
+        Changed?.Invoke();
+    }
+
+    public IReadOnlyList<MetadataUndo> Undos(MetadataKind kind)
+    {
+        lock (_undoSync)
+        {
+            return LoadUndos().Where(undo => undo.Kind == kind).OrderByDescending(undo => undo.AppliedUtc).ToList();
+        }
+    }
+
+    private Dictionary<string, List<string>> LoadLocked() =>
+        JsonFileStore.Load<Dictionary<string, List<string>>>(_lockedFile) ?? [];
+
+    /// <summary>The undo list; only used under <see cref="_undoSync"/>.</summary>
+    private List<MetadataUndo> LoadUndos() =>
+        _undos ??= JsonFileStore.Load<List<MetadataUndo>>(_undoFile) ?? [];
+
+    private async Task SaveUndoAsync(MetadataUndo undo)
+    {
+        await _storeLock.WaitAsync();
+
+        try
+        {
+            lock (_undoSync)
+            {
+                var undos = LoadUndos();
+                undos.Add(undo);
+
+                // The oldest of this tab's go, with any pictures kept for them.
+                var sameTab = undos.Where(entry => entry.Kind == undo.Kind).OrderBy(entry => entry.AppliedUtc).ToList();
+
+                foreach (var old in sameTab.Take(Math.Max(0, sameTab.Count - UndosKept)))
+                {
+                    foreach (var backup in old.Files.Select(file => file.Backup).OfType<string>())
+                    {
+                        FileRemoval.Delete(backup);
+                    }
+
+                    undos.Remove(old);
+                }
+
+                JsonFileStore.Save(_undoFile, undos);
+            }
+        }
+        finally
+        {
+            _storeLock.Release();
+        }
+    }
+
+    private static async Task WriteTextAsync(string path, string text) =>
+        await File.WriteAllTextAsync(path, text, new System.Text.UTF8Encoding(false));
+
+    private static bool IsPicture(string field) =>
+        field is MetadataFields.Poster or MetadataFields.Backdrop or MetadataFields.Thumb;
+
+    public static string Label(MetadataKind kind, string field) =>
+        field == MetadataFields.Moved
+            ? "Moved to Movies"
+            : MetadataFields.For(kind).FirstOrDefault(entry => entry.Key == field)?.Label ?? field;
+}

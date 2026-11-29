@@ -212,6 +212,8 @@ else
             record.ActionType is HistoryActionType.MusicTidied or HistoryActionType.MusicConverted or HistoryActionType.MusicTagged),
         new("covers", "Covers", record =>
             record.ActionType == HistoryActionType.CoverAdded),
+        new("metadata", "Metadata", record =>
+            record.ActionType is HistoryActionType.MetadataFixed or HistoryActionType.MetadataUndone),
         new("failed", "Didn't work", record => !record.Success)
     ];
 
@@ -349,6 +351,10 @@ else
                 record.Success ? "Music tags fixed from MusicBrainz" : "Couldn't fix music tags",
             HistoryActionType.CoverAdded =>
                 record.Success ? "Cover added" : "Couldn't add a cover",
+            HistoryActionType.MetadataFixed =>
+                record.Success ? "Metadata fixed" : "Metadata partly fixed",
+            HistoryActionType.MetadataUndone =>
+                record.Success ? "Metadata fix undone" : "Couldn't undo a metadata fix",
             _ => record.ActionType.ToString()
         };
 }

@@ -92,7 +92,7 @@ public class JunkFileScannerService
         _rules = rules;
 
         var profile =
-            settings.DriveProfiles.FirstOrDefault(profile =>
+            settings.ScanProfiles().FirstOrDefault(profile =>
                 profile.Enabled &&
                 string.Equals(
                     profile.Name,

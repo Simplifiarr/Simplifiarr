@@ -227,7 +227,8 @@ public sealed class SupportBundleService : ISupportBundleService
             if (name.Contains("Key", StringComparison.OrdinalIgnoreCase) ||
                 name.Contains("Password", StringComparison.OrdinalIgnoreCase) ||
                 name.Contains("Token", StringComparison.OrdinalIgnoreCase) ||
-                name.Contains("Secret", StringComparison.OrdinalIgnoreCase))
+                name.Contains("Secret", StringComparison.OrdinalIgnoreCase) ||
+                name.EndsWith("Pin", StringComparison.OrdinalIgnoreCase))
             {
                 json[name] = string.IsNullOrEmpty(json[name]?.ToString()) ? "" : LogRedactor.Hidden;
             }

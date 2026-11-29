@@ -338,6 +338,10 @@ else
                         </select>
                         @if (_mode == MusicConvertMode.Replace)
                         {
+                            <div class="form-check mt-2">
+                                <input id="convert-hide-seeding" class="form-check-input" type="checkbox" @bind="_hideSeeding" />
+                                <label class="form-check-label" for="convert-hide-seeding">Hide tracks that are seeding</label>
+                            </div>
                             <div class="cell-note mt-1">
                                 Tracks a torrent in your torrent client is seeding are skipped. A track that's only hardlinked to a
                                 leftover no torrent uses is replaced, and the leftover goes to Quarantine too, so the space is
@@ -366,6 +370,7 @@ else
                 </div>
             </div>
 
+            CheckSeeding(result);
             var albums = ConvertibleAlbums(result);
 
             <div class="toolbar">
@@ -373,6 +378,17 @@ else
                     <input type="search" class="form-control form-control-sm d-inline-block" style="width: 14rem" placeholder="Filter by artist or album"
                            @bind="_filter" @bind:event="oninput" aria-label="Filter albums" />
                     <span class="ms-2"><strong>@albums.Count</strong> album(s) with tracks that can become @MusicFormats.Label(_format)</span>
+                    @if (HidingSeeding)
+                    {
+                        @if (_cannotReplace is null)
+                        {
+                            <span class="ms-2 cell-note">Checking which tracks are seeding...</span>
+                        }
+                        else if (SeedingHidden(result) is > 0 and var hidden)
+                        {
+                            <span class="ms-2 cell-note">@hidden seeding track(s) hidden</span>
+                        }
+                    }
                 </div>
                 <div class="toolbar-actions">
                     <button type="button" class="btn btn-secondary btn-sm" @onclick="() => _picked = albums.Select(album => album.Folder).ToHashSet(StringComparer.OrdinalIgnoreCase)">Select all shown</button>
@@ -584,6 +600,43 @@ else
     private bool _defaultsSaved;
     private string _filter = string.Empty;
     private HashSet<string> _picked = new(StringComparer.OrdinalIgnoreCase);
+    private bool _hideSeeding = true;
+
+    // Tracks that can't be replaced (seeding), for the scan they were checked for.
+    private IReadOnlySet<string>? _cannotReplace;
+    private MusicScanResult? _cannotReplaceFor;
+
+    private bool HidingSeeding => _hideSeeding && _mode == MusicConvertMode.Replace;
+
+    private void CheckSeeding(MusicScanResult result)
+    {
+        if (!HidingSeeding || ReferenceEquals(_cannotReplaceFor, result))
+        {
+            return;
+        }
+
+        _cannotReplaceFor = result;
+        _cannotReplace = null;
+
+        var paths = result.AllTracks.Select(track => track.Path).ToList();
+
+        _ = InvokeAsync(async () =>
+        {
+            var found = await Converter.CannotReplaceAsync(paths);
+
+            if (ReferenceEquals(_cannotReplaceFor, result))
+            {
+                _cannotReplace = found;
+                StateHasChanged();
+            }
+        });
+    }
+
+    private bool Convertible(MusicTrack track) =>
+        !HidingSeeding || _cannotReplace is null || !_cannotReplace.Contains(track.Path);
+
+    private int SeedingHidden(MusicScanResult result) =>
+        result.AllTracks.Count(track => MusicFormats.CanConvert(track.Extension, _format) && !Convertible(track));
 
     protected override async Task OnInitializedAsync()
     {
@@ -593,6 +646,7 @@ else
         _format = settings.MusicConvertFormat;
         _mode = settings.MusicConvertMode;
         _outputFolder = settings.MusicConvertOutputFolder;
+        _hideSeeding = settings.MusicConvertHideSeeding;
         _loaded = true;
 
         Cleanup.Changed += OnChanged;
@@ -679,7 +733,7 @@ else
 
     private List<AlbumRow> ConvertibleAlbums(MusicScanResult result) =>
         result.AllTracks
-            .Where(track => MusicFormats.CanConvert(track.Extension, _format))
+            .Where(track => MusicFormats.CanConvert(track.Extension, _format) && Convertible(track))
             .GroupBy(track => MusicAnalyzer.AlbumFolder(track.Folder), StringComparer.OrdinalIgnoreCase)
             .Select(group =>
             {
@@ -700,7 +754,7 @@ else
     private List<MusicTrack> PickedTracks(MusicScanResult result) =>
         result.AllTracks
             .Where(track => _picked.Contains(MusicAnalyzer.AlbumFolder(track.Folder)))
-            .Where(track => MusicFormats.CanConvert(track.Extension, _format))
+            .Where(track => MusicFormats.CanConvert(track.Extension, _format) && Convertible(track))
             .ToList();
 
     private void Convert(MusicScanResult result)
@@ -722,6 +776,7 @@ else
         settings.MusicConvertFormat = _format;
         settings.MusicConvertMode = _mode;
         settings.MusicConvertOutputFolder = _outputFolder;
+        settings.MusicConvertHideSeeding = _hideSeeding;
 
         await SettingsService.SaveSettingsAsync(settings);
 

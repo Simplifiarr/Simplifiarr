@@ -1,0 +1,366 @@
+using System.Text.Json.Serialization;
+
+namespace Simplifiarr.Core.Models;
+
+/// <summary>The Metadata Fixer's tabs: each kind follows its own rules.</summary>
+public enum MetadataKind
+{
+    Movies,
+    Tv,
+    Music,
+    Books,
+    Audiobooks,
+    Comics
+}
+
+/// <summary>
+/// One piece of metadata the fixer can set. Every value is held as a list
+/// of strings (a title is a list of one), so comparing, choosing a source
+/// and writing work the same way for every field.
+/// </summary>
+public sealed record MetadataField(
+    string Key,
+    string Label,
+    bool IsList = false,
+    bool IsArtwork = false);
+
+public static class MetadataFields
+{
+    public const string Title = "title";
+    public const string SortTitle = "sorttitle";
+    public const string OriginalTitle = "originaltitle";
+    public const string Year = "year";
+    public const string Plot = "plot";
+    public const string Tagline = "tagline";
+    public const string Genres = "genres";
+    public const string Studios = "studios";
+    public const string ContentRating = "mpaa";
+    public const string Rating = "rating";
+    public const string Directors = "directors";
+    public const string Writers = "writers";
+    public const string Cast = "cast";
+    public const string Ids = "ids";
+    public const string Poster = "poster";
+    public const string Backdrop = "fanart";
+    public const string Aired = "aired";
+
+    /// <summary>Not a field: what an undo record says when a film was moved to the Movies library.</summary>
+    public const string Moved = "moved";
+    public const string Thumb = "thumb";
+
+    /// <summary>A cast entry is "Name" or "Name|Role".</summary>
+    public const char CastSeparator = '|';
+
+    /// <summary>An id entry is "source:id", such as "tmdb:603".</summary>
+    public const char IdSeparator = ':';
+
+    public static readonly IReadOnlyList<MetadataField> Movie =
+    [
+        new(Title, "Title"),
+        new(SortTitle, "Sort title"),
+        new(OriginalTitle, "Original title"),
+        new(Year, "Year"),
+        new(Plot, "Plot"),
+        new(Tagline, "Tagline"),
+        new(Genres, "Genres", IsList: true),
+        new(Studios, "Studios", IsList: true),
+        new(ContentRating, "Age rating"),
+        new(Rating, "Rating"),
+        new(Directors, "Directors", IsList: true),
+        new(Writers, "Writers", IsList: true),
+        new(Cast, "Cast", IsList: true),
+        new(Ids, "IDs", IsList: true),
+        new(Poster, "Poster", IsArtwork: true),
+        new(Backdrop, "Backdrop", IsArtwork: true)
+    ];
+
+    public static readonly IReadOnlyList<MetadataField> Series =
+    [
+        new(Title, "Title"),
+        new(SortTitle, "Sort title"),
+        new(OriginalTitle, "Original title"),
+        new(Year, "Year"),
+        new(Plot, "Plot"),
+        new(Genres, "Genres", IsList: true),
+        new(Studios, "Networks", IsList: true),
+        new(ContentRating, "Age rating"),
+        new(Rating, "Rating"),
+        new(Cast, "Cast", IsList: true),
+        new(Ids, "IDs", IsList: true),
+        new(Poster, "Poster", IsArtwork: true),
+        new(Backdrop, "Backdrop", IsArtwork: true)
+    ];
+
+    public static readonly IReadOnlyList<MetadataField> Episode =
+    [
+        new(Title, "Title"),
+        new(Plot, "Plot"),
+        new(Aired, "Aired"),
+        new(Rating, "Rating"),
+        new(Directors, "Directors", IsList: true),
+        new(Writers, "Writers", IsList: true),
+        new(Cast, "Guest stars", IsList: true),
+        new(Ids, "IDs", IsList: true),
+        new(Thumb, "Episode picture", IsArtwork: true)
+    ];
+
+    /// <summary>Every field a tab has, for its rules.</summary>
+    public static IReadOnlyList<MetadataField> For(MetadataKind kind) =>
+        kind switch
+        {
+            MetadataKind.Movies => Movie,
+            MetadataKind.Tv => [.. Series, .. Episode.Where(field => Series.All(other => other.Key != field.Key))],
+            _ => []
+        };
+
+    /// <summary>The fields one item has: a show's and an episode's differ.</summary>
+    public static IReadOnlyList<MetadataField> For(MetadataKind kind, MetadataLevel level) =>
+        (kind, level) switch
+        {
+            (MetadataKind.Tv, MetadataLevel.Episode) => Episode,
+            (MetadataKind.Tv, _) => Series,
+            _ => For(kind)
+        };
+
+    /// <summary>
+    /// Fields that start off: a sort title is usually best left to the
+    /// media server, which makes one from the title itself.
+    /// </summary>
+    public static readonly IReadOnlyList<string> OffByDefault = [SortTitle];
+}
+
+/// <summary>What an item is within its tab: a film, a show, one episode of a show.</summary>
+public enum MetadataLevel
+{
+    Item,
+    Series,
+    Episode
+}
+
+/// <summary>How one tab's fields are filled.</summary>
+public sealed class MetadataKindRules
+{
+    /// <summary>False: only empty fields are filled. True: values that differ are replaced.</summary>
+    public bool Overwrite { get; set; }
+
+    /// <summary>Fields this tab leaves alone.</summary>
+    public List<string> Off { get; set; } = [.. MetadataFields.OffByDefault];
+
+    /// <summary>
+    /// For a field more than one source has, which source is asked first.
+    /// Missing: the sources' own order.
+    /// </summary>
+    public Dictionary<string, List<string>> SourceOrder { get; set; } = [];
+
+    public bool IsOn(string field) => !Off.Contains(field);
+}
+
+public sealed class MetadataRules
+{
+    public Dictionary<MetadataKind, MetadataKindRules> Kinds { get; set; } = [];
+
+    public MetadataKindRules For(MetadataKind kind)
+    {
+        if (!Kinds.TryGetValue(kind, out var rules))
+        {
+            rules = new MetadataKindRules();
+            Kinds[kind] = rules;
+        }
+
+        return rules;
+    }
+}
+
+/// <summary>A film, show, album or book as it is now.</summary>
+public sealed class MetadataItem
+{
+    /// <summary>The media server's id for it.</summary>
+    public required string Id { get; init; }
+
+    public required MetadataKind Kind { get; init; }
+
+    public required string Name { get; init; }
+
+    public int? Year { get; init; }
+
+    /// <summary>The file (or folder) it is.</summary>
+    public required string Path { get; init; }
+
+    public MetadataLevel Level { get; init; }
+
+    /// <summary>An episode's show: the server's id for it and its name.</summary>
+    public string SeriesId { get; init; } = string.Empty;
+
+    public string SeriesName { get; init; } = string.Empty;
+
+    public int? Season { get; init; }
+
+    public int? Episode { get; init; }
+
+    /// <summary>The last episode in the file, when one file holds several (S02E12E13).</summary>
+    public int? EpisodeEnd { get; init; }
+
+    public bool IsMultiEpisode => EpisodeEnd is { } end && Episode is { } first && end > first;
+
+    /// <summary>
+    /// An episode's show's ids ("tvdb:81189"...), filled in by the fixer
+    /// before the episode is looked up: sources find episodes by their show.
+    /// </summary>
+    public List<string> SeriesIds { get; set; } = [];
+
+    /// <summary>How to name it in lists and History: an episode with its show.</summary>
+    public string DisplayName =>
+        Level == MetadataLevel.Episode
+            ? $"{SeriesName} {EpisodeCode} {Name}".Trim()
+            : Name;
+
+    /// <summary>"S01E03", for an episode.</summary>
+    public string EpisodeCode =>
+        Season is { } season && Episode is { } episode ? $"S{season:00}E{episode:00}" : string.Empty;
+
+    /// <summary>Field key -> its value(s) now. Missing or empty: blank.</summary>
+    public Dictionary<string, List<string>> Current { get; init; } = [];
+
+    /// <summary>Locked in the media server itself: never changed.</summary>
+    public bool LockedInServer { get; init; }
+
+    /// <summary>Fields the media server has locked on this item.</summary>
+    public IReadOnlyCollection<string> LockedFields { get; init; } = [];
+
+    public IReadOnlyList<string> Get(string field) =>
+        Current.TryGetValue(field, out var values) ? values : [];
+
+    /// <summary>The id it has from one source ("tmdb", "imdb"), or blank.</summary>
+    public string IdFrom(string source) => MetadataIds.Get(Get(MetadataFields.Ids), source);
+}
+
+public static class MetadataIds
+{
+    public static string Get(IEnumerable<string> ids, string source)
+    {
+        var prefix = source + MetadataFields.IdSeparator;
+
+        return ids.FirstOrDefault(id => id.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) is { } found
+            ? found[prefix.Length..]
+            : string.Empty;
+    }
+
+    public static string Make(string source, string id) => $"{source}{MetadataFields.IdSeparator}{id}";
+}
+
+/// <summary>How sure the fixer is that it found the right title.</summary>
+public enum MetadataMatch
+{
+    /// <summary>Found by an id the item already had, or one title with the same name and year.</summary>
+    Exact,
+
+    /// <summary>The best of several, or a name that's close but not the same.</summary>
+    Unsure,
+
+    /// <summary>Nothing found.</summary>
+    None
+}
+
+/// <summary>What one source found for an item.</summary>
+public sealed class MetadataFound
+{
+    public required string Source { get; init; }
+
+    public MetadataMatch Match { get; init; } = MetadataMatch.Exact;
+
+    /// <summary>What the source calls it, for showing beside the match.</summary>
+    public string FoundAs { get; init; } = string.Empty;
+
+    /// <summary>A page about it on the source's site.</summary>
+    public string Link { get; init; } = string.Empty;
+
+    public Dictionary<string, List<string>> Values { get; init; } = [];
+}
+
+/// <summary>One field the fixer would change.</summary>
+public sealed record MetadataChange(
+    string Field,
+    IReadOnlyList<string> Now,
+    IReadOnlyList<string> New,
+    string Source);
+
+/// <summary>An item, what was found for it, and what would change.</summary>
+public sealed class MetadataReview
+{
+    public required MetadataItem Item { get; init; }
+
+    public MetadataMatch Match { get; init; }
+
+    public string FoundAs { get; init; } = string.Empty;
+
+    public string Link { get; init; } = string.Empty;
+
+    public string MatchSource { get; init; } = string.Empty;
+
+    public List<MetadataChange> Changes { get; init; } = [];
+
+    /// <summary>Why nothing could be looked up, or why the match needs checking.</summary>
+    public string? Problem { get; init; }
+
+    /// <summary>What each source found, for checks made after the plan.</summary>
+    public IReadOnlyList<MetadataFound> Found { get; init; } = [];
+
+    /// <summary>An "episode" that's really a film kept in a show's folder, and where it could go.</summary>
+    public MetadataFilm? Film { get; init; }
+}
+
+/// <summary>
+/// A film found among a show's episodes: the folder it would get in the
+/// Movies library ("Title (Year)"), the full path it would move to, or why
+/// it can't simply be moved.
+/// </summary>
+public sealed record MetadataFilm(string FolderName, string? Target, string? Problem)
+{
+}
+
+/// <summary>What one apply did to one item, kept so it can be undone.</summary>
+public sealed class MetadataUndo
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+
+    public DateTime AppliedUtc { get; set; } = DateTime.UtcNow;
+
+    [JsonConverter(typeof(JsonStringEnumConverter<MetadataKind>))]
+    public MetadataKind Kind { get; set; }
+
+    public string ItemId { get; set; } = string.Empty;
+
+    public string Name { get; set; } = string.Empty;
+
+    public List<string> Fields { get; set; } = [];
+
+    /// <summary>Every file written: what it held before (null: it didn't exist).</summary>
+    public List<MetadataUndoFile> Files { get; set; } = [];
+
+    /// <summary>The media server's item before the change, as it sent it.</summary>
+    public string? ServerItemJson { get; set; }
+
+    /// <summary>Pictures given to the media server ("Primary", "Backdrop") where it had none.</summary>
+    public List<string> ServerImages { get; set; } = [];
+
+    /// <summary>Files moved (a film taken out of a show's folder), to move back.</summary>
+    public List<MetadataUndoMove> Moves { get; set; } = [];
+}
+
+public sealed class MetadataUndoMove
+{
+    public string From { get; set; } = string.Empty;
+
+    public string To { get; set; } = string.Empty;
+}
+
+public sealed class MetadataUndoFile
+{
+    public string Path { get; set; } = string.Empty;
+
+    /// <summary>Text files: the old text. Null with no backup: the file was new.</summary>
+    public string? OldText { get; set; }
+
+    /// <summary>Pictures: where the old one was copied to, or null when there wasn't one.</summary>
+    public string? Backup { get; set; }
+}

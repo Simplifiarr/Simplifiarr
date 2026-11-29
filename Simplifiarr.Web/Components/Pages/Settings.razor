@@ -112,6 +112,69 @@ else
             </div>
         </div>
 
+        <div class="group-card mb-3">
+            <div class="group-card-header">
+                <div class="group-card-title">Custom libraries</div>
+                <div class="cell-actions">
+                    <button type="button" class="btn btn-secondary btn-sm" @onclick="AddLibrary">
+                        <i class="bi bi-plus-lg" aria-hidden="true"></i> Add library
+                    </button>
+                </div>
+            </div>
+
+            <div style="padding: 0 1.1rem 1.1rem">
+                <p class="cell-note">
+                    Libraries of your own, like Holiday, Music videos or YouTube. Each works like the kind you pick, and
+                    gets its folders on each drive under Media folders. What lands in its downloads folder is linked into it
+                    and nowhere else.
+                </p>
+
+                @if (_settings.CustomLibraries.Count == 0)
+                {
+                    <div class="cell-note">None yet.</div>
+                }
+
+                @foreach (var library in _settings.CustomLibraries)
+                {
+                    var libraryIndex = _settings.CustomLibraries.IndexOf(library);
+
+                    <div class="custom-library-row" @key="library.Id">
+                        <div>
+                            <label class="form-label" for="@($"library-name-{libraryIndex}")">Name</label>
+                            <input id="@($"library-name-{libraryIndex}")"
+                                   class="form-control"
+                                   placeholder="Holiday"
+                                   @bind="library.Name"
+                                   @bind:event="oninput" />
+                        </div>
+                        <div>
+                            <label class="form-label" for="@($"library-kind-{libraryIndex}")">Works like</label>
+                            <select id="@($"library-kind-{libraryIndex}")" class="form-select" @bind="library.Kind">
+                                <option value="@CustomLibraryKind.Movies">Movies: films, named "Title (Year)"</option>
+                                <option value="@CustomLibraryKind.Tv">TV: shows and their episodes</option>
+                                <option value="@CustomLibraryKind.Videos">Plain videos: linked in as they are</option>
+                            </select>
+                        </div>
+                        <div class="custom-library-actions">
+                            @if (_confirmRemoveLibrary == library)
+                            {
+                                <button type="button" class="btn btn-danger btn-sm" @onclick="() => RemoveLibrary(library)">Remove</button>
+                                <button type="button" class="btn btn-secondary btn-sm" @onclick="() => _confirmRemoveLibrary = null">Cancel</button>
+                            }
+                            else
+                            {
+                                <button type="button" class="btn btn-outline-danger btn-sm" @onclick="() => _confirmRemoveLibrary = library">Remove</button>
+                            }
+                        </div>
+                        @if (_confirmRemoveLibrary == library)
+                        {
+                            <div class="cell-note custom-library-note">Forgets it and its folders on every drive. No files are touched.</div>
+                        }
+                    </div>
+                }
+            </div>
+        </div>
+
         <div class="toolbar">
             <div class="toolbar-summary" style="max-width: 70ch">
                 One entry per drive.
@@ -186,257 +249,220 @@ else
 
                 @if (isOpen)
                 {
-                    <div style="padding: 0 1.1rem 1.1rem">
-                        <div class="row g-3">
-                            <div class="col-md-6">
-                                <label class="form-label" for="@($"drive-name-{index}")">Name</label>
-                                <input id="@($"drive-name-{index}")"
-                                       class="form-control"
-                                       placeholder="D Drive"
-                                       @bind="profile.Name"
-                                       @bind:event="oninput" />
-                            </div>
-
-                            <div class="col-md-6">
-                                <PathInput Label="Drive"
-                                           Placeholder="D:\"
-                                           Help="Every folder below should be on this drive"
-                                           @bind-Value="profile.DriveRoot" />
-                            </div>
-
-                            <div class="col-md-6">
-                                <PathInput Label="Downloads folder"
-                                           Placeholder="D:\Torrents"
-                                           Help="@(DownloadsDriveSet && !IsDownloadsDrive(profile) ? "Downloads already on this drive are still checked; new ones should land on the downloads drive" : "Where your torrent client saves finished downloads. Everything under it is looked at")"
-                                           @bind-Value="profile.DownloadPath" />
-                            </div>
-
-                            <div class="col-md-6">
-                                <PathInput Label="Seed-only folder"
-                                           Placeholder="D:\Torrents\SeedOnly"
-                                           EmptyText="Not used"
-                                           Help="Downloads kept only for seeding; never suggested for a library"
-                                           @bind-Value="profile.SeedOnlyPath" />
-                            </div>
-                        </div>
-
-                        <h3 class="mt-4 mb-2">Libraries</h3>
-
-                        <div class="row g-3">
-                            <div class="col-md-6">
-                                <PathInput Label="Movies"
-                                           Placeholder="D:\Movies"
-                                           EmptyText="No movie library on this drive"
-                                           @bind-Value="profile.MovieLibraryPath" />
-                            </div>
-                            <div class="col-md-6">
-                                <PathInput Label="TV"
-                                           Placeholder="D:\TV"
-                                           EmptyText="No TV library on this drive"
-                                           @bind-Value="profile.TvLibraryPath" />
-                            </div>
-                            <div class="col-md-6">
-                                <PathInput Label="Books"
-                                           Placeholder="D:\Books"
-                                           EmptyText="No book library on this drive"
-                                           @bind-Value="profile.BookLibraryPath" />
-                            </div>
-                            <div class="col-md-6">
-                                <PathInput Label="Audiobooks"
-                                           Placeholder="D:\Audiobooks"
-                                           EmptyText="No audiobook library on this drive"
-                                           @bind-Value="profile.AudiobookLibraryPath" />
-                            </div>
-                            <div class="col-md-6">
-                                <PathInput Label="Music"
-                                           Placeholder="D:\Music"
-                                           EmptyText="No music library on this drive"
-                                           @bind-Value="profile.MusicLibraryPath" />
-                            </div>
-                            <div class="col-md-6">
-                                <PathInput Label="Comics"
-                                           Placeholder="D:\Comics"
-                                           EmptyText="No comic library on this drive"
-                                           @bind-Value="profile.ComicLibraryPath" />
-                            </div>
-                        </div>
-
-                        <h3 class="mt-4 mb-2">Audiobook, music and comic downloads</h3>
-
-                        <p class="cell-note mb-2">
-                            These need a folder each: an audiobook and a song are the same kind of file and can't be
-                            told apart. Any of them can be a folder inside the main downloads folder.
-                        </p>
-
-                        <div class="row g-3">
-                            <div class="col-md-6">
-                                <PathInput Label="Audiobook downloads"
-                                           Placeholder="D:\Torrents\Audiobooks"
-                                           EmptyText="Not set, so audiobook downloads are not looked for"
-                                           @bind-Value="profile.AudiobookDownloadPath" />
-                            </div>
-                            <div class="col-md-6">
-                                <PathInput Label="Music downloads"
-                                           Placeholder="D:\Torrents\Music"
-                                           EmptyText="Not set, so music downloads are not looked for"
-                                           @bind-Value="profile.MusicDownloadPath" />
-                            </div>
-                            <div class="col-md-6">
-                                <PathInput Label="Comic downloads"
-                                           Placeholder="D:\Torrents\Comics"
-                                           EmptyText="Not set, so comic downloads are not looked for"
-                                           @bind-Value="profile.ComicDownloadPath" />
-                            </div>
-                        </div>
-
-                        <details class="mt-3" open="@(HasOwnVideoDownloads(profile))">
-                            <summary>Separate movie, TV and book download folders (optional)</summary>
-
-                            <p class="cell-note mt-2 mb-2">
-                                Not needed: everything under the main downloads folder is looked at, and movies are
-                                told from episodes by their names. Set one only to keep a kind apart; a movie
-                                downloads folder is then searched only for movies, and a TV one only for TV.
-                            </p>
-
+                    <div class="drive-editor">
+                        @* 1. Which drive *@
+                        <section class="drive-section">
+                            <h3>Drive</h3>
                             <div class="row g-3">
-                            <div class="col-md-6">
-                                <PathInput Label="Movie downloads"
-                                           Placeholder="D:\Torrents\Movies"
-                                           EmptyText="Not set: movies are found in the main downloads folder"
-                                           @bind-Value="profile.MovieDownloadPath" />
+                                <div class="col-md-6">
+                                    <label class="form-label" for="@($"drive-name-{index}")">Name</label>
+                                    <input id="@($"drive-name-{index}")"
+                                           class="form-control"
+                                           placeholder="D Drive"
+                                           @bind="profile.Name"
+                                           @bind:event="oninput" />
+                                </div>
+                                <div class="col-md-6">
+                                    <PathInput Label="Drive"
+                                               Placeholder="D:\"
+                                               Help="Every folder below is on this drive"
+                                               @bind-Value="profile.DriveRoot" />
+                                </div>
                             </div>
-                            <div class="col-md-6">
-                                <PathInput Label="TV downloads"
-                                           Placeholder="D:\Torrents\TV"
-                                           EmptyText="Not set: TV is found in the main downloads folder"
-                                           @bind-Value="profile.TvDownloadPath" />
-                            </div>
-                            <div class="col-md-6">
-                                <PathInput Label="Book downloads"
-                                           Placeholder="D:\Torrents\Books"
-                                           EmptyText="Not set: books are found in the main downloads folder"
-                                           @bind-Value="profile.BookDownloadPath" />
-                            </div>
-                            </div>
-                        </details>
-
-                        <div class="form-check mt-3">
-                            <input class="form-check-input"
-                                   type="checkbox"
-                                   id="@($"drive-keep-name-{index}")"
-                                   @bind="profile.PreserveOriginalFileName" />
-                            <label class="form-check-label" for="@($"drive-keep-name-{index}")">
-                                Keep the download's file name in the library
-                            </label>
-                            <div class="cell-note">
-                                Otherwise files are named "Title (Year)" or "Title - S01E02". Folders are the same either way.
-                            </div>
-                        </div>
-
-                        @if (DownloadsDriveSet)
-                        {
-                            <div class="cell-note mt-3">
-                                @if (IsDownloadsDrive(profile))
-                                {
-                                    <text><strong>The downloads drive.</strong> Finished titles move off it once it gets too full, and nothing is moved onto it.</text>
-                                }
-                                else
-                                {
-                                    <text><strong>An overflow drive.</strong> It takes the titles the downloads drive sends it.</text>
-                                }
-                            </div>
-                        }
-                        else
-                        {
                             <div class="form-check mt-3">
                                 <input class="form-check-input"
                                        type="checkbox"
-                                       id="@($"drive-protected-{index}")"
-                                       @bind="profile.IsProtected" />
-                                <label class="form-check-label" for="@($"drive-protected-{index}")">
-                                    Protected: keep this drive clear
+                                       id="@($"drive-enabled-{index}")"
+                                       @bind="profile.Enabled" />
+                                <label class="form-check-label" for="@($"drive-enabled-{index}")">
+                                    Include this drive in scans
                                 </label>
-                                <div class="cell-note">
-                                    Titles move off a protected drive once it gets too full, and nothing is moved onto it.
-                                    Every other drive is an overflow drive: it takes what full drives send it.
+                            </div>
+                        </section>
+
+                        @* 2. Where downloads arrive *@
+                        <section class="drive-section">
+                            <h3>Downloads</h3>
+                            <div class="row g-3">
+                                <div class="col-md-6">
+                                    <PathInput Label="Downloads folder"
+                                               Placeholder="D:\Torrents"
+                                               Help="@(DownloadsDriveSet && !IsDownloadsDrive(profile) ? "New downloads go to the downloads drive; ones already here are still checked" : "Where your torrent client saves. Everything under it is looked at")"
+                                               @bind-Value="profile.DownloadPath" />
+                                </div>
+                                <div class="col-md-6">
+                                    <PathInput Label="Seed-only folder"
+                                               Placeholder="D:\Torrents\SeedOnly"
+                                               EmptyText="Not used"
+                                               Help="Kept for seeding only; never put in a library"
+                                               @bind-Value="profile.SeedOnlyPath" />
                                 </div>
                             </div>
-                        }
+                        </section>
 
-                        <div class="row g-3 mt-1">
-                            @if (KeptClear(profile))
+                        @* 3. Each kind of media: its library and its downloads, side by side *@
+                        <section class="drive-section">
+                            <h3>Media folders</h3>
+                            <p class="cell-note">
+                                Each kind's library, and the downloads folder it's found in. Movies, TV and books are found in the
+                                main downloads folder, so their own is optional. Audiobooks, music and comics need their own:
+                                a song and an audiobook are the same kind of file.
+                            </p>
+
+                            <div class="drive-media">
+                                <div class="drive-media-row">
+                                    <div class="drive-media-name"><i class="bi bi-film" aria-hidden="true"></i> Movies</div>
+                                    <PathInput Label="Library" Placeholder="D:\Movies" EmptyText="No movie library here" @bind-Value="profile.MovieLibraryPath" />
+                                    <PathInput Label="Downloads" Placeholder="Main downloads folder" EmptyText="The main downloads folder" @bind-Value="profile.MovieDownloadPath" />
+                                </div>
+                                <div class="drive-media-row">
+                                    <div class="drive-media-name"><i class="bi bi-tv" aria-hidden="true"></i> TV</div>
+                                    <PathInput Label="Library" Placeholder="D:\TV" EmptyText="No TV library here" @bind-Value="profile.TvLibraryPath" />
+                                    <PathInput Label="Downloads" Placeholder="Main downloads folder" EmptyText="The main downloads folder" @bind-Value="profile.TvDownloadPath" />
+                                </div>
+                                <div class="drive-media-row">
+                                    <div class="drive-media-name"><i class="bi bi-book" aria-hidden="true"></i> Books</div>
+                                    <PathInput Label="Library" Placeholder="D:\Books" EmptyText="No book library here" @bind-Value="profile.BookLibraryPath" />
+                                    <PathInput Label="Downloads" Placeholder="Main downloads folder" EmptyText="The main downloads folder" @bind-Value="profile.BookDownloadPath" />
+                                </div>
+                                <div class="drive-media-row">
+                                    <div class="drive-media-name"><i class="bi bi-headphones" aria-hidden="true"></i> Audiobooks</div>
+                                    <PathInput Label="Library" Placeholder="D:\Audiobooks" EmptyText="No audiobook library here" @bind-Value="profile.AudiobookLibraryPath" />
+                                    <PathInput Label="Downloads" Placeholder="D:\Torrents\Audiobooks" EmptyText="Not set: audiobook downloads aren't looked for" @bind-Value="profile.AudiobookDownloadPath" />
+                                </div>
+                                <div class="drive-media-row">
+                                    <div class="drive-media-name"><i class="bi bi-music-note-beamed" aria-hidden="true"></i> Music</div>
+                                    <PathInput Label="Library" Placeholder="D:\Music" EmptyText="No music library here" @bind-Value="profile.MusicLibraryPath" />
+                                    <PathInput Label="Downloads" Placeholder="D:\Torrents\Music" EmptyText="Not set: music downloads aren't looked for" @bind-Value="profile.MusicDownloadPath" />
+                                </div>
+                                <div class="drive-media-row">
+                                    <div class="drive-media-name"><i class="bi bi-journal-richtext" aria-hidden="true"></i> Comics</div>
+                                    <PathInput Label="Library" Placeholder="D:\Comics" EmptyText="No comic library here" @bind-Value="profile.ComicLibraryPath" />
+                                    <PathInput Label="Downloads" Placeholder="D:\Torrents\Comics" EmptyText="Not set: comic downloads aren't looked for" @bind-Value="profile.ComicDownloadPath" />
+                                </div>
+                                @foreach (var library in _settings.CustomLibraries)
+                                {
+                                    var folders = FoldersFor(profile, library);
+                                    var name = string.IsNullOrWhiteSpace(library.Name) ? "Unnamed library" : library.Name;
+
+                                    <div class="drive-media-row" @key="library.Id">
+                                        <div class="drive-media-name">
+                                            <i class="bi bi-@(library.Kind switch { CustomLibraryKind.Movies => "film", CustomLibraryKind.Tv => "tv", _ => "collection-play" })" aria-hidden="true"></i>
+                                            <span>@name <span class="cell-note d-block fw-normal">@KindLabel(library.Kind)</span></span>
+                                        </div>
+                                        <PathInput Label="Library" Placeholder="@Path.Combine(RootOf(profile), name)" EmptyText="Not on this drive" @bind-Value="folders.LibraryPath" />
+                                        <PathInput Label="Downloads" Placeholder="@Path.Combine(string.IsNullOrWhiteSpace(profile.DownloadPath) ? Path.Combine(RootOf(profile), "Torrents") : profile.DownloadPath, name)" EmptyText="Not set: nothing is linked in" @bind-Value="folders.DownloadPath" />
+                                    </div>
+                                }
+                            </div>
+
+                            <div class="form-check mt-3">
+                                <input class="form-check-input"
+                                       type="checkbox"
+                                       id="@($"drive-keep-name-{index}")"
+                                       @bind="profile.PreserveOriginalFileName" />
+                                <label class="form-check-label" for="@($"drive-keep-name-{index}")">
+                                    Keep the download's file name in the library
+                                </label>
+                                <div class="cell-note">
+                                    Otherwise files are named "Title (Year)" or "Title - S01E02". Folders are the same either way.
+                                </div>
+                            </div>
+                        </section>
+
+                        @* 4. How full it may get *@
+                        <section class="drive-section">
+                            <h3>Space</h3>
+
+                            @if (DownloadsDriveSet)
                             {
-                                <div class="col-md-6">
-                                    <label class="form-label" for="@($"drive-full-{index}")">Start moving titles off above</label>
-                                    <div class="d-flex align-items-center gap-2">
-                                        <input id="@($"drive-full-{index}")"
-                                               class="form-control"
-                                               type="number"
-                                               min="10"
-                                               max="100"
-                                               style="max-width: 7rem"
-                                               placeholder="@_settings.StorageFullAtPercent"
-                                               @bind="profile.FullAtPercent" />
-                                        <span>% used</span>
-                                    </div>
-                                    <div class="cell-note">
-                                        Blank: the default, @(_settings.StorageFullAtPercent)%, set on the Scanning tab under Storage.
-                                    </div>
-                                </div>
-
-                                <div class="col-md-6">
-                                    <label class="form-label" for="@($"drive-back-{index}")">And bring it back down to</label>
-                                    <div class="d-flex align-items-center gap-2">
-                                        <input id="@($"drive-back-{index}")"
-                                               class="form-control"
-                                               type="number"
-                                               min="5"
-                                               max="100"
-                                               style="max-width: 7rem"
-                                               placeholder="@((profile.FullAtPercent ?? _settings.StorageFullAtPercent) - 10)"
-                                               @bind="profile.BringBackToPercent" />
-                                        <span>% used</span>
-                                    </div>
-                                    <div class="cell-note">
-                                        Going lower than the start means it doesn't creep back over every few days.
-                                        Blank: 10 points under the start.
-                                    </div>
-                                </div>
+                                <p class="cell-note">
+                                    @if (IsDownloadsDrive(profile))
+                                    {
+                                        <text><strong>The downloads drive.</strong> Finished titles move off it once it gets too full, and nothing is moved onto it.</text>
+                                    }
+                                    else
+                                    {
+                                        <text><strong>An overflow drive.</strong> It takes the titles the downloads drive sends it.</text>
+                                    }
+                                </p>
                             }
                             else
                             {
-                                <div class="col-md-6">
-                                    <label class="form-label" for="@($"drive-keep-free-{index}")">Always leave free</label>
-                                    <div class="d-flex align-items-center gap-2">
-                                        <input id="@($"drive-keep-free-{index}")"
-                                               class="form-control"
-                                               type="number"
-                                               min="0"
-                                               style="max-width: 7rem"
-                                               placeholder="@TenthOfDriveGb(profile)"
-                                               @bind="profile.KeepFreeGb" />
-                                        <span>GB</span>
-                                    </div>
+                                <div class="form-check mb-3">
+                                    <input class="form-check-input"
+                                           type="checkbox"
+                                           id="@($"drive-protected-{index}")"
+                                           @bind="profile.IsProtected" />
+                                    <label class="form-check-label" for="@($"drive-protected-{index}")">
+                                        Protected: keep this drive clear
+                                    </label>
                                     <div class="cell-note">
-                                        Nothing is moved onto it past this, and if it drops below, titles move off it.
-                                        Blank: a tenth of the drive@(TenthOfDriveGb(profile) is { } tenth ? $", about {tenth} GB" : null),
-                                        the usual advice for keeping a drive quick.
+                                        Titles move off a protected drive once it gets too full, and nothing is moved onto it.
+                                        Every other drive takes what full drives send it.
                                     </div>
                                 </div>
                             }
-                        </div>
 
-                        <div class="form-check mt-2">
-                            <input class="form-check-input"
-                                   type="checkbox"
-                                   id="@($"drive-enabled-{index}")"
-                                   @bind="profile.Enabled" />
-                            <label class="form-check-label" for="@($"drive-enabled-{index}")">
-                                Include this drive in scans
-                            </label>
-                        </div>
+                            <div class="row g-3">
+                                @if (KeptClear(profile))
+                                {
+                                    <div class="col-md-6">
+                                        <label class="form-label" for="@($"drive-full-{index}")">Start moving titles off above</label>
+                                        <div class="d-flex align-items-center gap-2">
+                                            <input id="@($"drive-full-{index}")"
+                                                   class="form-control"
+                                                   type="number"
+                                                   min="10"
+                                                   max="100"
+                                                   style="max-width: 7rem"
+                                                   placeholder="@_settings.StorageFullAtPercent"
+                                                   @bind="profile.FullAtPercent" />
+                                            <span>% used</span>
+                                        </div>
+                                        <div class="cell-note">Blank: @(_settings.StorageFullAtPercent)%, the default on the Scanning tab.</div>
+                                    </div>
 
-                        <div class="cell-actions mt-3">
+                                    <div class="col-md-6">
+                                        <label class="form-label" for="@($"drive-back-{index}")">And bring it back down to</label>
+                                        <div class="d-flex align-items-center gap-2">
+                                            <input id="@($"drive-back-{index}")"
+                                                   class="form-control"
+                                                   type="number"
+                                                   min="5"
+                                                   max="100"
+                                                   style="max-width: 7rem"
+                                                   placeholder="@((profile.FullAtPercent ?? _settings.StorageFullAtPercent) - 10)"
+                                                   @bind="profile.BringBackToPercent" />
+                                            <span>% used</span>
+                                        </div>
+                                        <div class="cell-note">Blank: 10 points under the start, so it doesn't creep back over every few days.</div>
+                                    </div>
+                                }
+                                else
+                                {
+                                    <div class="col-md-6">
+                                        <label class="form-label" for="@($"drive-keep-free-{index}")">Always leave free</label>
+                                        <div class="d-flex align-items-center gap-2">
+                                            <input id="@($"drive-keep-free-{index}")"
+                                                   class="form-control"
+                                                   type="number"
+                                                   min="0"
+                                                   style="max-width: 7rem"
+                                                   placeholder="@TenthOfDriveGb(profile)"
+                                                   @bind="profile.KeepFreeGb" />
+                                            <span>GB</span>
+                                        </div>
+                                        <div class="cell-note">
+                                            Nothing is moved onto it past this, and if it drops below, titles move off it.
+                                            Blank: a tenth of the drive@(TenthOfDriveGb(profile) is { } tenth ? $", about {tenth} GB" : null).
+                                        </div>
+                                    </div>
+                                }
+                            </div>
+                        </section>
+
+                        <div class="cell-actions drive-section">
                             @if (_confirmRemove == profile)
                             {
                                 <button type="button"
@@ -589,7 +615,7 @@ else
         <div class="group-card">
             <div class="group-card-header">
                 <div class="group-card-title">fanart.tv</div>
-                <div class="group-card-meta" style="white-space: normal">Optional. Adds fanart.tv's posters, backdrops, logos and more to the Posters page</div>
+                <div class="group-card-meta" style="white-space: normal">Optional. Adds fanart.tv's posters, backdrops, logos and more to the Posters page and the Metadata Fixer</div>
             </div>
 
             <div style="padding: 0 1.1rem 1.1rem">
@@ -601,6 +627,95 @@ else
                        @bind="_settings.FanartApiKey" />
                 <div class="cell-note mt-1">
                     Free from your fanart.tv account page. Leave blank to use only the posters Jellyfin finds itself.
+                </div>
+            </div>
+        </div>
+
+        <div class="group-card">
+            <div class="group-card-header">
+                <div class="group-card-title">TMDB</div>
+                <div class="group-card-meta" style="white-space: normal">For the Metadata Fixer's movies and TV: titles, plots, genres, cast, ratings and pictures</div>
+            </div>
+
+            <div style="padding: 0 1.1rem 1.1rem">
+                <label class="form-label" for="tmdb-key">API key or read access token</label>
+                <input id="tmdb-key"
+                       class="form-control"
+                       type="password"
+                       autocomplete="off"
+                       @bind="_settings.TmdbApiKey" />
+                <div class="cell-note mt-1">
+                    Free: make a TMDB account, then open Settings, API. Either the API key or the read access token works.
+                </div>
+
+                <label class="form-label mt-3" for="metadata-language">Metadata language</label>
+                <input id="metadata-language"
+                       class="form-control"
+                       style="max-width: 10rem"
+                       autocomplete="off"
+                       placeholder="en-US"
+                       @bind="_settings.MetadataLanguage" />
+                <div class="cell-note mt-1">
+                    A language and country, like en-US or de-DE. The country decides which age ratings are used.
+                </div>
+            </div>
+        </div>
+
+        <div class="group-card">
+            <div class="group-card-header">
+                <div class="group-card-title">TVDB</div>
+                <div class="group-card-meta" style="white-space: normal">For the Metadata Fixer's TV, asked before TMDB: the episode numbering Sonarr and Jellyfin use</div>
+            </div>
+
+            <div style="padding: 0 1.1rem 1.1rem">
+                <label class="form-label" for="tvdb-key">API key</label>
+                <input id="tvdb-key"
+                       class="form-control"
+                       type="password"
+                       autocomplete="off"
+                       @bind="_settings.TvdbApiKey" />
+
+                <label class="form-label mt-3" for="tvdb-pin">Subscriber PIN</label>
+                <input id="tvdb-pin"
+                       class="form-control"
+                       style="max-width: 16rem"
+                       type="password"
+                       autocomplete="off"
+                       @bind="_settings.TvdbPin" />
+                <div class="cell-note mt-1">
+                    Make a key on TVDB's API page. A personal key also needs your subscriber PIN, from your TVDB account.
+                    Without TVDB, TV uses TMDB alone.
+                </div>
+            </div>
+        </div>
+
+        <div class="group-card">
+            <div class="group-card-header">
+                <div class="group-card-title">AniDB</div>
+                <div class="group-card-meta" style="white-space: normal">For anime in the Metadata Fixer's TV: plots, ratings, voice cast and pictures</div>
+            </div>
+
+            <div style="padding: 0 1.1rem 1.1rem">
+                <div class="row g-3">
+                    <div class="col-md-8">
+                        <label class="form-label" for="anidb-client">Client name</label>
+                        <input id="anidb-client"
+                               class="form-control"
+                               autocomplete="off"
+                               @bind="_settings.AniDbClientName" />
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label" for="anidb-version">Client version</label>
+                        <input id="anidb-version"
+                               class="form-control"
+                               type="number"
+                               min="1"
+                               @bind="_settings.AniDbClientVersion" />
+                    </div>
+                </div>
+                <div class="cell-note mt-1">
+                    Register an HTTP API client in your AniDB account (Settings, then Client), then put its name and version here.
+                    AniDB bans clients that ask too often, so Simplifiarr asks it at most every few seconds and keeps its answers for a week.
                 </div>
             </div>
         </div>
@@ -1007,14 +1122,52 @@ else
         string.Equals(StorageService.RootOfProfile(profile), root, StringComparison.OrdinalIgnoreCase);
 
     // The drive whose titles move off as it fills.
+    private CustomLibrary? _confirmRemoveLibrary;
+
+    private void AddLibrary()
+    {
+        _settings!.CustomLibraries.Add(new CustomLibrary { Name = string.Empty, Kind = CustomLibraryKind.Movies });
+    }
+
+    private void RemoveLibrary(CustomLibrary library)
+    {
+        _settings!.CustomLibraries.Remove(library);
+
+        foreach (var profile in _settings.DriveProfiles)
+        {
+            profile.CustomFolders.Remove(library.Id);
+        }
+
+        _confirmRemoveLibrary = null;
+    }
+
+    /// <summary>A drive's folders for a custom library, made empty the first time.</summary>
+    private static CustomLibraryFolders FoldersFor(DriveProfile profile, CustomLibrary library)
+    {
+        profile.CustomFolders ??= [];
+
+        if (!profile.CustomFolders.TryGetValue(library.Id, out var folders))
+        {
+            profile.CustomFolders[library.Id] = folders = new CustomLibraryFolders();
+        }
+
+        return folders;
+    }
+
+    /// <summary>The drive's own root for example folders, "D:\" when it isn't set.</summary>
+    private static string RootOf(DriveProfile profile) =>
+        string.IsNullOrWhiteSpace(profile.DriveRoot) ? @"D:\" : profile.DriveRoot;
+
+    private static string KindLabel(CustomLibraryKind kind) =>
+        kind switch
+        {
+            CustomLibraryKind.Movies => "like Movies",
+            CustomLibraryKind.Tv => "like TV",
+            _ => "plain videos"
+        };
+
     private bool KeptClear(DriveProfile profile) =>
         DownloadsDriveSet ? IsDownloadsDrive(profile) : profile.IsProtected;
-
-    // Open the optional folders when this drive already uses one.
-    private static bool HasOwnVideoDownloads(DriveProfile profile) =>
-        !string.IsNullOrWhiteSpace(profile.MovieDownloadPath) ||
-        !string.IsNullOrWhiteSpace(profile.TvDownloadPath) ||
-        !string.IsNullOrWhiteSpace(profile.BookDownloadPath);
 
     // A tenth of the drive the entry is on, in GB, for the "leave free"
     // placeholder; null when the drive can't be read.
@@ -1189,6 +1342,7 @@ else
             await SettingsService.GetSettingsAsync();
 
         _settings.DriveProfiles ??= [];
+        _settings.CustomLibraries ??= [];
 
         _savedSnapshot = Snapshot(_settings);
 

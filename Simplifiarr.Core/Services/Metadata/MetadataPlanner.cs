@@ -1,0 +1,253 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
+using Simplifiarr.Core.Models;
+
+namespace Simplifiarr.Core.Services.Metadata;
+
+/// <summary>
+/// Decides what would change on one item: for each field the tab's rules
+/// leave on, the first source (in the chosen order) that has a value, kept
+/// only when the field is empty now - or, when the tab overwrites, when
+/// the value is different.
+/// </summary>
+public static partial class MetadataPlanner
+{
+    /// <summary>
+    /// The fields worth looking up for an item: on, not locked, and empty
+    /// (or any of them, when the tab overwrites). None: nothing to ask.
+    /// </summary>
+    public static IReadOnlyList<MetadataField> Needed(
+        MetadataItem item,
+        MetadataKindRules rules,
+        IReadOnlyList<MetadataField> fields)
+    {
+        if (item.LockedInServer)
+        {
+            return [];
+        }
+
+        return fields
+            .Where(field => rules.IsOn(field.Key) && !item.LockedFields.Contains(field.Key))
+            .Where(field => Blank(item, field.Key) || (rules.Overwrite && !field.IsArtwork) || field.Key == MetadataFields.Ids && MissingIds(item))
+            .ToList();
+    }
+
+    public static MetadataReview Plan(
+        MetadataItem item,
+        MetadataKindRules rules,
+        IReadOnlyList<MetadataField> fields,
+        IReadOnlyList<string> sourceOrder,
+        IReadOnlyList<MetadataFound> found)
+    {
+        // The first source (in order) that found it decides the match; with
+        // several matchers (TVDB, TMDB), a later one can find what the first didn't.
+        var matcher =
+            sourceOrder
+                .Select(name => found.FirstOrDefault(result => result.Source == name))
+                .FirstOrDefault(result => result is not null && result.Match != MetadataMatch.None)
+            ?? found.FirstOrDefault(result => result.Source == sourceOrder.FirstOrDefault());
+        var changes = new List<MetadataChange>();
+
+        if (matcher is not null && matcher.Match != MetadataMatch.None)
+        {
+            foreach (var field in Needed(item, rules, fields))
+            {
+                var order =
+                    rules.SourceOrder.TryGetValue(field.Key, out var chosen) && chosen.Count > 0
+                        ? chosen.Concat(sourceOrder.Except(chosen)).ToList()
+                        : sourceOrder;
+
+                var now = item.Get(field.Key);
+
+                var (source, value) =
+                    order
+                        .Select(name => found.FirstOrDefault(result => result.Source == name && result.Match != MetadataMatch.None))
+                        .Where(result => result is not null)
+                        .Select(result => (result!.Source, Value: Clean(result.Values.GetValueOrDefault(field.Key))))
+                        .FirstOrDefault(pair => pair.Value.Count > 0);
+
+                if (source is null)
+                {
+                    continue;
+                }
+
+                if (field.Key == MetadataFields.Ids)
+                {
+                    value = MergeIds(now, value, rules.Overwrite);
+                }
+
+                if (!Same(field, now, value))
+                {
+                    changes.Add(new MetadataChange(field.Key, now, value, source));
+                }
+            }
+        }
+
+        return new MetadataReview
+        {
+            Item = item,
+            Match = matcher?.Match ?? MetadataMatch.None,
+            FoundAs = matcher?.FoundAs ?? string.Empty,
+            Link = matcher?.Link ?? string.Empty,
+            MatchSource = matcher?.Source ?? string.Empty,
+            Changes = changes,
+            Found = found
+        };
+    }
+
+    public static bool IsBlank(IReadOnlyList<string>? values) =>
+        values is null || values.All(string.IsNullOrWhiteSpace);
+
+    /// <summary>
+    /// The episode's file name says which episode it is (S01E11, 1x11,
+    /// "Episode 11", " - 11"). One that doesn't, like a film called
+    /// "Something 1.11" kept in the show's folder, may have been numbered
+    /// wrongly by the server.
+    /// </summary>
+    public static bool FileNameHasEpisode(MetadataItem item)
+    {
+        if (item.Season is not { } season || item.Episode is not { } episode)
+        {
+            return false;
+        }
+
+        var name = Path.GetFileNameWithoutExtension(item.Path);
+        var s = $"0*{season}";
+        var e = $"0*{episode}";
+
+        return Regex.IsMatch(name, $@"S{s}\s*E{e}(?!\d)", RegexOptions.IgnoreCase) ||
+               Regex.IsMatch(name, $@"(?<!\d){s}x{e}(?!\d)", RegexOptions.IgnoreCase) ||
+               Regex.IsMatch(name, $@"(?<![A-Za-z])E(p|pisode)?[\s.]*{e}(?!\d)", RegexOptions.IgnoreCase) ||
+               Regex.IsMatch(name, $@"\s-\s*{e}(?=$|[\s\[\(_v])", RegexOptions.IgnoreCase);
+    }
+
+    /// <summary>
+    /// Why the episode found may not be this one: when both air dates are
+    /// known they're more than 3 days apart, otherwise the titles differ.
+    /// Null when nothing says so.
+    /// </summary>
+    public static string? EpisodeDoubt(MetadataItem item, MetadataFound found)
+    {
+        var code = item.EpisodeCode;
+
+        if (DateOnly.TryParse(item.Get(MetadataFields.Aired).FirstOrDefault(), CultureInfo.InvariantCulture, out var here) &&
+            DateOnly.TryParse(found.Values.GetValueOrDefault(MetadataFields.Aired)?.FirstOrDefault(), CultureInfo.InvariantCulture, out var there))
+        {
+            return Math.Abs(here.DayNumber - there.DayNumber) > 3
+                ? $"It aired {here:yyyy-MM-dd} by what it has now, but {found.Source}'s {code} aired {there:yyyy-MM-dd}: the numbering may differ."
+                : null;
+        }
+
+        if (!HasPlaceholderTitle(item) &&
+            item.Get(MetadataFields.Title).FirstOrDefault() is { Length: > 0 } title &&
+            found.Values.GetValueOrDefault(MetadataFields.Title)?.FirstOrDefault() is { Length: > 0 } other)
+        {
+            var a = TmdbMovieSource.Normal(title);
+            var b = TmdbMovieSource.Normal(other);
+
+            if (a.Length > 0 && b.Length > 0 && !a.Contains(b, StringComparison.Ordinal) && !b.Contains(a, StringComparison.Ordinal))
+            {
+                return $"It's called \"{title}\" now, but {found.Source}'s {code} is \"{other}\": the numbering may differ.";
+            }
+        }
+
+        return null;
+    }
+
+    private static bool Blank(MetadataItem item, string field) =>
+        IsBlank(item.Get(field)) || field == MetadataFields.Title && HasPlaceholderTitle(item);
+
+    /// <summary>
+    /// An episode the server named after its file ("Show.S01E02.1080p") or
+    /// just "Episode 2": as good as no title, so filling blanks fixes it.
+    /// </summary>
+    public static bool HasPlaceholderTitle(MetadataItem item)
+    {
+        if (item.Level != MetadataLevel.Episode || item.Get(MetadataFields.Title).FirstOrDefault() is not { Length: > 0 } title)
+        {
+            return false;
+        }
+
+        return Normal(title) == Normal(Path.GetFileNameWithoutExtension(item.Path)) ||
+               PlaceholderEpisode().IsMatch(title) ||
+               EpisodeCode().IsMatch(title);
+    }
+
+    /// <summary>
+    /// The same value, ignoring case, spacing and (for lists) order. A
+    /// rating counts as the same to one decimal place.
+    /// </summary>
+    public static bool Same(MetadataField field, IReadOnlyList<string> now, IReadOnlyList<string> proposed)
+    {
+        if (field.Key == MetadataFields.Rating)
+        {
+            return Rounded(now) == Rounded(proposed);
+        }
+
+        var a = Clean(now).Select(Normal);
+        var b = Clean(proposed).Select(Normal);
+
+        return field.IsList
+            ? a.Order(StringComparer.Ordinal).SequenceEqual(b.Order(StringComparer.Ordinal))
+            : a.SequenceEqual(b);
+    }
+
+    /// <summary>
+    /// The ids worth having: a film's TMDB and IMDb, a show's TVDB and TMDB.
+    /// An episode isn't looked up for ids alone.
+    /// </summary>
+    private static bool MissingIds(MetadataItem item) =>
+        item.Level switch
+        {
+            MetadataLevel.Episode => false,
+            MetadataLevel.Series => Missing(item, "tvdb") || Missing(item, "tmdb"),
+            _ => Missing(item, "tmdb") || Missing(item, "imdb")
+        };
+
+    private static bool Missing(MetadataItem item, string source) =>
+        MetadataIds.Get(item.Get(MetadataFields.Ids), source).Length == 0;
+
+    /// <summary>The ids it has, plus any it was missing; replaced too when the tab overwrites.</summary>
+    private static List<string> MergeIds(IReadOnlyList<string> now, IReadOnlyList<string> found, bool overwrite)
+    {
+        var merged = Clean(now).ToList();
+
+        foreach (var id in found)
+        {
+            var source = id.Split(MetadataFields.IdSeparator)[0];
+            var existing = merged.FindIndex(entry => entry.StartsWith(source + MetadataFields.IdSeparator, StringComparison.OrdinalIgnoreCase));
+
+            if (existing < 0)
+            {
+                merged.Add(id);
+            }
+            else if (overwrite)
+            {
+                merged[existing] = id;
+            }
+        }
+
+        return merged;
+    }
+
+    private static List<string> Clean(IReadOnlyList<string>? values) =>
+        values?.Select(value => value?.Trim() ?? string.Empty).Where(value => value.Length > 0).ToList() ?? [];
+
+    private static string Normal(string value) =>
+        Spaces().Replace(value, " ").Trim().ToLowerInvariant();
+
+    private static string Rounded(IReadOnlyList<string> values) =>
+        values.FirstOrDefault() is { } text &&
+        double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var number)
+            ? Math.Round(number, 1).ToString("0.0", CultureInfo.InvariantCulture)
+            : string.Empty;
+
+    [GeneratedRegex(@"\s+")]
+    private static partial Regex Spaces();
+
+    [GeneratedRegex(@"^\s*(episode|ep\.?)\s*\d+\s*$", RegexOptions.IgnoreCase)]
+    private static partial Regex PlaceholderEpisode();
+
+    [GeneratedRegex(@"\bS\d{1,2}\s*E\d{1,3}\b", RegexOptions.IgnoreCase)]
+    private static partial Regex EpisodeCode();
+}

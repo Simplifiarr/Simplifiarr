@@ -53,6 +53,13 @@ public sealed class SeedingCheck
 
     public bool ClientReachable => _torrents is not null;
 
+    /// <summary>The torrent that uses this very path (not another name of it), or null.</summary>
+    public string? TorrentAt(string path) =>
+        _torrents?
+            .Where(torrent => string.Equals(path, torrent.Path, StringComparison.OrdinalIgnoreCase) || PathContainment.IsPathUnderRoot(path, torrent.Path))
+            .Select(torrent => torrent.Name)
+            .FirstOrDefault();
+
     /// <summary>The file's state, and its other names (empty unless hardlinked).</summary>
     public (SeedState State, IReadOnlyList<string> OtherNames, string? Torrent) Check(string path)
     {

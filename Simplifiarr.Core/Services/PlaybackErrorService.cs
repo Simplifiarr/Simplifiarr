@@ -108,7 +108,7 @@ public class PlaybackErrorService : IPlaybackErrorService
         var settings = await _settings.GetSettingsAsync();
 
         var profile =
-            settings.DriveProfiles.FirstOrDefault(candidate =>
+            settings.ScanProfiles().FirstOrDefault(candidate =>
                 candidate.Enabled &&
                 string.Equals(candidate.Name, driveName, StringComparison.OrdinalIgnoreCase));
 

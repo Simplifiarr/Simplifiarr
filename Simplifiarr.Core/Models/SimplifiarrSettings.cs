@@ -81,6 +81,85 @@ public class SimplifiarrSettings
         string.Empty;
 
     /// <summary>
+    /// A TMDB API key (v3) or read access token (v4), for the Metadata
+    /// Fixer's movies. Free from a TMDB account's API settings.
+    /// </summary>
+    public string TmdbApiKey { get; set; } =
+        string.Empty;
+
+    /// <summary>
+    /// A TheTVDB v4 API key, for the Metadata Fixer's TV. With a user-
+    /// supported key, the subscriber PIN goes with it.
+    /// </summary>
+    public string TvdbApiKey { get; set; } =
+        string.Empty;
+
+    public string TvdbPin { get; set; } =
+        string.Empty;
+
+    /// <summary>
+    /// A client registered at AniDB (its name and version), for anime. AniDB
+    /// bans clients that ask too often, so it's asked at most every 2 seconds.
+    /// </summary>
+    public string AniDbClientName { get; set; } =
+        string.Empty;
+
+    public int AniDbClientVersion { get; set; } = 1;
+
+    /// <summary>The language metadata is looked up in, like "en-US".</summary>
+    public string MetadataLanguage { get; set; } = "en-US";
+
+    /// <summary>Libraries of your own (Holiday, Music videos...), each given folders per drive.</summary>
+    public List<CustomLibrary> CustomLibraries { get; set; } = [];
+
+    /// <summary>
+    /// Every drive entry the tools scan: the real ones, plus one made for
+    /// each custom library on each drive that has a folder for it. Storage
+    /// and anything about a drive's space use <see cref="DriveProfiles"/>.
+    /// </summary>
+    public List<DriveProfile> ScanProfiles()
+    {
+        var all = new List<DriveProfile>(DriveProfiles);
+
+        foreach (var drive in DriveProfiles)
+        {
+            foreach (var library in CustomLibraries)
+            {
+                if (!drive.CustomFolders.TryGetValue(library.Id, out var folders) ||
+                    string.IsNullOrWhiteSpace(folders.LibraryPath))
+                {
+                    continue;
+                }
+
+                var downloads = folders.DownloadPath ?? string.Empty;
+
+                all.Add(new DriveProfile
+                {
+                    Name = $"{drive.Name} · {library.Name}",
+                    DriveRoot = drive.DriveRoot,
+                    Enabled = drive.Enabled,
+                    IsCustomLibrary = true,
+                    ParentName = drive.Name,
+                    DownloadPath = downloads,
+                    SeedOnlyPath = drive.SeedOnlyPath,
+                    PreserveOriginalFileName = drive.PreserveOriginalFileName,
+                    MovieLibraryPath = library.Kind == CustomLibraryKind.Movies ? folders.LibraryPath : string.Empty,
+                    MovieDownloadPath = library.Kind == CustomLibraryKind.Movies ? downloads : string.Empty,
+                    TvLibraryPath = library.Kind == CustomLibraryKind.Tv ? folders.LibraryPath : string.Empty,
+                    TvDownloadPath = library.Kind == CustomLibraryKind.Tv ? downloads : string.Empty,
+                    VideoLibraryPath = library.Kind == CustomLibraryKind.Videos ? folders.LibraryPath : string.Empty,
+                    VideoDownloadPath = library.Kind == CustomLibraryKind.Videos ? downloads : string.Empty
+                });
+            }
+        }
+
+        return all;
+    }
+
+    /// <summary>How each Metadata Fixer tab fills its fields.</summary>
+    public MetadataRules MetadataRules { get; set; } = new();
+
+    /// <summary>
     /// The kinds of picture the Posters page offers (Jellyfin's names:
     /// "Primary", "Backdrop", "Logo"...). Set on the Posters page.
     /// </summary>
@@ -194,6 +273,12 @@ public class SimplifiarrSettings
 
     /// <summary>Where "save the new file in another folder" writes, in the same Artist\Album layout.</summary>
     public string MusicConvertOutputFolder { get; set; } = string.Empty;
+
+    /// <summary>
+    /// When replacing originals, leave seeding tracks out of the list: they
+    /// can't be replaced without breaking the torrent.
+    /// </summary>
+    public bool MusicConvertHideSeeding { get; set; } = true;
 
     /// <summary>When Size Reduction searches the indexers by itself. Off by default.</summary>
     [JsonConverter(typeof(JsonStringEnumConverter<AutoScanMode>))]

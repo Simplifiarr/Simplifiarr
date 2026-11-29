@@ -419,7 +419,7 @@ public class RollingMovieService : IRollingMovieService
     {
         var settings = await _settings.GetSettingsAsync();
 
-        return settings.DriveProfiles
+        return settings.ScanProfiles()
             .Where(profile => profile.Enabled)
             .SelectMany(profile => profile.AllDownloadPaths().Append(profile.SeedOnlyPath))
             .Where(path => !string.IsNullOrWhiteSpace(path))

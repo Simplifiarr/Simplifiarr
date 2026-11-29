@@ -14,7 +14,7 @@ public class MediaTypeDefinitionTests : TempFolderTest
     public void There_is_one_definition_per_type_and_each_has_its_own_cache_file()
     {
         CollectionAssert.AreEquivalent(
-            new[] { MediaType.Book, MediaType.Audiobook, MediaType.Music, MediaType.Comic },
+            new[] { MediaType.Book, MediaType.Audiobook, MediaType.Music, MediaType.Comic, MediaType.Video },
             MediaTypeDefinitions.All.Select(definition => definition.MediaType).ToList());
 
         Assert.HasCount(
@@ -226,6 +226,7 @@ public class MediaPromotionServiceTests : TempFolderTest
     private MediaCatalogService _catalog = default!;
     private IgnoredItemsService _ignored = default!;
     private MediaPromotionService _service = default!;
+    private readonly FakeTorrentClient _torrents = new();
 
     [TestInitialize]
     public void BuildService()
@@ -269,7 +270,31 @@ public class MediaPromotionServiceTests : TempFolderTest
                 _catalog,
                 parser,
                 new FfprobeMediaMetadataExtractor(settings)),
-            _ignored);
+            _ignored,
+            _torrents);
+    }
+
+    [TestMethod]
+    public async Task A_book_whose_torrent_is_still_downloading_is_not_offered_until_it_finishes()
+    {
+        var download = WriteFile(@"downloads\Some Release\Jane Author - Great Book.epub", "book");
+
+        var torrent = new TorrentRecord
+        {
+            Name = "Some Release",
+            ContentPath = Path.GetDirectoryName(download)!,
+            Progress = 0.4,
+            Status = TorrentStatus.Downloading
+        };
+
+        _torrents.Torrents.Add(torrent);
+
+        Assert.IsEmpty(await _service.ScanAsync(MediaType.Book));
+
+        torrent.Progress = 1;
+        torrent.Status = TorrentStatus.Seeding;
+
+        Assert.HasCount(1, await _service.ScanAsync(MediaType.Book));
     }
 
     [TestMethod]

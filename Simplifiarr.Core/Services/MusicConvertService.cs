@@ -25,6 +25,12 @@ public interface IMusicConvertService
     void ClearQueue();
 
     Task<MusicConvertResult> ConvertAsync(MusicConvertRequest request);
+
+    /// <summary>
+    /// Of these tracks, the ones that couldn't be replaced: a torrent is
+    /// seeding them, or they're hardlinked and the torrent client can't be asked.
+    /// </summary>
+    Task<IReadOnlySet<string>> CannotReplaceAsync(IEnumerable<string> paths);
 }
 
 /// <summary>
@@ -65,6 +71,17 @@ public sealed class MusicConvertService : IMusicConvertService
         }
 
         return _seeding;
+    }
+
+    public async Task<IReadOnlySet<string>> CannotReplaceAsync(IEnumerable<string> paths)
+    {
+        var seeding = await SeedingAsync();
+        var list = paths.ToList();
+
+        // Each check asks the file system for the file's other names.
+        return await Task.Run(() =>
+            list.Where(path => seeding.Check(path).State is SeedState.Seeding or SeedState.Unknown)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase));
     }
 
     public event Action? Changed;

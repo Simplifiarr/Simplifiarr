@@ -53,7 +53,8 @@ public class DriveProfile
                 BookDownloadPath,
                 AudiobookDownloadPath,
                 MusicDownloadPath,
-                ComicDownloadPath
+                ComicDownloadPath,
+                VideoDownloadPath
             }
             .Where(path => !string.IsNullOrWhiteSpace(path))
             .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -109,6 +110,27 @@ public class DriveProfile
 
     public string SeedOnlyPath { get; set; } =
         string.Empty;
+
+    /// <summary>This drive's folders for each custom library, by the library's id.</summary>
+    public Dictionary<string, CustomLibraryFolders> CustomFolders { get; set; } = [];
+
+    /// <summary>
+    /// Made at run time for one custom library on one drive, so every tool
+    /// sees that library as another entry on the drive. Never saved.
+    /// </summary>
+    [JsonIgnore]
+    public bool IsCustomLibrary { get; init; }
+
+    /// <summary>For a custom library's entry: the real drive entry it's on.</summary>
+    [JsonIgnore]
+    public string ParentName { get; init; } = string.Empty;
+
+    /// <summary>A "plain videos" custom library's folders (only on its run-time entry).</summary>
+    [JsonIgnore]
+    public string VideoLibraryPath { get; init; } = string.Empty;
+
+    [JsonIgnore]
+    public string VideoDownloadPath { get; init; } = string.Empty;
 
     /// <summary>
     /// When true, promotion keeps the downloaded file's original filename

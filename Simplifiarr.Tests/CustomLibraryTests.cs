@@ -1,0 +1,132 @@
+using System.Text.Json;
+using Simplifiarr.Core.Models;
+using Simplifiarr.Core.Services;
+using Simplifiarr.Core.Utilities;
+
+namespace Simplifiarr.Tests;
+
+/// <summary>Settings with custom libraries, behaving like the real settings service.</summary>
+internal sealed class CustomLibrarySettings(SimplifiarrSettings settings) : ISettingsService
+{
+    public SimplifiarrSettings Settings { get; } = settings;
+
+    public Task<SimplifiarrSettings> GetSettingsAsync() => Task.FromResult(Settings);
+
+    public Task<List<DriveProfile>> GetEnabledDriveProfilesAsync() =>
+        Task.FromResult(Settings.ScanProfiles().Where(profile => profile.Enabled).ToList());
+
+    public Task SaveSettingsAsync(SimplifiarrSettings settings) => Task.CompletedTask;
+}
+
+[TestClass]
+public class CustomLibraryTests : TempFolderTest
+{
+    private static readonly CustomLibrary Holiday = new() { Id = "holiday", Name = "Holiday", Kind = CustomLibraryKind.Movies };
+    private static readonly CustomLibrary Clips = new() { Id = "clips", Name = "Music videos", Kind = CustomLibraryKind.Videos };
+
+    private SimplifiarrSettings Settings()
+    {
+        var drive = new DriveProfile
+        {
+            Name = "X Drive",
+            DriveRoot = Folder,
+            DownloadPath = Path.Combine(Folder, "Torrents"),
+            MovieLibraryPath = Path.Combine(Folder, "Movies"),
+            TvLibraryPath = Path.Combine(Folder, "TV"),
+            CustomFolders =
+            {
+                ["holiday"] = new CustomLibraryFolders { LibraryPath = Path.Combine(Folder, "Holiday"), DownloadPath = Path.Combine(Folder, "Torrents", "Holiday") },
+                ["clips"] = new CustomLibraryFolders { LibraryPath = Path.Combine(Folder, "Music Videos"), DownloadPath = Path.Combine(Folder, "Torrents", "Clips") }
+            }
+        };
+
+        foreach (var path in new[] { drive.DownloadPath, drive.MovieLibraryPath, drive.TvLibraryPath }.Concat(drive.CustomFolders.Values.SelectMany(folders => new[] { folders.LibraryPath, folders.DownloadPath })))
+        {
+            Directory.CreateDirectory(path);
+        }
+
+        return new SimplifiarrSettings { DriveProfiles = [drive], CustomLibraries = [Holiday, Clips] };
+    }
+
+    [TestMethod]
+    public void Each_custom_library_on_a_drive_becomes_an_entry_of_its_kind_and_only_its_folders_are_saved()
+    {
+        var settings = Settings();
+
+        settings.CustomLibraries.Add(new CustomLibrary { Id = "unused", Name = "YouTube", Kind = CustomLibraryKind.Videos });
+
+        var all = settings.ScanProfiles();
+
+        Assert.HasCount(3, all, "The drive, plus Holiday and Music videos; YouTube has no folder here.");
+
+        var holiday = all.Single(profile => profile.Name == "X Drive · Holiday");
+
+        Assert.IsTrue(holiday.IsCustomLibrary);
+        Assert.AreEqual("X Drive", holiday.ParentName);
+        Assert.AreEqual(Path.Combine(Folder, "Holiday"), holiday.MovieLibraryPath);
+        Assert.AreEqual(string.Empty, holiday.TvLibraryPath);
+        Assert.AreEqual(Path.Combine(Folder, "Torrents", "Holiday"), holiday.MovieDownloads);
+
+        var clips = all.Single(profile => profile.Name == "X Drive · Music videos");
+
+        Assert.AreEqual(Path.Combine(Folder, "Music Videos"), clips.VideoLibraryPath);
+        Assert.AreEqual(string.Empty, clips.MovieLibraryPath);
+
+        var json = JsonSerializer.Serialize(settings);
+
+        Assert.DoesNotContain("IsCustomLibrary", json, "The made-up entries are never saved.");
+        Assert.HasCount(1, JsonSerializer.Deserialize<SimplifiarrSettings>(json)!.DriveProfiles);
+        StringAssert.Contains(json, "Music Videos");
+    }
+
+    [TestMethod]
+    public async Task A_download_in_a_custom_librarys_folder_goes_to_that_library_not_the_drives_movies()
+    {
+        var settings = Settings();
+        var resolver = new LibraryTargetResolver(new CustomLibrarySettings(settings), new FileScannerService());
+
+        var release = new ParsedRelease { NormalizedTitle = "Snow Lantern", Year = 1983 };
+
+        var holiday = await resolver.ResolveAsync(release, Path.Combine(Folder, "Torrents", "Holiday", "Snow.Lantern.1983.mkv"));
+        var ordinary = await resolver.ResolveAsync(release, Path.Combine(Folder, "Torrents", "Snow.Lantern.1983.mkv"));
+
+        StringAssert.StartsWith(holiday.TargetFilePath, Path.Combine(Folder, "Holiday"));
+        StringAssert.StartsWith(ordinary.TargetFilePath, Path.Combine(Folder, "Movies"));
+    }
+
+    [TestMethod]
+    public async Task A_plain_video_is_offered_for_its_library_keeping_its_folder_and_not_again_once_linked()
+    {
+        var settings = Settings();
+        var service = Promotion(settings);
+
+        var channel = Path.Combine(Folder, "Torrents", "Clips", "Some Channel");
+        Directory.CreateDirectory(channel);
+        var video = Path.Combine(channel, "A Song (Live).mp4");
+        File.WriteAllText(video, "video");
+
+        var found = await service.ScanAsync(MediaType.Video);
+
+        var candidate = found.Single();
+
+        Assert.AreEqual(Path.Combine(Folder, "Music Videos", "Some Channel", "A Song (Live).mp4"), candidate.Plan?.TargetFilePath);
+
+        Directory.CreateDirectory(Path.Combine(Folder, "Music Videos", "Elsewhere"));
+        Assert.IsNull(NativeHardlinks.CreateHardlink(video, Path.Combine(Folder, "Music Videos", "Elsewhere", "renamed.mp4")));
+
+        Assert.IsEmpty(await service.ScanAsync(MediaType.Video), "Already linked into the library, under another name.");
+    }
+
+    private static MediaPromotionService Promotion(SimplifiarrSettings settings)
+    {
+        var service = new CustomLibrarySettings(settings);
+        var catalog = new MediaCatalogService();
+
+        return new MediaPromotionService(
+            service,
+            new FileInventoryCacheService(new FileScannerService()),
+            catalog,
+            new MediaCatalogPopulationService(catalog, new ReleaseParser(), new FfprobeMediaMetadataExtractor(service)),
+            new IgnoredItemsService());
+    }
+}

@@ -45,6 +45,7 @@ public class MediaPromotionService
     private readonly IMediaCatalogService _catalogService;
     private readonly IMediaCatalogPopulationService _catalogPopulationService;
     private readonly IIgnoredItemsService _ignoredItemsService;
+    private readonly ITorrentClient? _torrentClient;
 
     private readonly Dictionary<MediaType, DriveCandidateCache<MediaPromotionCandidate>> _caches;
 
@@ -61,13 +62,15 @@ public class MediaPromotionService
         IFileInventoryService fileInventory,
         IMediaCatalogService catalogService,
         IMediaCatalogPopulationService catalogPopulationService,
-        IIgnoredItemsService ignoredItemsService)
+        IIgnoredItemsService ignoredItemsService,
+        ITorrentClient? torrentClient = null)
     {
         _settingsService = settingsService;
         _fileInventory = fileInventory;
         _catalogService = catalogService;
         _catalogPopulationService = catalogPopulationService;
         _ignoredItemsService = ignoredItemsService;
+        _torrentClient = torrentClient;
 
         _caches =
             MediaTypeDefinitions.All.ToDictionary(
@@ -106,7 +109,7 @@ public class MediaPromotionService
             await _settingsService.GetSettingsAsync();
 
         var profiles =
-            settings.DriveProfiles
+            settings.ScanProfiles()
                 .Where(profile =>
                     profile.Enabled &&
                     (string.IsNullOrWhiteSpace(driveName) ||
@@ -116,7 +119,10 @@ public class MediaPromotionService
                          StringComparison.OrdinalIgnoreCase)))
                 .ToList();
 
-        await RefreshLibrariesInCatalogAsync(definition, profiles);
+        if (definition.UsesCatalog)
+        {
+            await RefreshLibrariesInCatalogAsync(definition, profiles);
+        }
 
         var results =
             new List<MediaPromotionCandidate>();
@@ -133,6 +139,13 @@ public class MediaPromotionService
         var processedPaths =
             new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+        // Torrents still downloading are left for the *arr app that grabbed
+        // them; they're offered once they finish.
+        var unfinished =
+            _torrentClient is null
+                ? UnfinishedDownloads.None
+                : UnfinishedDownloads.From(await _torrentClient.TryGetTorrentsAsync());
+
         foreach (var downloadPath in downloadPaths)
         {
             var files =
@@ -141,7 +154,8 @@ public class MediaPromotionService
                     forceRefresh: true);
 
             foreach (var file in files.Where(file =>
-                         file.FileType == definition.FileType))
+                         file.FileType == definition.FileType &&
+                         !unfinished.Contains(file.FullPath)))
             {
                 var candidate =
                     TryCreateCandidate(
@@ -261,6 +275,24 @@ public class MediaPromotionService
         }
 
         var metadata = ReadMetadata(definition, file);
+
+        // A plain video keeps the folder it came in, below the downloads folder.
+        if (definition is VideoDefinition)
+        {
+            var downloads = definition.GetDownloadPath(profile);
+            var folder = Path.GetDirectoryName(file.FullPath) ?? string.Empty;
+
+            metadata.Album =
+                PathContainment.IsPathUnderRoot(folder, downloads) && !string.Equals(folder.TrimEnd('\\', '/'), downloads.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase)
+                    ? Path.GetRelativePath(downloads, folder)
+                    : null;
+
+            // Already hardlinked into this library, whatever it's called there.
+            if (MoviePromotionCandidateService.FindLibraryLink(file.FullPath, [libraryPath], [downloads]) is not null)
+            {
+                return null;
+            }
+        }
 
         var format =
             Path.GetExtension(file.FullPath)

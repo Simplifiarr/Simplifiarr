@@ -12,5 +12,7 @@ public enum IgnoredCategory
 
     Music,
 
-    Comic
+    Comic,
+
+    Video
 }

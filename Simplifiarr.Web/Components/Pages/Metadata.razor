@@ -1,0 +1,990 @@
+@page "/metadata"
+@page "/metadata/{Tab}"
+@rendermode InteractiveServer
+@implements IDisposable
+
+@using Simplifiarr.Core.Models
+@using Simplifiarr.Core.Services
+@using Simplifiarr.Core.Services.Metadata
+
+@inject IMetadataFixerService Fixer
+@inject ISettingsService SettingsService
+@inject NavigationManager Navigation
+
+<PageTitle>Metadata - Simplifiarr</PageTitle>
+
+<PageHeader Title="Metadata Fixer"
+            Subtitle="Finds titles with missing or wrong details, looks them up, and shows what would change. Nothing is written until you apply it, and every change can be undone." />
+
+<div class="app-tabs" role="tablist" aria-label="Media type">
+    @foreach (var (kind, key, label) in Tabs)
+    {
+        <button type="button"
+                role="tab"
+                aria-selected="@(_kind == kind)"
+                class="app-tab @(_kind == kind ? "active" : null)"
+                @onclick="() => Open(key)">
+            @label
+            @if (Fixer.State(kind).Reviews.Count is > 0 and var waiting)
+            {
+                <span class="app-tab-count">@waiting</span>
+            }
+        </button>
+    }
+</div>
+
+@if (Fixer.Sources(_kind).Count == 0)
+{
+    <EmptyState Icon="hourglass-split" Text="@ComingNext(_kind)" />
+}
+else if (_settings is not null)
+{
+    var state = Fixer.State(_kind);
+    var rules = _settings.MetadataRules.For(_kind);
+    var sources = Fixer.Sources(_kind);
+    var anyMatcher = sources.Any(source => source.IsMatcher && source.NotReady(_settings) is null);
+
+    <div class="metadata-sources">
+        @foreach (var source in sources)
+        {
+            var notReady = source.NotReady(_settings);
+
+            <span class="pill @(notReady is null ? "pill-ok" : source.IsMatcher && !anyMatcher ? "pill-warn" : "pill-muted")" title="@(notReady ?? "Ready")">
+                <i class="bi bi-@(notReady is null ? "check2" : "key")" aria-hidden="true"></i>
+                @source.Name
+            </span>
+        }
+        @if (!anyMatcher)
+        {
+            <span class="cell-note status-warn">@NoMatcher(sources) <a href="settings">Open Settings</a></span>
+        }
+    </div>
+
+    <div class="group-card metadata-rules">
+        <button type="button" class="group-card-header metadata-rules-toggle" aria-expanded="@_rulesOpen" @onclick="() => _rulesOpen = !_rulesOpen">
+            <span class="group-card-title">
+                <i class="bi bi-chevron-@(_rulesOpen ? "down" : "right")" aria-hidden="true"></i>
+                Rules for @Lower(_kind)
+            </span>
+            <span class="group-card-meta">@(rules.Overwrite ? "Replaces values that differ" : "Fills empty fields only") · @Fields.Count(field => rules.IsOn(field.Key)) of @Fields.Count fields</span>
+        </button>
+
+        @if (_rulesOpen)
+        {
+        <div class="metadata-rules-body">
+            <fieldset>
+                <legend class="detail-label mt-0">What gets changed</legend>
+                <label class="form-check">
+                    <input class="form-check-input" type="radio" name="overwrite" checked="@(!rules.Overwrite)" @onchange="() => SetOverwriteAsync(false)" />
+                    <span>Only fill empty fields. What a title has stays as it is.</span>
+                </label>
+                <label class="form-check">
+                    <input class="form-check-input" type="radio" name="overwrite" checked="@rules.Overwrite" @onchange="() => SetOverwriteAsync(true)" />
+                    <span>Also replace values that differ from the source.</span>
+                </label>
+                <div class="cell-note">Pictures are only added where there's none. To swap one, use <a href="posters">Posters</a>.</div>
+            </fieldset>
+
+            <fieldset>
+                <legend class="detail-label">Fields</legend>
+                <div class="metadata-field-grid">
+                    @foreach (var field in Fields)
+                    {
+                        <label class="form-check">
+                            <input class="form-check-input" type="checkbox" checked="@rules.IsOn(field.Key)" @onchange="e => SetFieldAsync(field.Key, e.Value is true)" />
+                            <span>@field.Label</span>
+                        </label>
+                    }
+                </div>
+            </fieldset>
+
+            @if (SharedFields(sources) is { Count: > 0 } shared)
+            {
+                <fieldset>
+                    <legend class="detail-label">Which source comes first</legend>
+                    <div class="metadata-field-grid">
+                        @foreach (var field in shared)
+                        {
+                            var offering = sources.Where(source => source.Provides.Contains(field.Key)).ToList();
+                            var first = rules.SourceOrder.GetValueOrDefault(field.Key)?.FirstOrDefault() ?? offering[0].Name;
+
+                            <label class="metadata-order">
+                                <span>@field.Label</span>
+                                <select class="form-select form-select-sm" value="@first" @onchange="e => SetFirstAsync(field.Key, e.Value?.ToString())">
+                                    @foreach (var source in offering)
+                                    {
+                                        <option value="@source.Name">@source.Name first</option>
+                                    }
+                                </select>
+                            </label>
+                        }
+                    </div>
+                </fieldset>
+            }
+        </div>
+        }
+    </div>
+
+    <div class="toolbar">
+        <div class="toolbar-summary">
+            @if (state.Running)
+            {
+                <span role="status"><i class="bi bi-hourglass-split" aria-hidden="true"></i> Checked @state.Done of @state.Total</span>
+            }
+            else if (state.FinishedUtc is { } finished)
+            {
+                <span>
+                    @state.Complete already complete · @state.Reviews.Count(review => review.Changes.Count > 0) to review · @state.Reviews.Count(review => review.Changes.Count == 0 && review.Film is null) not found
+                    @if (state.Reviews.Count(review => review.Film is not null) is > 0 and var films)
+                    {
+                        <text> · @Count(films, "film") in show folders</text>
+                    }
+                    <span class="cell-note">· checked @finished.ToLocalTime().ToString("h:mm tt")</span>
+                </span>
+            }
+            else
+            {
+                <span>Check to see what's missing. It only reads; nothing changes.</span>
+            }
+        </div>
+        <div class="toolbar-actions">
+            @if (state.Running)
+            {
+                <button type="button" class="btn btn-secondary btn-sm" @onclick="Stop">Stop</button>
+            }
+            else
+            {
+                <button type="button" class="btn btn-secondary btn-sm" disabled="@(_applying || !anyMatcher)" @onclick="ScanAsync">
+                    <i class="bi bi-search" aria-hidden="true"></i>
+                    Check @Lower(_kind)
+                </button>
+            }
+        </div>
+    </div>
+
+    @if (state.Error is not null)
+    {
+        <div class="alert alert-warning">@state.Error</div>
+    }
+
+    @if (_message is not null)
+    {
+        <div class="alert @(_messageOk ? "alert-info" : "alert-warning")" role="status">
+            @_message
+            @foreach (var problem in _problems.Take(10))
+            {
+                <div class="cell-note">@problem</div>
+            }
+            @if (_problems.Count > 10)
+            {
+                <div class="cell-note">and @(_problems.Count - 10) more (see History).</div>
+            }
+        </div>
+    }
+
+    @if (!state.Running && state.Reviews.Count > 0)
+    {
+        var shown = Shown(state).ToList();
+        var exact = state.Reviews.Where(review => review.Match == MetadataMatch.Exact && review.Changes.Count > 0).ToList();
+        var ticked = state.Reviews.Where(review => _picked.Contains(review.Item.Id) && TickedFields(review).Count > 0).ToList();
+
+        <div class="toolbar">
+            <div class="app-tabs app-tabs-sub" role="tablist" aria-label="Show">
+                @foreach (var (key, label, count) in Filters(state))
+                {
+                    <button type="button" role="tab" aria-selected="@(_filter == key)" class="app-tab @(_filter == key ? "active" : null)" @onclick="() => { _filter = key; _shownCount = PageSize; }">
+                        @label <span class="app-tab-count">@count</span>
+                    </button>
+                }
+            </div>
+            <div class="toolbar-actions">
+                @if (_confirm is { } confirm)
+                {
+                    <span class="cell-note">Writes .nfo files and pictures beside @Count(confirm.Count, _kind == MetadataKind.Tv ? "show or episode" : "title", _kind == MetadataKind.Tv ? "shows and episodes" : null) and updates Jellyfin.</span>
+                    <button type="button" class="btn btn-primary btn-sm" disabled="@_applying" @onclick="() => ApplyAsync(confirm)">
+                        @(_applying ? "Applying..." : "Yes, apply")
+                    </button>
+                    <button type="button" class="btn btn-secondary btn-sm" disabled="@_applying" @onclick="() => _confirm = null">Cancel</button>
+                }
+                else
+                {
+                    <button type="button" class="btn btn-secondary btn-sm" disabled="@(exact.Count == 0)" @onclick="() => _confirm = exact">
+                        Apply all exact matches (@exact.Count)...
+                    </button>
+                    <button type="button" class="btn btn-primary btn-sm" disabled="@(ticked.Count == 0)" @onclick="() => _confirm = ticked">
+                        Apply ticked (@ticked.Count)...
+                    </button>
+                }
+            </div>
+        </div>
+
+        @if (_kind == MetadataKind.Tv)
+        {
+            var groups = Groups(shown);
+
+            @foreach (var group in groups.Take(_shownCount))
+            {
+                <div class="group-card metadata-item" @key="group.Key">
+                    @if (group.Show is { } show)
+                    {
+                        @Header(show)
+                        @Body(show)
+                    }
+                    else
+                    {
+                        <div class="group-card-header">
+                            <span class="group-card-title">@group.Name</span>
+                        </div>
+                    }
+
+                    @if (group.Episodes.Count > 0)
+                    {
+                        var open = _openShows.Contains(group.Key);
+                        var allPicked = group.Episodes.Where(episode => episode.Changes.Count > 0).All(episode => _picked.Contains(episode.Item.Id));
+
+                        <div class="metadata-episodes">
+                            <div class="metadata-episodes-bar">
+                                <button type="button" class="btn btn-link btn-sm px-0" aria-expanded="@open" @onclick="() => ToggleShow(group.Key)">
+                                    <i class="bi bi-chevron-@(open ? "down" : "right")" aria-hidden="true"></i>
+                                    @Count(group.Episodes.Count, "episode")
+                                    <span class="cell-note">· @group.Episodes.Count(episode => _picked.Contains(episode.Item.Id)) ticked</span>
+                                </button>
+                                @if (group.Episodes.Any(episode => episode.Changes.Count > 0))
+                                {
+                                    <button type="button" class="btn btn-link btn-sm" @onclick="() => PickAll(group.Episodes, !allPicked)">
+                                        @(allPicked ? "Untick all" : "Tick all")
+                                    </button>
+                                }
+                            </div>
+
+                            @if (open)
+                            {
+                                @foreach (var episode in group.Episodes.Take(_episodesShown.GetValueOrDefault(group.Key, EpisodePage)))
+                                {
+                                    <div class="metadata-episode" @key="episode.Item.Id">
+                                        @Header(episode)
+                                        @Body(episode)
+                                    </div>
+                                }
+
+                                @if (group.Episodes.Count > _episodesShown.GetValueOrDefault(group.Key, EpisodePage))
+                                {
+                                    <div class="metadata-episodes-bar">
+                                        <button type="button" class="btn btn-secondary btn-sm" @onclick="() => _episodesShown[group.Key] = _episodesShown.GetValueOrDefault(group.Key, EpisodePage) + EpisodePage">
+                                            Show more episodes (@(group.Episodes.Count - _episodesShown.GetValueOrDefault(group.Key, EpisodePage)) left)
+                                        </button>
+                                    </div>
+                                }
+                            }
+                        </div>
+                    }
+
+                    @if (group.Films.Count > 0)
+                    {
+                        <div class="metadata-episodes">
+                            <div class="metadata-episodes-bar">
+                                <strong>@(group.Films.Count == 1 ? "Looks like a film" : $"Looks like {group.Films.Count} films")</strong>
+                                <span class="cell-note">Jellyfin only treats a file as a film when it's in a Movies library.</span>
+                            </div>
+
+                            @foreach (var film in group.Films)
+                            {
+                                <div class="metadata-episode" @key="film.Item.Id">
+                                    @Film(film)
+                                </div>
+                            }
+                        </div>
+                    }
+                </div>
+            }
+
+            @if (groups.Count > _shownCount)
+            {
+                <button type="button" class="btn btn-secondary" @onclick="() => _shownCount += PageSize">Show more (@(groups.Count - _shownCount) shows left)</button>
+            }
+        }
+        else
+        {
+            @foreach (var review in shown.Take(_shownCount))
+            {
+                <div class="group-card metadata-item" @key="review.Item.Id">
+                    @Header(review)
+                    @Body(review)
+                </div>
+            }
+
+            @if (shown.Count > _shownCount)
+            {
+                <button type="button" class="btn btn-secondary" @onclick="() => _shownCount += PageSize">Show more (@(shown.Count - _shownCount) left)</button>
+            }
+        }
+    }
+
+    var locked = Fixer.Locked(_kind);
+    var undos = Fixer.Undos(_kind);
+
+    @if (undos.Count > 0)
+    {
+        <section class="section">
+            <h2 class="section-title">Recent changes</h2>
+            <p class="cell-note">Undo puts the .nfo, the pictures and Jellyfin back as they were before.</p>
+            <div class="table-scroll">
+                <table class="table">
+                    <tbody>
+                        @foreach (var undo in undos.Take(_undosShown))
+                        {
+                            <tr @key="undo.Id">
+                                <td>
+                                    <div class="file-name">@undo.Name</div>
+                                    <div class="cell-note">@string.Join(", ", undo.Fields.Select(field => MetadataFixerService.Label(_kind, field)).Distinct())</div>
+                                </td>
+                                <td class="cell-note">@undo.AppliedUtc.ToLocalTime().ToString("MMM d, h:mm tt")</td>
+                                <td class="text-end">
+                                    <button type="button" class="btn btn-secondary btn-sm" disabled="@_applying" @onclick="() => UndoAsync(undo)">Undo</button>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            @if (undos.Count > _undosShown)
+            {
+                <button type="button" class="btn btn-link btn-sm" @onclick="() => _undosShown += 20">Show more</button>
+            }
+        </section>
+    }
+
+    @if (locked.Count > 0)
+    {
+        <section class="section">
+            <h2 class="section-title">Locked</h2>
+            <p class="cell-note">The fixer never looks at these.</p>
+            <ul class="metadata-locked">
+                @foreach (var path in locked)
+                {
+                    <li @key="path">
+                        <code>@path</code>
+                        <button type="button" class="btn btn-link btn-sm" @onclick="() => Fixer.Unlock(_kind, path)">Unlock</button>
+                    </li>
+                }
+            </ul>
+        </section>
+    }
+}
+
+@code
+{
+    private const int PageSize = 50;
+
+    private static readonly (MetadataKind Kind, string Key, string Label)[] Tabs =
+    [
+        (MetadataKind.Movies, "movies", "Movies"),
+        (MetadataKind.Tv, "tv", "TV"),
+        (MetadataKind.Music, "music", "Music"),
+        (MetadataKind.Books, "books", "Books"),
+        (MetadataKind.Audiobooks, "audiobooks", "Audiobooks"),
+        (MetadataKind.Comics, "comics", "Comics")
+    ];
+
+    [Parameter]
+    public string? Tab { get; set; }
+
+    private MetadataKind _kind = MetadataKind.Movies;
+    private SimplifiarrSettings? _settings;
+    private bool _rulesOpen;
+    private string _filter = "all";
+    private int _shownCount = PageSize;
+    private int _undosShown = 20;
+
+    // Items ticked to apply, and fields unticked within them.
+    private readonly HashSet<string> _picked = [];
+    private readonly HashSet<string> _seen = [];
+    private readonly HashSet<(string Item, string Field)> _unticked = [];
+
+    private List<MetadataReview>? _confirm;
+    private bool _applying;
+    private string? _message;
+    private bool _messageOk;
+    private List<string> _problems = [];
+
+    private string? _choosing;
+    private string? _chosenId;
+    private bool _rechecking;
+
+    private CancellationTokenSource? _scan;
+
+    private IReadOnlyList<MetadataField> Fields => MetadataFields.For(_kind);
+
+    protected override async Task OnInitializedAsync()
+    {
+        Fixer.Changed += OnChanged;
+        _settings = await SettingsService.GetSettingsAsync();
+    }
+
+    protected override void OnParametersSet()
+    {
+        _kind = Tabs.FirstOrDefault(tab => tab.Key == Tab).Key is null ? MetadataKind.Movies : Tabs.First(tab => tab.Key == Tab).Kind;
+        _confirm = null;
+        _message = null;
+        _filter = "all";
+        _shownCount = PageSize;
+    }
+
+    private void Open(string key) => Navigation.NavigateTo($"metadata/{key}", replace: true);
+
+    private void OnChanged() =>
+        _ = InvokeAsync(() =>
+        {
+            // Exact matches start ticked; ones to check start unticked.
+            foreach (var review in Fixer.State(_kind).Reviews)
+            {
+                if (_seen.Add(review.Item.Id) && review.Match == MetadataMatch.Exact && review.Changes.Count > 0)
+                {
+                    _picked.Add(review.Item.Id);
+                }
+            }
+
+            StateHasChanged();
+        });
+
+    public void Dispose()
+    {
+        Fixer.Changed -= OnChanged;
+    }
+
+    private async Task ScanAsync()
+    {
+        _message = null;
+        _confirm = null;
+        _picked.Clear();
+        _seen.Clear();
+        _unticked.Clear();
+        _scan = new CancellationTokenSource();
+
+        await Fixer.ScanAsync(_kind, _scan.Token);
+    }
+
+    private void Stop() => _scan?.Cancel();
+
+    private IEnumerable<MetadataReview> Shown(MetadataScanState state) =>
+        _filter switch
+        {
+            "exact" => state.Reviews.Where(review => review.Match == MetadataMatch.Exact && review.Changes.Count > 0),
+            "check" => state.Reviews.Where(review => review.Match == MetadataMatch.Unsure && review.Changes.Count > 0),
+            "none" => state.Reviews.Where(review => review.Changes.Count == 0 && review.Film is null),
+            "films" => state.Reviews.Where(review => review.Film is not null),
+            _ => state.Reviews
+        };
+
+    private static IEnumerable<(string Key, string Label, int Count)> Filters(MetadataScanState state)
+    {
+        yield return ("all", "All", state.Reviews.Count);
+        yield return ("exact", "Exact", state.Reviews.Count(review => review.Match == MetadataMatch.Exact && review.Changes.Count > 0));
+        yield return ("check", "To check", state.Reviews.Count(review => review.Match == MetadataMatch.Unsure && review.Changes.Count > 0));
+        yield return ("none", "Not found", state.Reviews.Count(review => review.Changes.Count == 0 && review.Film is null));
+
+        if (state.Reviews.Count(review => review.Film is not null) is > 0 and var films)
+        {
+            yield return ("films", "Films", films);
+        }
+    }
+
+    private void Pick(string itemId, bool on)
+    {
+        if (on)
+        {
+            _picked.Add(itemId);
+        }
+        else
+        {
+            _picked.Remove(itemId);
+        }
+    }
+
+    private bool IsTicked(string itemId, string field) => !_unticked.Contains((itemId, field));
+
+    private void Tick(string itemId, string field, bool on)
+    {
+        if (on)
+        {
+            _unticked.Remove((itemId, field));
+        }
+        else
+        {
+            _unticked.Add((itemId, field));
+        }
+    }
+
+    private List<string> TickedFields(MetadataReview review) =>
+        review.Changes.Select(change => change.Field).Where(field => IsTicked(review.Item.Id, field)).ToList();
+
+    private async Task ApplyAsync(List<MetadataReview> reviews)
+    {
+        _applying = true;
+        _message = null;
+
+        try
+        {
+            var result =
+                await Fixer.ApplyAsync(
+                    _kind,
+                    reviews.Select(review => new MetadataApply(review, TickedFields(review))).ToList());
+
+            _problems = result.Problems.ToList();
+            _messageOk = _problems.Count == 0;
+            _message =
+                _problems.Count == 0
+                    ? $"Fixed {Count(result.Fixed, Noun, Nouns)}. Undo any of them under Recent changes."
+                    : $"Fixed {Count(result.Fixed, Noun, Nouns)}; some changes didn't go through:";
+
+            foreach (var review in reviews)
+            {
+                _picked.Remove(review.Item.Id);
+            }
+        }
+        finally
+        {
+            _applying = false;
+            _confirm = null;
+        }
+    }
+
+    private async Task UndoAsync(MetadataUndo undo)
+    {
+        _applying = true;
+
+        try
+        {
+            var (done, message) = await Fixer.UndoAsync(undo.Id);
+
+            _messageOk = done;
+            _message = message;
+            _problems = [];
+        }
+        finally
+        {
+            _applying = false;
+        }
+    }
+
+    private void ToggleChoose(string itemId)
+    {
+        _choosing = _choosing == itemId ? null : itemId;
+        _chosenId = null;
+    }
+
+    private async Task ChooseAsync(string itemId)
+    {
+        // A pasted address works as well as the bare id.
+        var id = System.Text.RegularExpressions.Regex.Match(_chosenId ?? string.Empty, @"(\d+)").Groups[1].Value;
+
+        if (id.Length == 0)
+        {
+            return;
+        }
+
+        _rechecking = true;
+
+        try
+        {
+            var review = await Fixer.RecheckAsync(_kind, itemId, id);
+
+            _seen.Add(itemId);
+
+            if (review.Changes.Count > 0)
+            {
+                _picked.Add(itemId);
+            }
+
+            _choosing = null;
+        }
+        catch (InvalidOperationException exception)
+        {
+            _messageOk = false;
+            _message = exception.Message;
+            _problems = [];
+        }
+        finally
+        {
+            _rechecking = false;
+        }
+    }
+
+    private void LockItem(MetadataItem item)
+    {
+        Fixer.Lock(_kind, item.Path);
+        _picked.Remove(item.Id);
+    }
+
+    private async Task SaveRulesAsync()
+    {
+        await SettingsService.SaveSettingsAsync(_settings!);
+    }
+
+    private async Task SetOverwriteAsync(bool overwrite)
+    {
+        _settings!.MetadataRules.For(_kind).Overwrite = overwrite;
+        await SaveRulesAsync();
+    }
+
+    private async Task SetFieldAsync(string field, bool on)
+    {
+        var rules = _settings!.MetadataRules.For(_kind);
+
+        rules.Off.Remove(field);
+
+        if (!on)
+        {
+            rules.Off.Add(field);
+        }
+
+        await SaveRulesAsync();
+    }
+
+    private async Task SetFirstAsync(string field, string? source)
+    {
+        if (string.IsNullOrWhiteSpace(source))
+        {
+            return;
+        }
+
+        _settings!.MetadataRules.For(_kind).SourceOrder[field] = [source];
+        await SaveRulesAsync();
+    }
+
+    private IReadOnlyList<MetadataField> SharedFields(IReadOnlyList<IMetadataSource> sources) =>
+        Fields.Where(field => sources.Count(source => source.Provides.Contains(field.Key)) > 1).ToList();
+
+    private const int EpisodePage = 25;
+
+    /// <summary>A show's card: the show's own changes, and its episodes'.</summary>
+    private sealed record ShowGroup(string Key, string Name, MetadataReview? Show, List<MetadataReview> Episodes, List<MetadataReview> Films);
+
+    private readonly HashSet<string> _openShows = [];
+    private readonly Dictionary<string, int> _episodesShown = [];
+
+    private static List<ShowGroup> Groups(IEnumerable<MetadataReview> reviews) =>
+        reviews
+            .GroupBy(review => review.Item.Level == MetadataLevel.Episode ? review.Item.SeriesId : review.Item.Id)
+            .Select(group =>
+            {
+                var show = group.FirstOrDefault(review => review.Item.Level != MetadataLevel.Episode);
+
+                return new ShowGroup(
+                    group.Key,
+                    show?.Item.Name ?? group.First().Item.SeriesName,
+                    show,
+                    group.Where(review => review.Item.Level == MetadataLevel.Episode && review.Film is null)
+                        .OrderBy(review => review.Item.Season)
+                        .ThenBy(review => review.Item.Episode)
+                        .ToList(),
+                    group.Where(review => review.Film is not null)
+                        .OrderBy(review => review.Item.Path, StringComparer.OrdinalIgnoreCase)
+                        .ToList());
+            })
+            .OrderBy(group => group.Show?.Match ?? group.Episodes.Concat(group.Films).Min(episode => episode.Match))
+            .ThenBy(group => group.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+    private void ToggleShow(string key)
+    {
+        if (!_openShows.Remove(key))
+        {
+            _openShows.Add(key);
+        }
+    }
+
+    private void PickAll(IEnumerable<MetadataReview> reviews, bool on)
+    {
+        foreach (var review in reviews.Where(review => review.Changes.Count > 0))
+        {
+            Pick(review.Item.Id, on);
+        }
+    }
+
+    /// <summary>The first source that finds titles: the one a hand-picked id belongs to.</summary>
+    private string FirstMatcher =>
+        Fixer.Sources(_kind).FirstOrDefault(source => source.IsMatcher && source.NotReady(_settings!) is null)?.Name
+        ?? Fixer.Sources(_kind).FirstOrDefault(source => source.IsMatcher)?.Name
+        ?? "TMDB";
+
+    private string FieldLabel(MetadataItem item, string field) =>
+        MetadataFields.For(_kind, item.Level).FirstOrDefault(entry => entry.Key == field)?.Label
+        ?? MetadataFixerService.Label(_kind, field);
+
+    private string? _movingFilm;
+
+    private RenderFragment Film(MetadataReview review) => __builder =>
+    {
+        var film = review.Film!;
+        var item = review.Item;
+
+        <div class="group-card-header">
+            <span class="min-w-0">
+                <span class="group-card-title text-break">@Path.GetFileName(item.Path)</span>
+                <span class="cell-note d-block">
+                    @if (review.FoundAs.Length > 0)
+                    {
+                        <text>Probably </text><a href="@review.Link" target="_blank" rel="noreferrer noopener">@review.FoundAs</a><text> on @review.MatchSource</text>
+                    }
+                    else
+                    {
+                        <text>Not found on TMDB; the folder is named from the file.</text>
+                    }
+                </span>
+                @if (film.Target is { } target)
+                {
+                    <span class="cell-note d-block text-truncate" title="@target">Would go to @Path.GetDirectoryName(target)</span>
+                }
+                else
+                {
+                    <span class="cell-note status-warn d-block">@film.Problem</span>
+                }
+            </span>
+
+            <div class="d-flex flex-wrap align-items-center gap-2">
+                @if (review.FoundAs.Length > 0)
+                {
+                    <span class="pill @(review.Match == MetadataMatch.Exact ? "pill-ok" : "pill-warn")">@(review.Match == MetadataMatch.Exact ? "Exact" : "Check")</span>
+                }
+                @if (_movingFilm == item.Id)
+                {
+                    <span class="cell-note">Moves it, with its subtitles and pictures. On the same drive, so hardlinks and seeding keep working.</span>
+                    <button type="button" class="btn btn-primary btn-sm" disabled="@_applying" @onclick="() => MoveFilmAsync(review)">@(_applying ? "Moving..." : "Yes, move")</button>
+                    <button type="button" class="btn btn-secondary btn-sm" disabled="@_applying" @onclick="() => _movingFilm = null">Cancel</button>
+                }
+                else
+                {
+                    <button type="button" class="btn btn-secondary btn-sm" disabled="@(film.Target is null || _applying)" @onclick="() => _movingFilm = item.Id">Move to Movies...</button>
+                    <button type="button" class="btn btn-link btn-sm" title="It belongs with the show: never suggest moving it" @onclick="() => LockItem(item)">Not a film</button>
+                }
+            </div>
+        </div>
+    };
+
+    private async Task MoveFilmAsync(MetadataReview review)
+    {
+        _applying = true;
+
+        try
+        {
+            var (done, message) = await Fixer.MoveToMoviesAsync(review);
+
+            _messageOk = done;
+            _message = message;
+            _problems = [];
+        }
+        finally
+        {
+            _applying = false;
+            _movingFilm = null;
+        }
+    }
+
+    private RenderFragment Header(MetadataReview review) => __builder =>
+    {
+        var item = review.Item;
+        var episode = item.Level == MetadataLevel.Episode;
+
+        <div class="group-card-header">
+            <label class="d-flex gap-2 align-items-start min-w-0">
+                @if (review.Changes.Count > 0)
+                {
+                    <input class="form-check-input mt-1" type="checkbox" checked="@_picked.Contains(item.Id)" @onchange="e => Pick(item.Id, e.Value is true)" aria-label="@($"Apply {item.DisplayName}")" />
+                }
+                <span class="min-w-0">
+                    @if (episode)
+                    {
+                        <span class="group-card-title">@item.EpisodeCode @item.Name</span>
+                        <span class="cell-note d-block text-truncate" title="@item.Path">@Path.GetFileName(item.Path)</span>
+                    }
+                    else
+                    {
+                        <span class="group-card-title">@item.Name @(item.Year is { } year ? $"({year})" : null)</span>
+                        <span class="cell-note d-block text-truncate" title="@item.Path">@item.Path</span>
+                    }
+                </span>
+            </label>
+
+            <div class="d-flex flex-wrap align-items-center gap-2">
+                @switch (review.Match)
+                {
+                    case MetadataMatch.Exact:
+                        <span class="pill pill-ok" title="Found by an id it already had, or the only title with the same name and year">Exact</span>
+                        break;
+                    case MetadataMatch.Unsure:
+                        <span class="pill pill-warn" title="@(episode ? "Its show's match is a guess. Check the show is the right one" : "The best of several, or a name or year that differs. Check it's the right one")">Check</span>
+                        break;
+                    default:
+                        <span class="pill pill-muted">Not found</span>
+                        break;
+                }
+                @if (review.FoundAs.Length > 0)
+                {
+                    <span class="cell-note">
+                        as <a href="@review.Link" target="_blank" rel="noreferrer noopener">@review.FoundAs</a> on @review.MatchSource
+                    </span>
+                }
+                @if (!episode)
+                {
+                    <button type="button" class="btn btn-link btn-sm" @onclick="() => ToggleChoose(item.Id)">
+                        @(review.Match == MetadataMatch.None ? "Find it..." : "Not this one...")
+                    </button>
+                }
+                <button type="button" class="btn btn-link btn-sm" title="@(item.Level == MetadataLevel.Series ? "Never change this show or its episodes" : "Never change this one")" @onclick="() => LockItem(item)">
+                    <i class="bi bi-lock" aria-hidden="true"></i> Lock
+                </button>
+            </div>
+        </div>
+    };
+
+    private RenderFragment Body(MetadataReview review) => __builder =>
+    {
+        var item = review.Item;
+
+        @if (_choosing == item.Id)
+        {
+            <form class="d-flex flex-wrap gap-2 align-items-center metadata-choose" @onsubmit="() => ChooseAsync(item.Id)">
+                <label class="cell-note" for="@($"choose-{item.Id}")">@FirstMatcher id, or its page's address:</label>
+                <input id="@($"choose-{item.Id}")" class="form-control form-control-sm" style="max-width: 22rem" @bind="_chosenId" placeholder="@ChoosePlaceholder" />
+                <button type="submit" class="btn btn-secondary btn-sm" disabled="@(string.IsNullOrWhiteSpace(_chosenId) || _rechecking)">
+                    @(_rechecking ? "Looking..." : "Use this")
+                </button>
+                <a class="cell-note" target="_blank" rel="noreferrer noopener" href="@SearchLink(item)">Search on @FirstMatcher</a>
+            </form>
+        }
+
+        @if (review.Problem is not null)
+        {
+            <div class="cell-note status-warn metadata-choose">@review.Problem</div>
+        }
+
+        @if (review.Changes.Count > 0)
+        {
+            <div class="table-scroll">
+                <table class="table metadata-changes">
+                    <thead>
+                        <tr>
+                            <th class="col-check"></th>
+                            <th>Field</th>
+                            <th>Now</th>
+                            <th>New</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var change in review.Changes)
+                        {
+                            var on = IsTicked(item.Id, change.Field);
+
+                            <tr @key="change.Field" class="@(on ? null : "row-disabled")">
+                                <td class="col-check">
+                                    <input class="form-check-input" type="checkbox" checked="@on" @onchange="e => Tick(item.Id, change.Field, e.Value is true)" aria-label="@($"Apply {FieldLabel(item, change.Field)}")" />
+                                </td>
+                                <td class="metadata-field-name">
+                                    @FieldLabel(item, change.Field)
+                                    <span class="cell-note">@change.Source</span>
+                                </td>
+                                <td class="metadata-value" data-label="Now">@Value(change.Field, change.Now)</td>
+                                <td class="metadata-value" data-label="New">@Value(change.Field, change.New)</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    };
+
+    private string ChoosePlaceholder =>
+        FirstMatcher switch
+        {
+            "TVDB" => "81189",
+            _ when _kind == MetadataKind.Tv => "1396 or https://www.themoviedb.org/tv/1396",
+            _ => "603 or https://www.themoviedb.org/movie/603"
+        };
+
+    private RenderFragment Value(string field, IReadOnlyList<string> values) => __builder =>
+    {
+        if (values.Count == 0 || values.All(string.IsNullOrWhiteSpace))
+        {
+            <span class="cell-note">Empty</span>
+        }
+        else if (field is MetadataFields.Poster or MetadataFields.Backdrop or MetadataFields.Thumb)
+        {
+            if (values[0] == JellyfinMetadataMap.Has)
+            {
+                <span>Has one</span>
+            }
+            else
+            {
+                <a href="@values[0]" target="_blank" rel="noreferrer noopener">
+                    <img class="metadata-picture @(field is MetadataFields.Backdrop or MetadataFields.Thumb ? "wide" : null)" loading="lazy" alt="" referrerpolicy="no-referrer" src="@Thumbnail(values[0])" />
+                </a>
+            }
+        }
+        else if (field == MetadataFields.Cast)
+        {
+            var names = values.Select(value => value.Split(MetadataFields.CastSeparator)[0]).ToList();
+
+            <span title="@string.Join("\n", values.Select(value => value.Replace(MetadataFields.CastSeparator.ToString(), " as ")))">
+                @string.Join(", ", names.Take(6))@(names.Count > 6 ? $" and {names.Count - 6} more" : null)
+            </span>
+        }
+        else if (field == MetadataFields.Ids)
+        {
+            <span>@string.Join(" · ", values.Select(value => value.Replace(MetadataFields.IdSeparator, ' ')))</span>
+        }
+        else if (field == MetadataFields.Plot)
+        {
+            <span class="metadata-plot">@values[0]</span>
+        }
+        else
+        {
+            <span>@string.Join(", ", values)</span>
+        }
+    };
+
+    /// <summary>A small copy of a picture for the list: TMDB and fanart.tv both make them.</summary>
+    private static string Thumbnail(string url) =>
+        url.Replace("image.tmdb.org/t/p/original/", "image.tmdb.org/t/p/w300/", StringComparison.OrdinalIgnoreCase)
+           .Replace("assets.fanart.tv/fanart/", "assets.fanart.tv/preview/", StringComparison.OrdinalIgnoreCase);
+
+    private string SearchLink(MetadataItem item) =>
+        (_kind, FirstMatcher) switch
+        {
+            (MetadataKind.Tv, "TVDB") => $"https://thetvdb.com/search?query={Uri.EscapeDataString(item.Name)}",
+            (MetadataKind.Tv, _) => $"https://www.themoviedb.org/search/tv?query={Uri.EscapeDataString(item.Name + (item.Year is { } year ? $" y:{year}" : string.Empty))}",
+            _ => $"https://www.themoviedb.org/search/movie?query={Uri.EscapeDataString(item.Name + (item.Year is { } year ? $" y:{year}" : string.Empty))}"
+        };
+
+    private static string TabLabel(MetadataKind kind) => Tabs.First(tab => tab.Kind == kind).Label;
+
+    /// <summary>The tab's name inside a sentence: "movies", but "TV".</summary>
+    private static string Lower(MetadataKind kind) => kind == MetadataKind.Tv ? "TV" : TabLabel(kind).ToLowerInvariant();
+
+    /// <summary>What to set up when no source that finds titles is ready.</summary>
+    private string NoMatcher(IReadOnlyList<IMetadataSource> sources)
+    {
+        var names = sources.Where(source => source.IsMatcher).Select(source => source.Name).ToList();
+
+        return names.Count == 1
+            ? sources.First(source => source.IsMatcher).NotReady(_settings!) ?? string.Empty
+            : $"Add a {string.Join(" or ", names)} API key in Settings, under Connections.";
+    }
+
+    private string Noun => _kind == MetadataKind.Tv ? "show or episode" : "title";
+
+    private string? Nouns => _kind == MetadataKind.Tv ? "shows and episodes" : null;
+
+    private static string Count(int count, string noun, string? plural = null) =>
+        count == 1 ? $"{count} {noun}" : $"{count} {plural ?? noun + "s"}";
+
+    private static string ComingNext(MetadataKind kind) =>
+        kind switch
+        {
+            MetadataKind.Music => "Music is coming: MusicBrainz and the Cover Art Archive.",
+            MetadataKind.Books => "Books are coming: Open Library and Google Books.",
+            MetadataKind.Audiobooks => "Audiobooks are coming: Audible's details through Audnexus, and Open Library.",
+            MetadataKind.Comics => "Comics are coming: Comic Vine.",
+            _ => "Coming soon."
+        };
+}
