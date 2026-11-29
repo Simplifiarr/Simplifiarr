@@ -13,6 +13,7 @@
 @inject IWatchHistoryService WatchHistory
 @inject ISizeReductionCandidateService SizeReduction
 @inject IIgnoredItemsService Ignored
+@inject ITorrentClient TorrentClient
 
 <PageTitle>Storage - Simplifiarr</PageTitle>
 
@@ -560,6 +561,16 @@ else
                     </button>
                 </div>
             </div>
+
+            @if (PickedTitles.Count(title => title.IsSeeding) is > 0 and var seedingPicked)
+            {
+                <div class="alert alert-info">
+                    @seedingPicked of these @(seedingPicked == 1 ? "is" : "are") still seeding. For each, @_torrentClientName moves
+                    its torrent to the new drive and checks every piece; the library there is then made of links to the
+                    moved files, Radarr or Sonarr is given the new folder, and only once all of that checks out does the
+                    old library folder go to Quarantine. Copying a big torrent across drives can take a while.
+                </div>
+            }
         }
 
         @if (_moveNote is not null)
@@ -589,9 +600,11 @@ else
                         {
                             var queued = IsQueued(title);
 
-                            <tr @key="title.FolderPath" class="@(title.CanMove && !queued ? null : "row-disabled")">
+                            var movable = title.CanMove || title.CanMoveWithTorrents;
+
+                            <tr @key="title.FolderPath" class="@(movable && !queued ? null : "row-disabled")">
                                 <SelectableCheckboxCell Checked="_pickedTitles.Contains(title.FolderPath)"
-                                                        Disabled="!title.CanMove || queued"
+                                                        Disabled="!movable || queued"
                                                         OnChanged="picked => Toggle(_pickedTitles, title, picked)" />
                                 <td>
                                     <div class="file-name">@title.Name</div>
@@ -603,6 +616,11 @@ else
                                     @if (queued)
                                     {
                                         <span class="status-muted">Queued</span>
+                                    }
+                                    else if (title.CanMoveWithTorrents)
+                                    {
+                                        <span class="status-ok">Yes, with its torrent</span>
+                                        <div class="cell-note">Still seeding: @_torrentClientName moves the torrent too</div>
                                     }
                                     else if (title.IsSeeding)
                                     {
@@ -762,6 +780,8 @@ else
         SelectedDrive?.Titles
             .Where(title => _kind.Length == 0 || title.Kind == _kind)
             .ToList() ?? [];
+
+    private string _torrentClientName => TorrentClient.Name;
 
     private List<StorageTitle> PickedTitles =>
         SelectedDrive?.Titles.Where(title => _pickedTitles.Contains(title.FolderPath)).ToList() ?? [];
@@ -982,7 +1002,8 @@ else
             }
             else
             {
-                requests.Add(new StorageMoveRequest(title, library.LibraryPath));
+                // A seeding title moves with its torrents; nothing else ever does that.
+                requests.Add(new StorageMoveRequest(title, library.LibraryPath, WithTorrents: title.IsSeeding));
             }
         }
 

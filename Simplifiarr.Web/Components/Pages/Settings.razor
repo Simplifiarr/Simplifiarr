@@ -183,11 +183,50 @@ else
             <div class="toolbar-actions">
                 <button type="button"
                         class="btn btn-secondary btn-sm"
+                        aria-expanded="@_settingUpDrive"
+                        @onclick="() => _settingUpDrive = !_settingUpDrive">
+                    <i class="bi bi-magic" aria-hidden="true"></i> Set up a drive...
+                </button>
+                <button type="button"
+                        class="btn btn-secondary btn-sm"
                         @onclick="AddDrive">
                     <i class="bi bi-plus-lg" aria-hidden="true"></i> Add drive
                 </button>
             </div>
         </div>
+
+        @if (_settingUpDrive)
+        {
+            var free = UnusedDrives();
+
+            <div class="panel mb-3" style="padding: 1rem 1.1rem">
+                <p class="cell-note mt-0">
+                    Makes a drive entry with every folder filled in the usual way: downloads in Torrents (with
+                    SeedOnly, Audiobooks, Music and Comics inside it), and Movies, TV, Books, Audiobooks, Music, Comics
+                    and your custom libraries at the top of the drive. Change any of them, then use Create folder on each
+                    one that isn't there yet. Nothing is saved until you press Save.
+                </p>
+
+                @if (free.Count == 0)
+                {
+                    <div class="cell-note">Every drive Windows can see already has an entry.</div>
+                }
+                else
+                {
+                    <div class="d-flex flex-wrap gap-2 align-items-center">
+                        <label class="form-label mb-0" for="setup-drive">Drive</label>
+                        <select id="setup-drive" class="form-select form-select-sm w-auto" @bind="_setupRoot">
+                            @foreach (var (root, label) in free)
+                            {
+                                <option value="@root">@label</option>
+                            }
+                        </select>
+                        <button type="button" class="btn btn-primary btn-sm" @onclick="SetUpDrive">Fill in its folders</button>
+                        <button type="button" class="btn btn-link btn-sm" @onclick="() => _settingUpDrive = false">Cancel</button>
+                    </div>
+                }
+            </div>
+        }
 
         @if (_settings.DriveProfiles.Count == 0)
         {
@@ -1373,6 +1412,64 @@ else
         {
             _openDrives.Add(profile);
         }
+    }
+
+    private bool _settingUpDrive;
+    private string _setupRoot = string.Empty;
+
+    /// <summary>Drives Windows has ready that no entry uses yet, with their size and label.</summary>
+    private List<(string Root, string Label)> UnusedDrives()
+    {
+        var used =
+            _settings!.DriveProfiles
+                .SelectMany(profile => new[] { profile.DriveRoot, profile.DownloadPath, profile.MovieLibraryPath, profile.TvLibraryPath })
+                .Where(path => !string.IsNullOrWhiteSpace(path))
+                .Select(path => Path.GetPathRoot(path) ?? string.Empty)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var drives = new List<(string, string)>();
+
+        foreach (var drive in DriveInfo.GetDrives())
+        {
+            try
+            {
+                if (!drive.IsReady || drive.DriveType is not (DriveType.Fixed or DriveType.Removable or DriveType.Network) || used.Contains(drive.Name))
+                {
+                    continue;
+                }
+
+                var label = string.IsNullOrWhiteSpace(drive.VolumeLabel) ? string.Empty : $" {drive.VolumeLabel}";
+
+                drives.Add((drive.Name, $"{drive.Name}{label} ({SizeFormatter.FormatBytes(drive.AvailableFreeSpace)} free of {SizeFormatter.FormatBytes(drive.TotalSize)})"));
+            }
+            catch (IOException)
+            {
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
+        }
+
+        if (drives.Count > 0 && !drives.Any(drive => drive.Item1 == _setupRoot))
+        {
+            _setupRoot = drives[0].Item1;
+        }
+
+        return drives;
+    }
+
+    private void SetUpDrive()
+    {
+        if (_settings is null || string.IsNullOrWhiteSpace(_setupRoot))
+        {
+            return;
+        }
+
+        var profile = DriveSetup.NewDrive(_setupRoot, _settings.CustomLibraries);
+
+        _settings.DriveProfiles.Add(profile);
+        _openDrives.Add(profile);
+        _settingUpDrive = false;
     }
 
     private void AddDrive()

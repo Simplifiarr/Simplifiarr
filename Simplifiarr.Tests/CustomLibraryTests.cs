@@ -80,6 +80,25 @@ public class CustomLibraryTests : TempFolderTest
     }
 
     [TestMethod]
+    public void A_new_drive_gets_every_folder_filled_in_custom_libraries_too()
+    {
+        var drive = DriveSetup.NewDrive(@"Q:\", [Holiday, Clips, new CustomLibrary { Id = "odd", Name = "What?Ifs" }]);
+
+        Assert.AreEqual("Q Drive", drive.Name);
+        Assert.AreEqual(@"Q:\", drive.DriveRoot);
+        Assert.AreEqual(@"Q:\Torrents", drive.DownloadPath);
+        Assert.AreEqual(@"Q:\Torrents\SeedOnly", drive.SeedOnlyPath);
+        Assert.AreEqual(@"Q:\Movies", drive.MovieLibraryPath);
+        Assert.AreEqual(@"Q:\Torrents\Music", drive.MusicDownloadPath);
+        Assert.AreEqual(string.Empty, drive.MovieDownloadPath, "Movies are found in the main downloads folder.");
+        Assert.AreEqual(@"Q:\Holiday", drive.CustomFolders["holiday"].LibraryPath);
+        Assert.AreEqual(@"Q:\Torrents\Music videos", drive.CustomFolders["clips"].DownloadPath);
+        Assert.AreEqual(@"Q:\WhatIfs", drive.CustomFolders["odd"].LibraryPath, "Characters a folder can't have are left out.");
+
+        Assert.HasCount(17, DriveSetup.FoldersOf(drive).ToList(), "11 standard folders, and 2 for each custom library.");
+    }
+
+    [TestMethod]
     public void Pages_list_the_real_drives_and_a_drives_scan_covers_its_custom_libraries()
     {
         var settings = Settings();

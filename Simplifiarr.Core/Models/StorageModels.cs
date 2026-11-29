@@ -55,6 +55,15 @@ public sealed class StorageTitle
         !IsSeeding &&
         !StaysForNewEpisodes &&
         Kind is StorageKinds.Movies or StorageKinds.Tv;
+
+    /// <summary>
+    /// Still seeding, but can move with its torrents: the torrent client
+    /// moves them, and the library is linked to them on the new drive.
+    /// </summary>
+    public bool CanMoveWithTorrents =>
+        IsSeeding &&
+        !StaysForNewEpisodes &&
+        Kind is StorageKinds.Movies or StorageKinds.Tv;
 }
 
 /// <summary>

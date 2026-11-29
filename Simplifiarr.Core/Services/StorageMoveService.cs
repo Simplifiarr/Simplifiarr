@@ -7,7 +7,8 @@ namespace Simplifiarr.Core.Services;
 /// <summary>One title waiting to move, or moving.</summary>
 public sealed record StorageMoveRequest(
     StorageTitle Title,
-    string ToLibraryPath);
+    string ToLibraryPath,
+    bool WithTorrents = false);
 
 public sealed record StorageMoveResult(
     StorageMoveRequest Request,
@@ -63,7 +64,7 @@ public interface IStorageMoveService
     Task<StorageMoveResult> DeleteAsync(StorageTitle title, int seerrMediaId);
 }
 
-public class StorageMoveService : IStorageMoveService
+public partial class StorageMoveService : IStorageMoveService
 {
     // Kept free on the destination on top of the title itself.
     private const long SpareBytes = 2L * 1024 * 1024 * 1024;
@@ -450,6 +451,12 @@ public class StorageMoveService : IStorageMoveService
     /// <summary>Moves one title. Never leaves it in two half-places.</summary>
     public async Task<StorageMoveResult> MoveAsync(StorageMoveRequest request)
     {
+        // A seeding title moves with its torrents (only when someone picks it).
+        if (request.WithTorrents)
+        {
+            return await MoveSeedingAsync(request);
+        }
+
         var title = request.Title;
         var source = Path.TrimEndingDirectorySeparator(title.FolderPath);
         var target = Path.Combine(request.ToLibraryPath, Path.GetFileName(source));
