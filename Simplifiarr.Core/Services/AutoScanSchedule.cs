@@ -67,6 +67,33 @@ public static class AutoScanSchedule
         }
     }
 
+    /// <summary>
+    /// The items whose turn has come, the one searched longest ago first.
+    /// One never searched is due straight away and goes before the rest;
+    /// otherwise a daily schedule would keep putting it off to tomorrow.
+    /// </summary>
+    /// <param name="lastRunLocal">When each item was last run, or null if never.</param>
+    public static List<string> DueInTurn(
+        IEnumerable<string> items,
+        Func<string, DateTime?> lastRunLocal,
+        AutoScanMode mode,
+        int everyHours,
+        string dailyTime,
+        DateTime nowLocal)
+    {
+        if (mode == AutoScanMode.Off)
+        {
+            return [];
+        }
+
+        return items
+            .Select(item => (Item: item, Last: lastRunLocal(item)))
+            .Where(entry => entry.Last is null || NextRunLocal(mode, everyHours, dailyTime, entry.Last, nowLocal) <= nowLocal)
+            .OrderBy(entry => entry.Last ?? DateTime.MinValue)
+            .Select(entry => entry.Item)
+            .ToList();
+    }
+
     /// <summary>"03:00", "3:00" or "15:30"; null if it isn't a time.</summary>
     public static TimeSpan? ParseTime(string? text)
     {

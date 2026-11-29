@@ -16,6 +16,23 @@ public class AutoScanScheduleTests
         new() { AutoScan = AutoScanMode.Daily, AutoScanDailyTime = time };
 
     [TestMethod]
+    public void Drives_take_turns_longest_since_searched_first_and_a_never_searched_one_is_not_put_off()
+    {
+        var last = new Dictionary<string, DateTime?>
+        {
+            ["A Drive"] = Now.AddHours(-1),
+            ["B Drive"] = Now.AddDays(-3),
+            ["C Drive"] = null,
+            ["D Drive"] = Now.AddDays(-1)
+        };
+
+        var due = AutoScanSchedule.DueInTurn(last.Keys, drive => last[drive], AutoScanMode.Daily, 24, "04:00", Now);
+
+        CollectionAssert.AreEqual(new[] { "C Drive", "B Drive", "D Drive" }, due, "A Drive was searched after 04:00 today.");
+        Assert.IsEmpty(AutoScanSchedule.DueInTurn(last.Keys, drive => last[drive], AutoScanMode.Off, 24, "04:00", Now));
+    }
+
+    [TestMethod]
     public void Off_never_runs()
     {
         Assert.IsNull(AutoScanSchedule.NextRunLocal(new SimplifiarrSettings(), Now.AddDays(-30), Now));

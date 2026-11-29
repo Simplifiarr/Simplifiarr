@@ -167,7 +167,18 @@ public sealed class AutoScanService : BackgroundService
                 .Select(profile => profile.Name)
                 .ToList();
 
-        foreach (var drive in drives)
+        // Longest since its last search goes first, so a drive at the end
+        // of the list isn't left out when the earlier ones run long.
+        var due =
+            AutoScanSchedule.DueInTurn(
+                drives,
+                LastSizeReductionLocal,
+                settings.SizeReductionAuto,
+                settings.SizeReductionEveryHours,
+                settings.SizeReductionDailyTime,
+                DateTime.Now);
+
+        foreach (var drive in due)
         {
             if (stoppingToken.IsCancellationRequested ||
                 _scans.Progress.IsRunning || _crossSeed.IsScanning || _sizeReduction.IsSearching)
@@ -175,34 +186,22 @@ public sealed class AutoScanService : BackgroundService
                 return;
             }
 
-            var lastSearch = _sizeReduction.GetLastSearchUtc(drive)?.ToLocalTime();
-
-            if (_sizeReductionAttempts.TryGetValue(drive, out var attempt) && (lastSearch is null || attempt > lastSearch))
-            {
-                lastSearch = attempt;
-            }
-
-            var now = DateTime.Now;
-
-            var next =
-                AutoScanSchedule.NextRunLocal(
-                    settings.SizeReductionAuto,
-                    settings.SizeReductionEveryHours,
-                    settings.SizeReductionDailyTime,
-                    lastSearch,
-                    now);
-
-            if (next is null || next > now)
-            {
-                continue;
-            }
-
-            _sizeReductionAttempts[drive] = now;
+            _sizeReductionAttempts[drive] = DateTime.Now;
 
             AppLog.Info($"Automatic Size Reduction search started for {drive}.");
 
             await _sizeReduction.SearchAsync(drive).WaitAsync(stoppingToken);
         }
+    }
+
+    /// <summary>The later of a drive's last saved search and the last one this service started.</summary>
+    private DateTime? LastSizeReductionLocal(string drive)
+    {
+        var lastSearch = _sizeReduction.GetLastSearchUtc(drive)?.ToLocalTime();
+
+        return _sizeReductionAttempts.TryGetValue(drive, out var attempt) && (lastSearch is null || attempt > lastSearch)
+            ? attempt
+            : lastSearch;
     }
 
     /// <summary>
