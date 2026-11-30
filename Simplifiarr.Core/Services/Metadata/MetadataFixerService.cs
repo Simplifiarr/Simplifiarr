@@ -16,6 +16,12 @@ public sealed class MetadataScanState
     /// <summary>Items that need nothing: every field they should have, they have.</summary>
     public int Complete { get; set; }
 
+    /// <summary>Albums whose tracks are all seeding: their tags can't change without breaking the torrent.</summary>
+    public int Seeding { get; set; }
+
+    /// <summary>What it's doing before it starts counting ("Reading tags: 1,200 of 8,000").</summary>
+    public string? Status { get; set; }
+
     public List<MetadataReview> Reviews { get; set; } = [];
 
     public string? Error { get; set; }
@@ -66,7 +72,7 @@ public interface IMetadataFixerService
     Task<(bool Done, string Message)> MoveToMoviesAsync(MetadataReview review);
 }
 
-public class MetadataFixerService : IMetadataFixerService
+public partial class MetadataFixerService : IMetadataFixerService
 {
     private const int LookupsAtOnce = 4;
     /// <summary>Changes kept to undo, per tab: a big TV batch doesn't push out the films'.</summary>
@@ -78,6 +84,8 @@ public class MetadataFixerService : IMetadataFixerService
     private readonly HttpClient _httpClient;
     private readonly IReadOnlyList<IMetadataSource> _sources;
     private readonly ITorrentClient? _torrents;
+    private readonly IMusicBrainzClient? _musicBrainz;
+    private readonly string _musicTagCache;
     private readonly string _lockedFile;
     private readonly string _undoFile;
     private readonly string _undoFolder;
@@ -95,9 +103,11 @@ public class MetadataFixerService : IMetadataFixerService
         HttpClient httpClient,
         IEnumerable<IMetadataSource> sources,
         string? dataFolder = null,
-        ITorrentClient? torrents = null)
+        ITorrentClient? torrents = null,
+        IMusicBrainzClient? musicBrainz = null)
     {
         _torrents = torrents;
+        _musicBrainz = musicBrainz;
         _jellyfin = jellyfin;
         _settings = settings;
         _history = history;
@@ -107,6 +117,9 @@ public class MetadataFixerService : IMetadataFixerService
         var folder = dataFolder ?? AppPaths.DataDirectory;
 
         _lockedFile = Path.Combine(folder, "metadata-locked.json");
+
+        // Shared with Music cleanup, so a track is read once for both.
+        _musicTagCache = Path.Combine(folder, "music-tags.json");
         _undoFile = Path.Combine(folder, "metadata-undo.json");
         _undoFolder = Path.Combine(folder, "metadata-undo");
     }
@@ -134,6 +147,8 @@ public class MetadataFixerService : IMetadataFixerService
         state.Done = 0;
         state.Total = 0;
         state.Complete = 0;
+        state.Seeding = 0;
+        state.Status = null;
         state.Reviews = [];
         Changed?.Invoke();
 
@@ -157,6 +172,14 @@ public class MetadataFixerService : IMetadataFixerService
 
             var rules = settings.MetadataRules.For(kind);
             var locked = Locked(kind);
+
+            if (kind == MetadataKind.Music)
+            {
+                state.Reviews = await ScanMusicAsync(state, settings, rules, locked, cancellationToken);
+                state.FinishedUtc = DateTime.UtcNow;
+
+                return;
+            }
 
             var items =
                 (await ItemsAsync(kind))
@@ -286,6 +309,7 @@ public class MetadataFixerService : IMetadataFixerService
         finally
         {
             state.Running = false;
+            state.Status = null;
             Changed?.Invoke();
         }
     }
@@ -619,6 +643,11 @@ public class MetadataFixerService : IMetadataFixerService
 
     public async Task<MetadataReview> RecheckAsync(MetadataKind kind, string itemId, string? chosenId)
     {
+        if (kind == MetadataKind.Music)
+        {
+            return await RecheckMusicAsync(itemId, chosenId);
+        }
+
         var settings = await _settings.GetSettingsAsync();
         var item = await ItemAsync(itemId, kind) ?? throw new InvalidOperationException("Jellyfin doesn't have this item any more.");
         var rules = settings.MetadataRules.For(kind);
@@ -821,9 +850,12 @@ public class MetadataFixerService : IMetadataFixerService
                 continue;
             }
 
-            var (undo, itemProblems) = await ApplyOneAsync(kind, review.Item, changes);
+            var (undo, itemProblems) =
+                kind == MetadataKind.Music
+                    ? await ApplyMusicAsync(review, changes)
+                    : await ApplyOneAsync(kind, review.Item, changes);
 
-            if (undo.Files.Count > 0 || undo.ServerItemJson is not null || undo.ServerImages.Count > 0)
+            if (undo.Files.Count > 0 || undo.ServerItemJson is not null || undo.ServerImages.Count > 0 || undo.Tags.Count > 0)
             {
                 await SaveUndoAsync(undo);
             }
@@ -863,7 +895,10 @@ public class MetadataFixerService : IMetadataFixerService
                         FoundAs = review.FoundAs,
                         Link = review.Link,
                         MatchSource = review.MatchSource,
-                        Changes = left
+                        Changes = left,
+                        Problem = review.Problem,
+                        Found = review.Found,
+                        Album = review.Album
                     });
                 }
             }
@@ -1049,6 +1084,8 @@ public class MetadataFixerService : IMetadataFixerService
         }
 
         var problems = new List<string>();
+
+        await UndoTagsAsync(undo, problems);
 
         // A film moved to Movies goes back into the show's folder.
         foreach (var move in undo.Moves)

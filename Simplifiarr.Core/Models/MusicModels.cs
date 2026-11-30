@@ -11,8 +11,37 @@ public sealed class MusicTags
     public int? Disc { get; set; }
     public string? Year { get; set; }
 
+    /// <summary>Its genres as one value, "Rock; Pop" when there are several.</summary>
+    public string? Genre { get; set; }
+
+    /// <summary>MusicBrainz's ids, written the way MusicBrainz Picard writes them so Jellyfin and Lidarr match exactly.</summary>
+    public string? MbAlbumId { get; set; }
+    public string? MbReleaseGroupId { get; set; }
+    public string? MbAlbumArtistId { get; set; }
+    public string? MbArtistId { get; set; }
+    public string? MbRecordingId { get; set; }
+    public string? MbReleaseTrackId { get; set; }
+
     /// <summary>Why the file couldn't be read as what its extension says; null when fine.</summary>
     public string? Problem { get; set; }
+
+    public MusicTags Copy() => (MusicTags)MemberwiseClone();
+}
+
+/// <summary>Which of a track's tags a write sets.</summary>
+[Flags]
+public enum MusicTagParts
+{
+    None = 0,
+    Title = 1,
+    Artist = 2,
+    AlbumArtist = 4,
+    Album = 8,
+    Track = 16,
+    Disc = 32,
+    Year = 64,
+    Genre = 128,
+    Ids = 256
 }
 
 /// <summary>One audio file in a music library.</summary>

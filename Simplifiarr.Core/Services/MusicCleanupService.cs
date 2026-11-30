@@ -52,7 +52,7 @@ public sealed class MusicCleanupService : IMusicCleanupService
     private readonly SemaphoreSlim _busy = new(1, 1);
     private volatile bool _stop;
 
-    private static string CacheFile => Path.Combine(AppPaths.DataDirectory, "music-tags.json");
+    public static string CacheFile => Path.Combine(AppPaths.DataDirectory, "music-tags.json");
 
     public MusicCleanupService(ISettingsService settings, IQuarantineService quarantine, IHistoryService history, IMusicBrainzClient? musicBrainz = null, ITorrentClient? torrents = null)
     {
@@ -75,36 +75,7 @@ public sealed class MusicCleanupService : IMusicCleanupService
             return [];
         }
 
-        // The album and artist the tracks agree on most; the folder names when there are no tags.
-        string? Most(Func<MusicTrack, string?> pick) =>
-            tracks.Select(pick).Where(value => value is not null).GroupBy(value => value!, StringComparer.OrdinalIgnoreCase).OrderByDescending(group => group.Count()).FirstOrDefault()?.Key;
-
-        var album = Most(track => track.Tags.Album) ?? Path.GetFileName(albumFolder);
-        var artist = Most(track => track.Tags.AlbumArtist) ?? Most(track => track.Tags.Artist) ?? Path.GetFileName(Path.GetDirectoryName(albumFolder)) ?? string.Empty;
-
-        var year = Most(track => track.Tags.Year);
-
-        // "Album (Remastered) (Deluxe Edition)" is listed as "Album": only
-        // brackets at the end are editions, "(Something)" at the
-        // start is part of the name.
-        var plain = MusicAnalyzer.WithoutEdition(album);
-
-        var releases = await _musicBrainz.FindReleasesAsync(artist, album, tracks.Count, year);
-
-        if (plain != album)
-        {
-            releases = releases.Concat(await _musicBrainz.FindReleasesAsync(artist, plain, tracks.Count, year)).DistinctBy(release => release.Id).ToList();
-        }
-
-        return releases
-            // Only releases of this album, whatever edition; never another album by the same artist.
-            .Where(release => MusicAnalyzer.NameMatches(release.Title, plain) || MusicAnalyzer.NameMatches(plain, release.Title))
-            .Select(release => MusicBrainzMatcher.Match(tracks, release))
-            // At least a third of the folder must be on it to be worth showing.
-            .Where(match => match.Tracks.Count * 3 >= tracks.Count)
-            .OrderByDescending(match => match.Score)
-            .Take(4)
-            .ToList();
+        return await MusicAlbumLookup.FindAsync(_musicBrainz, tracks, albumFolder);
     }
 
     public async Task<string> WriteTagsAsync(string albumFolder, MusicMatch match)
@@ -172,13 +143,6 @@ public sealed class MusicCleanupService : IMusicCleanupService
 
     public void Stop() => _stop = true;
 
-    private sealed class CachedTags
-    {
-        public long Size { get; set; }
-        public DateTime WriteUtc { get; set; }
-        public MusicTags Tags { get; set; } = new();
-    }
-
     public async Task ScanAsync()
     {
         if (!await _busy.WaitAsync(0))
@@ -213,9 +177,6 @@ public sealed class MusicCleanupService : IMusicCleanupService
 
     private void Scan(List<string> roots, MusicScanResult result)
     {
-        var cache = JsonFileStore.Load<Dictionary<string, CachedTags>>(CacheFile) ?? new(StringComparer.OrdinalIgnoreCase);
-        var fresh = new Dictionary<string, CachedTags>(StringComparer.OrdinalIgnoreCase);
-
         var tracks = new List<MusicTrack>();
         var others = new List<string>();
         var empty = new List<string>();
@@ -246,21 +207,16 @@ public sealed class MusicCleanupService : IMusicCleanupService
         }
 
         var audio = files.Where(entry => MusicFormats.IsAudio(entry.File.Extension)).ToList();
-        var done = 0;
+
+        var read =
+            MusicTagCache.Read(
+                CacheFile,
+                audio.Select(entry => entry.File).ToList(),
+                (done, total) => Report($"Reading tags: {done:N0} of {total:N0}"));
 
         foreach (var (root, file) in audio)
         {
-            if (++done % 200 == 0)
-            {
-                Report($"Reading tags: {done:N0} of {audio.Count:N0}");
-            }
-
-            var tags =
-                cache.TryGetValue(file.FullName, out var cached) && cached.Size == file.Length && cached.WriteUtc == file.LastWriteTimeUtc
-                    ? cached.Tags
-                    : MusicTagReader.Read(file.FullName);
-
-            fresh[file.FullName] = new CachedTags { Size = file.Length, WriteUtc = file.LastWriteTimeUtc, Tags = tags };
+            var tags = read[file.FullName];
 
             tracks.Add(
                 new MusicTrack
@@ -290,8 +246,6 @@ public sealed class MusicCleanupService : IMusicCleanupService
         }
 
         roots = effective.Values.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-
-        JsonFileStore.Save(CacheFile, fresh);
 
         Report("Looking for problems");
 

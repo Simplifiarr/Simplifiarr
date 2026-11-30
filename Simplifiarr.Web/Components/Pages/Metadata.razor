@@ -82,7 +82,14 @@ else if (_settings is not null)
                     <input class="form-check-input" type="radio" name="overwrite" checked="@rules.Overwrite" @onchange="() => SetOverwriteAsync(true)" />
                     <span>Also replace values that differ from the source.</span>
                 </label>
-                <div class="cell-note">Pictures are only added where there's none. To swap one, use <a href="posters">Posters</a>.</div>
+                @if (_kind == MetadataKind.Music)
+                {
+                    <div class="cell-note">Tags are written into the tracks themselves. Seeding tracks are never changed: the torrent would break. MusicBrainz IDs can't be written to M4A files.</div>
+                }
+                else
+                {
+                    <div class="cell-note">Pictures are only added where there's none. To swap one, use <a href="posters">Posters</a>.</div>
+                }
             </fieldset>
 
             <fieldset>
@@ -129,7 +136,7 @@ else if (_settings is not null)
         <div class="toolbar-summary">
             @if (state.Running)
             {
-                <span role="status"><i class="bi bi-hourglass-split" aria-hidden="true"></i> Checked @state.Done of @state.Total</span>
+                <span role="status"><i class="bi bi-hourglass-split" aria-hidden="true"></i> @(state.Status ?? $"Checked {state.Done:N0} of {state.Total:N0}")</span>
             }
             else if (state.FinishedUtc is { } finished)
             {
@@ -138,6 +145,10 @@ else if (_settings is not null)
                     @if (state.Reviews.Count(review => review.Film is not null) is > 0 and var films)
                     {
                         <text> · @Count(films, "film") in show folders</text>
+                    }
+                    @if (state.Seeding > 0)
+                    {
+                        <text> · @Count(state.Seeding, "album") seeding, left alone</text>
                     }
                     <span class="cell-note">· checked @finished.ToLocalTime().ToString("h:mm tt")</span>
                 </span>
@@ -200,7 +211,7 @@ else if (_settings is not null)
             <div class="toolbar-actions">
                 @if (_confirm is { } confirm)
                 {
-                    <span class="cell-note">Writes .nfo files and pictures beside @Count(confirm.Count, _kind == MetadataKind.Tv ? "show or episode" : "title", _kind == MetadataKind.Tv ? "shows and episodes" : null) and updates Jellyfin.</span>
+                    <span class="cell-note">@ApplyNote(confirm.Count)</span>
                     <button type="button" class="btn btn-primary btn-sm" disabled="@_applying" @onclick="() => ApplyAsync(confirm)">
                         @(_applying ? "Applying..." : "Yes, apply")
                     </button>
@@ -327,7 +338,7 @@ else if (_settings is not null)
     {
         <section class="section">
             <h2 class="section-title">Recent changes</h2>
-            <p class="cell-note">Undo puts the .nfo, the pictures and Jellyfin back as they were before.</p>
+            <p class="cell-note">@(_kind == MetadataKind.Music ? "Undo puts the tracks' tags back as they were before." : "Undo puts the .nfo, the pictures and Jellyfin back as they were before.")</p>
             <div class="table-scroll">
                 <table class="table">
                     <tbody>
@@ -575,8 +586,11 @@ else if (_settings is not null)
 
     private async Task ChooseAsync(string itemId)
     {
-        // A pasted address works as well as the bare id.
-        var id = System.Text.RegularExpressions.Regex.Match(_chosenId ?? string.Empty, @"(\d+)").Groups[1].Value;
+        // A pasted address works as well as the bare id. MusicBrainz's ids are long ones (GUIDs).
+        var id =
+            _kind == MetadataKind.Music
+                ? System.Text.RegularExpressions.Regex.Match(_chosenId ?? string.Empty, @"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}").Value
+                : System.Text.RegularExpressions.Regex.Match(_chosenId ?? string.Empty, @"(\d+)").Groups[1].Value;
 
         if (id.Length == 0)
         {
@@ -845,7 +859,7 @@ else if (_settings is not null)
         @if (_choosing == item.Id)
         {
             <form class="d-flex flex-wrap gap-2 align-items-center metadata-choose" @onsubmit="() => ChooseAsync(item.Id)">
-                <label class="cell-note" for="@($"choose-{item.Id}")">@FirstMatcher id, or its page's address:</label>
+                <label class="cell-note" for="@($"choose-{item.Id}")">@FirstMatcher @(_kind == MetadataKind.Music ? "release id" : "id"), or its page's address:</label>
                 <input id="@($"choose-{item.Id}")" class="form-control form-control-sm" style="max-width: 22rem" @bind="_chosenId" placeholder="@ChoosePlaceholder" />
                 <button type="submit" class="btn btn-secondary btn-sm" disabled="@(string.IsNullOrWhiteSpace(_chosenId) || _rechecking)">
                     @(_rechecking ? "Looking..." : "Use this")
@@ -897,6 +911,7 @@ else if (_settings is not null)
     private string ChoosePlaceholder =>
         FirstMatcher switch
         {
+            _ when _kind == MetadataKind.Music => "https://musicbrainz.org/release/...",
             "TVDB" => "81189",
             _ when _kind == MetadataKind.Tv => "1396 or https://www.themoviedb.org/tv/1396",
             _ => "603 or https://www.themoviedb.org/movie/603"
@@ -929,6 +944,19 @@ else if (_settings is not null)
                 @string.Join(", ", names.Take(6))@(names.Count > 6 ? $" and {names.Count - 6} more" : null)
             </span>
         }
+        else if (field is MetadataFields.TrackTitles or MetadataFields.TrackArtists or MetadataFields.TrackNumbers)
+        {
+            <span class="metadata-lines">
+                @foreach (var line in values.Take(TrackLines))
+                {
+                    <span class="d-block">@line</span>
+                }
+                @if (values.Count > TrackLines)
+                {
+                    <span class="d-block cell-note">and @(values.Count - TrackLines) more</span>
+                }
+            </span>
+        }
         else if (field == MetadataFields.Ids)
         {
             <span>@string.Join(" · ", values.Select(value => value.Replace(MetadataFields.IdSeparator, ' ')))</span>
@@ -951,6 +979,7 @@ else if (_settings is not null)
     private string SearchLink(MetadataItem item) =>
         (_kind, FirstMatcher) switch
         {
+            (MetadataKind.Music, _) => $"https://musicbrainz.org/search?type=release&query={Uri.EscapeDataString(item.Name.Replace(" - ", " "))}",
             (MetadataKind.Tv, "TVDB") => $"https://thetvdb.com/search?query={Uri.EscapeDataString(item.Name)}",
             (MetadataKind.Tv, _) => $"https://www.themoviedb.org/search/tv?query={Uri.EscapeDataString(item.Name + (item.Year is { } year ? $" y:{year}" : string.Empty))}",
             _ => $"https://www.themoviedb.org/search/movie?query={Uri.EscapeDataString(item.Name + (item.Year is { } year ? $" y:{year}" : string.Empty))}"
@@ -971,9 +1000,17 @@ else if (_settings is not null)
             : $"Add a {string.Join(" or ", names)} API key in Settings, under Connections.";
     }
 
-    private string Noun => _kind == MetadataKind.Tv ? "show or episode" : "title";
+    private string Noun => _kind switch { MetadataKind.Tv => "show or episode", MetadataKind.Music => "album", _ => "title" };
 
     private string? Nouns => _kind == MetadataKind.Tv ? "shows and episodes" : null;
+
+    /// <summary>An album's track list shows this many tracks before "and N more".</summary>
+    private const int TrackLines = 30;
+
+    private string ApplyNote(int count) =>
+        _kind == MetadataKind.Music
+            ? $"Writes the tags into the tracks of {Count(count, "album")} (seeding tracks are left alone) and tells Jellyfin."
+            : $"Writes .nfo files and pictures beside {Count(count, Noun, Nouns)} and updates Jellyfin.";
 
     private static string Count(int count, string noun, string? plural = null) =>
         count == 1 ? $"{count} {noun}" : $"{count} {plural ?? noun + "s"}";

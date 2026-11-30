@@ -223,7 +223,7 @@ public class MusicAnalyzerTests
 [TestClass]
 public class MusicFileTests : TempFolderTest
 {
-    private static byte[] Flac(params string[] comments)
+    internal static byte[] Flac(params string[] comments)
     {
         var vorbis = new MemoryStream();
         var vendor = Encoding.UTF8.GetBytes("test");
@@ -254,7 +254,7 @@ public class MusicFileTests : TempFolderTest
         return file.ToArray();
     }
 
-    private static byte[] Mp3(params (string Id, string Text)[] frames)
+    internal static byte[] Mp3(params (string Id, string Text)[] frames)
     {
         var body = new MemoryStream();
 

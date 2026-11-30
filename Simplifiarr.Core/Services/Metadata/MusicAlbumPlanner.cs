@@ -1,0 +1,348 @@
+using Simplifiarr.Core.Models;
+using Simplifiarr.Core.Utilities;
+
+namespace Simplifiarr.Core.Services.Metadata;
+
+/// <summary>
+/// Decides what would change on an album's tracks from a MusicBrainz
+/// release: for each field the Music tab leaves on, the tracks that lack it
+/// (or, when the tab overwrites, that differ). Pure: nothing is read or written.
+/// </summary>
+public static class MusicAlbumPlanner
+{
+    public const string SourceName = "MusicBrainz";
+
+    /// <summary>The tags a field writes.</summary>
+    public static MusicTagParts Parts(string field) =>
+        field switch
+        {
+            MetadataFields.Title => MusicTagParts.Album,
+            MetadataFields.AlbumArtist => MusicTagParts.AlbumArtist,
+            MetadataFields.Year => MusicTagParts.Year,
+            MetadataFields.Genres => MusicTagParts.Genre,
+            MetadataFields.TrackTitles => MusicTagParts.Title,
+            MetadataFields.TrackArtists => MusicTagParts.Artist,
+            MetadataFields.TrackNumbers => MusicTagParts.Track | MusicTagParts.Disc,
+            MetadataFields.Ids => MusicTagParts.Ids,
+            _ => MusicTagParts.None
+        };
+
+    public static MusicTagParts Parts(IEnumerable<string> fields) =>
+        fields.Aggregate(MusicTagParts.None, (parts, field) => parts | Parts(field));
+
+    /// <summary>Copies these tags from one set to another.</summary>
+    public static void Take(MusicTags target, MusicTags source, MusicTagParts parts)
+    {
+        if (parts.HasFlag(MusicTagParts.Title)) target.Title = source.Title;
+        if (parts.HasFlag(MusicTagParts.Artist)) target.Artist = source.Artist;
+        if (parts.HasFlag(MusicTagParts.AlbumArtist)) target.AlbumArtist = source.AlbumArtist;
+        if (parts.HasFlag(MusicTagParts.Album)) target.Album = source.Album;
+        if (parts.HasFlag(MusicTagParts.Track)) target.Track = source.Track;
+        if (parts.HasFlag(MusicTagParts.Disc)) target.Disc = source.Disc;
+        if (parts.HasFlag(MusicTagParts.Year)) target.Year = source.Year;
+        if (parts.HasFlag(MusicTagParts.Genre)) target.Genre = source.Genre;
+
+        if (parts.HasFlag(MusicTagParts.Ids))
+        {
+            foreach (var id in MusicIdTags.All)
+            {
+                id.Set(target, id.Get(source));
+            }
+        }
+    }
+
+    /// <summary>A track that lacks this field (ids: only where they can be written).</summary>
+    public static bool Blank(MusicTrack track, string field) =>
+        field switch
+        {
+            MetadataFields.Title => track.Tags.Album is null,
+            MetadataFields.AlbumArtist => track.Tags.AlbumArtist is null,
+            MetadataFields.Year => track.Tags.Year is null,
+            MetadataFields.Genres => track.Tags.Genre is null,
+            MetadataFields.TrackTitles => track.Tags.Title is null,
+            MetadataFields.TrackArtists => track.Tags.Artist is null,
+            MetadataFields.TrackNumbers => track.Tags.Track is null,
+            MetadataFields.Ids => MusicIdTags.CanWrite(track.Extension) && track.Tags.MbAlbumId is null,
+            _ => false
+        };
+
+    /// <summary>
+    /// The fields worth looking the album up for: on, and missing on a
+    /// track that can be written (any of them, when the tab overwrites).
+    /// </summary>
+    public static IReadOnlyList<string> Needed(IReadOnlyList<MusicTrack> writable, MetadataKindRules rules) =>
+        writable.Count == 0
+            ? []
+            : MetadataFields.Album
+                .Select(field => field.Key)
+                .Where(rules.IsOn)
+                .Where(field => rules.Overwrite || writable.Any(track => Blank(track, field)))
+                .ToList();
+
+    /// <summary>The album as the review list shows it; its folder is its id.</summary>
+    public static MetadataItem Item(string folder, IReadOnlyList<MusicTrack> tracks)
+    {
+        var (artist, album, year) = MusicAlbumLookup.Guess(tracks, folder);
+
+        List<string> Distinct(Func<MusicTags, string?> pick) =>
+            tracks.Select(track => pick(track.Tags)).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+        return new MetadataItem
+        {
+            Id = folder,
+            Kind = MetadataKind.Music,
+            Name = artist.Length > 0 ? $"{artist} - {album}" : album,
+            Year = int.TryParse(year, out var number) ? number : null,
+            Path = folder,
+            Current = new Dictionary<string, List<string>>
+            {
+                [MetadataFields.Title] = Distinct(tags => tags.Album),
+                [MetadataFields.AlbumArtist] = Distinct(tags => tags.AlbumArtist),
+                [MetadataFields.Year] = Distinct(tags => tags.Year),
+                [MetadataFields.Genres] = Distinct(tags => tags.Genre),
+                [MetadataFields.Ids] = Distinct(tags => tags.MbAlbumId).Select(id => MetadataIds.Make("release", id)).ToList()
+            }
+        };
+    }
+
+    /// <summary>
+    /// What would change on the album. <paramref name="unwritable"/>: tracks
+    /// that are seeding (or can't be written), left as they are.
+    /// <paramref name="byId"/>: the release was found by an id the tracks
+    /// (or someone) gave, not by searching.
+    /// </summary>
+    public static MetadataReview Plan(
+        MetadataItem item,
+        IReadOnlyList<MusicTrack> tracks,
+        IReadOnlySet<string> unwritable,
+        MusicMatch? match,
+        IReadOnlyList<string> genres,
+        MetadataKindRules rules,
+        bool byId)
+    {
+        if (match is null)
+        {
+            return new MetadataReview { Item = item, Match = MetadataMatch.None };
+        }
+
+        var release = match.Release;
+        var foundAs = FoundAs(release);
+
+        if (!match.FitsWholeFolder)
+        {
+            return new MetadataReview
+            {
+                Item = item,
+                Match = MetadataMatch.Unsure,
+                FoundAs = foundAs,
+                Link = release.Url,
+                MatchSource = SourceName,
+                Problem = $"Only {match.Tracks.Count} of its {tracks.Count} tracks are on this release, so nothing would be changed. Pick the right release with Not this one."
+            };
+        }
+
+        var byPath = tracks.ToDictionary(track => track.Path, StringComparer.OrdinalIgnoreCase);
+        var genre = genres.Count > 0 ? string.Join("; ", genres) : null;
+        var planned = new List<MetadataAlbumTrack>();
+
+        foreach (var proposal in match.Tracks)
+        {
+            if (unwritable.Contains(proposal.Path) || !byPath.TryGetValue(proposal.Path, out var track))
+            {
+                continue;
+            }
+
+            var proposed = proposal.NewTags.Copy();
+            proposed.Genre = genre;
+
+            if (!MusicIdTags.CanWrite(track.Extension))
+            {
+                foreach (var id in MusicIdTags.All)
+                {
+                    id.Set(proposed, null);
+                }
+            }
+
+            var fields =
+                MetadataFields.Album
+                    .Select(field => field.Key)
+                    .Where(rules.IsOn)
+                    .Where(field => Changes(track, proposed, field, rules.Overwrite))
+                    .ToList();
+
+            if (fields.Count > 0)
+            {
+                planned.Add(new MetadataAlbumTrack(track.Path, track.Tags, proposed, fields));
+            }
+        }
+
+        // In the album's order, so the list reads like its track list.
+        planned = planned.OrderBy(entry => entry.New.Disc ?? 1).ThenBy(entry => entry.New.Track ?? int.MaxValue).ToList();
+
+        var changes = new List<MetadataChange>();
+
+        foreach (var field in MetadataFields.Album.Select(field => field.Key))
+        {
+            var touched = planned.Where(entry => entry.Fields.Contains(field)).ToList();
+
+            if (touched.Count > 0)
+            {
+                var (now, proposedValues) = Rows(field, touched, match.Release.Media.Count > 1);
+                changes.Add(new MetadataChange(field, now, proposedValues, SourceName));
+            }
+        }
+
+        var notes = new List<string>();
+
+        if (unwritable.Count > 0)
+        {
+            notes.Add(unwritable.Count == 1
+                ? "One of its tracks is seeding (or can't be written), so it's left as it is."
+                : $"{unwritable.Count} of its tracks are seeding (or can't be written), so they're left as they are.");
+        }
+
+        var sure = byId || LooksExact(item, tracks, match);
+
+        if (!sure)
+        {
+            notes.Insert(0, "The best of the releases found. Check it's this album and edition.");
+        }
+
+        return new MetadataReview
+        {
+            Item = item,
+            Match = sure ? MetadataMatch.Exact : MetadataMatch.Unsure,
+            FoundAs = foundAs,
+            Link = release.Url,
+            MatchSource = SourceName,
+            Changes = changes,
+            Problem = notes.Count > 0 ? string.Join(" ", notes) : null,
+            Album = new MetadataAlbum(planned)
+        };
+    }
+
+    /// <summary>
+    /// Every track is on the release and found there by its own title, the
+    /// release has no more tracks than the folder, and the album's name
+    /// (and artist, when known) is the release's.
+    /// </summary>
+    private static bool LooksExact(MetadataItem item, IReadOnlyList<MusicTrack> tracks, MusicMatch match)
+    {
+        var (artist, album, _) = MusicAlbumLookup.Guess(tracks, item.Path);
+        var plain = MusicAnalyzer.WithoutEdition(album);
+
+        return match.Unmatched.Count == 0 &&
+               match.Release.TrackCount == tracks.Count &&
+               tracks.All(track => track.Tags.Title is not null) &&
+               (MusicAnalyzer.NameMatches(match.Release.Title, plain) || MusicAnalyzer.NameMatches(plain, match.Release.Title)) &&
+               (artist.Length == 0 || MusicAnalyzer.NameMatches(match.Release.Artist, artist) || MusicAnalyzer.NameMatches(artist, match.Release.Artist));
+    }
+
+    /// <summary>"Artist - Title (2019, GB, CD)": enough to tell editions apart.</summary>
+    public static string FoundAs(MbRelease release)
+    {
+        var details =
+            new[] { release.Year, release.Country, release.Media.FirstOrDefault()?.Format, release.Disambiguation }
+                .Where(detail => !string.IsNullOrWhiteSpace(detail))
+                .ToList();
+
+        return $"{release.Artist} - {release.Title}" + (details.Count > 0 ? $" ({string.Join(", ", details)})" : string.Empty);
+    }
+
+    /// <summary>Whether a field would change on a track.</summary>
+    private static bool Changes(MusicTrack track, MusicTags proposed, string field, bool overwrite)
+    {
+        var now = track.Tags;
+
+        if (field == MetadataFields.Ids)
+        {
+            var ids = MusicIdTags.For(track.Extension).ToList();
+
+            if (ids.Count == 0 || proposed.MbAlbumId is null)
+            {
+                return false;
+            }
+
+            return now.MbAlbumId is null ||
+                   overwrite && ids.Any(id => id.Get(proposed) is { } value && !string.Equals(id.Get(now), value, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (field == MetadataFields.TrackNumbers)
+        {
+            if (proposed.Track is null)
+            {
+                return false;
+            }
+
+            var missing = now.Track is null || proposed.Disc is not null && now.Disc is null;
+
+            return missing || overwrite && (now.Track != proposed.Track || proposed.Disc is not null && now.Disc != proposed.Disc);
+        }
+
+        var (old, value) =
+            field switch
+            {
+                MetadataFields.Title => (now.Album, proposed.Album),
+                MetadataFields.AlbumArtist => (now.AlbumArtist, proposed.AlbumArtist),
+                MetadataFields.Year => (now.Year, proposed.Year),
+                MetadataFields.Genres => (now.Genre, proposed.Genre),
+                MetadataFields.TrackTitles => (now.Title, proposed.Title),
+                MetadataFields.TrackArtists => (now.Artist, proposed.Artist),
+                _ => (null, null)
+            };
+
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return false;
+        }
+
+        if (old is null)
+        {
+            return true;
+        }
+
+        // A change of case is a real correction for names, but genres are compared without it.
+        var comparison = field == MetadataFields.Genres ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+        return overwrite && !string.Equals(old.Trim(), value.Trim(), comparison);
+    }
+
+    /// <summary>The "Now" and "New" a field shows for the tracks it changes.</summary>
+    private static (List<string> Now, List<string> New) Rows(string field, List<MetadataAlbumTrack> tracks, bool multiDisc)
+    {
+        List<string> Album(Func<MusicTags, string?> pick) =>
+            tracks.Select(track => pick(track.Now)).OfType<string>().Distinct(StringComparer.Ordinal).ToList();
+
+        List<string> NewAlbum(Func<MusicTags, string?> pick) =>
+            tracks.Select(track => pick(track.New)).OfType<string>().Distinct(StringComparer.Ordinal).ToList();
+
+        string Number(MusicTags tags) =>
+            tags.Track is not { } number
+                ? "--"
+                : multiDisc && tags.Disc is { } disc ? $"{disc}-{number:00}" : $"{number:00}";
+
+        // Each track's line starts with its new number, so Now and New line up.
+        List<string> Lines(Func<MusicTags, string?> pick, string blank) =>
+            tracks.Select(track => $"{Number(track.New)} {pick(track.Now) ?? blank}").ToList();
+
+        List<string> NewLines(Func<MusicTags, string?> pick) =>
+            tracks.Select(track => $"{Number(track.New)} {pick(track.New)}").ToList();
+
+        return field switch
+        {
+            MetadataFields.Title => (Album(tags => tags.Album), NewAlbum(tags => tags.Album)),
+            MetadataFields.AlbumArtist => (Album(tags => tags.AlbumArtist), NewAlbum(tags => tags.AlbumArtist)),
+            MetadataFields.Year => (Album(tags => tags.Year), NewAlbum(tags => tags.Year)),
+            MetadataFields.Genres => (Album(tags => tags.Genre), NewAlbum(tags => tags.Genre)),
+            MetadataFields.Ids =>
+                (Album(tags => tags.MbAlbumId).Select(id => MetadataIds.Make("release", id)).ToList(),
+                 NewAlbum(tags => tags.MbAlbumId).Select(id => MetadataIds.Make("release", id)).ToList()),
+            MetadataFields.TrackTitles => (Lines(tags => tags.Title, "(no title)"), NewLines(tags => tags.Title)),
+            MetadataFields.TrackArtists => (Lines(tags => tags.Artist, "(no artist)"), NewLines(tags => tags.Artist)),
+            MetadataFields.TrackNumbers =>
+                (tracks.Select(track => $"{Number(track.Now)} {track.New.Title}").ToList(),
+                 tracks.Select(track => $"{Number(track.New)} {track.New.Title}").ToList()),
+            _ => ([], [])
+        };
+    }
+}

@@ -167,9 +167,11 @@ builder.Services.AddSingleton<IMetadataFixerService>(services =>
             new TvdbSource(http),
             new TmdbTvSource(tmdb),
             new FanartTvSource(http),
-            new AniDbSource(http)
+            new AniDbSource(http),
+            new MusicBrainzSource()
         ],
-        torrents: services.GetRequiredService<ITorrentClient>());
+        torrents: services.GetRequiredService<ITorrentClient>(),
+        musicBrainz: services.GetRequiredService<IMusicBrainzClient>());
 });
 
 var app = builder.Build();

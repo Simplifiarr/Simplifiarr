@@ -12,6 +12,9 @@ namespace Simplifiarr.Core.Utilities;
 /// </summary>
 public static class MusicTagReader
 {
+    /// <summary>Goes up when the reader reads more, so tags kept from an older reader are read again.</summary>
+    public const int Version = 2;
+
     private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(15);
 
     // Smaller than this can't hold a second of music.
@@ -124,7 +127,14 @@ public static class MusicTagReader
 
                 if (equals > 0)
                 {
-                    comments.TryAdd(entry[..equals], entry[(equals + 1)..]);
+                    var key = entry[..equals];
+                    var value = entry[(equals + 1)..];
+
+                    // Several genres come as several GENRE comments.
+                    if (!comments.TryAdd(key, value) && key.Equals("GENRE", StringComparison.OrdinalIgnoreCase) && value.Trim().Length > 0)
+                    {
+                        comments[key] += "; " + value.Trim();
+                    }
                 }
             }
         }
@@ -137,16 +147,30 @@ public static class MusicTagReader
     }
 
     private static MusicTags FromVorbis(Dictionary<string, string> tags) =>
-        new()
+        WithIds(
+            new MusicTags
+            {
+                Title = Clean(tags.GetValueOrDefault("TITLE")),
+                Artist = Clean(tags.GetValueOrDefault("ARTIST")),
+                AlbumArtist = Clean(tags.GetValueOrDefault("ALBUMARTIST") ?? tags.GetValueOrDefault("ALBUM ARTIST")),
+                Album = Clean(tags.GetValueOrDefault("ALBUM")),
+                Track = Number(tags.GetValueOrDefault("TRACKNUMBER")),
+                Disc = Number(tags.GetValueOrDefault("DISCNUMBER")),
+                Year = Year(tags.GetValueOrDefault("DATE") ?? tags.GetValueOrDefault("YEAR")),
+                Genre = Clean(tags.GetValueOrDefault("GENRE"))
+            },
+            tags);
+
+    /// <summary>The MusicBrainz ids, under either of their names.</summary>
+    private static MusicTags WithIds(MusicTags tags, IReadOnlyDictionary<string, string> found)
+    {
+        foreach (var id in MusicIdTags.All)
         {
-            Title = Clean(tags.GetValueOrDefault("TITLE")),
-            Artist = Clean(tags.GetValueOrDefault("ARTIST")),
-            AlbumArtist = Clean(tags.GetValueOrDefault("ALBUMARTIST") ?? tags.GetValueOrDefault("ALBUM ARTIST")),
-            Album = Clean(tags.GetValueOrDefault("ALBUM")),
-            Track = Number(tags.GetValueOrDefault("TRACKNUMBER")),
-            Disc = Number(tags.GetValueOrDefault("DISCNUMBER")),
-            Year = Year(tags.GetValueOrDefault("DATE") ?? tags.GetValueOrDefault("YEAR"))
-        };
+            id.Set(tags, Clean(found.GetValueOrDefault(id.Vorbis) ?? found.GetValueOrDefault(id.Named)));
+        }
+
+        return tags;
+    }
 
     // ------------------------------------------------------------------- MP3
 
@@ -181,6 +205,7 @@ public static class MusicTagReader
         var read = stream.Read(data, 0, size);
 
         var frames = new Dictionary<string, string>(StringComparer.Ordinal);
+        var named = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var cursor = 0;
         var idLength = version == 2 ? 3 : 4;
         var headerLength = version == 2 ? 6 : 10;
@@ -215,25 +240,93 @@ public static class MusicTagReader
                 break;
             }
 
-            if (id[0] == 'T')
+            if (id is "TXXX" or "TXX")
+            {
+                // A named text: "MusicBrainz Album Id" and the like.
+                var parts = AllText(data, start, length);
+
+                if (parts.Count >= 2 && parts[0].Length > 0)
+                {
+                    named.TryAdd(parts[0], parts[1]);
+                }
+            }
+            else if (id is "TCON" or "TCO")
+            {
+                frames.TryAdd("TCON", string.Join("; ", AllText(data, start, length).Select(Genre).Where(genre => genre.Length > 0)));
+            }
+            else if (id[0] == 'T')
             {
                 frames.TryAdd(Id3v22To23(id), Text(data, start, length));
+            }
+            else if (id is "UFID" or "UFI")
+            {
+                // MusicBrainz's recording id: "http://musicbrainz.org", a null, then the id.
+                var body = data.AsSpan(start, length);
+                var zero = body.IndexOf((byte)0);
+
+                if (zero > 0 && Encoding.Latin1.GetString(body[..zero]) == "http://musicbrainz.org")
+                {
+                    named.TryAdd("MusicBrainz Track Id", Encoding.ASCII.GetString(body[(zero + 1)..]));
+                }
             }
 
             cursor = start + length;
         }
 
-        return new MusicTags
-        {
-            Title = Clean(frames.GetValueOrDefault("TIT2")),
-            Artist = Clean(frames.GetValueOrDefault("TPE1")),
-            AlbumArtist = Clean(frames.GetValueOrDefault("TPE2")),
-            Album = Clean(frames.GetValueOrDefault("TALB")),
-            Track = Number(frames.GetValueOrDefault("TRCK")),
-            Disc = Number(frames.GetValueOrDefault("TPOS")),
-            Year = Year(frames.GetValueOrDefault("TDRC") ?? frames.GetValueOrDefault("TYER"))
-        };
+        return WithIds(
+            new MusicTags
+            {
+                Title = Clean(frames.GetValueOrDefault("TIT2")),
+                Artist = Clean(frames.GetValueOrDefault("TPE1")),
+                AlbumArtist = Clean(frames.GetValueOrDefault("TPE2")),
+                Album = Clean(frames.GetValueOrDefault("TALB")),
+                Track = Number(frames.GetValueOrDefault("TRCK")),
+                Disc = Number(frames.GetValueOrDefault("TPOS")),
+                Year = Year(frames.GetValueOrDefault("TDRC") ?? frames.GetValueOrDefault("TYER")),
+                Genre = Clean(frames.GetValueOrDefault("TCON"))
+            },
+            named);
     }
+
+    /// <summary>Every value in a text frame: ID3 2.4 keeps several apart with nulls.</summary>
+    private static List<string> AllText(byte[] data, int start, int length)
+    {
+        if (length < 2)
+        {
+            return [];
+        }
+
+        var body = data.AsSpan(start + 1, length - 1);
+
+        var text =
+            data[start] switch
+            {
+                1 => Encoding.Unicode.GetString(body),
+                2 => Encoding.BigEndianUnicode.GetString(body),
+                3 => Encoding.UTF8.GetString(body),
+                _ => Encoding.Latin1.GetString(body)
+            };
+
+        // UTF-16 starts each value with a byte order mark; a big-endian one reads back as U+FFFE.
+        if (data[start] == 1 && body.Length >= 2 && body[0] == 0xFE && body[1] == 0xFF)
+        {
+            text = Encoding.BigEndianUnicode.GetString(body);
+        }
+
+        var parts = text.Split('\0').Select(part => part.Trim('﻿', '￾', ' ')).ToList();
+
+        // A value ends with a null of its own; what follows the last one is nothing.
+        if (parts.Count > 1 && parts[^1].Length == 0)
+        {
+            parts.RemoveAt(parts.Count - 1);
+        }
+
+        return parts;
+    }
+
+    /// <summary>"(17)Rock" or "Rock" is Rock; a bare "(17)" is an old numbered genre, left blank.</summary>
+    private static string Genre(string value) =>
+        System.Text.RegularExpressions.Regex.Replace(value, @"^\(\d+\)", string.Empty).Trim();
 
     private static string Id3v22To23(string id) =>
         id switch
@@ -372,16 +465,19 @@ public static class MusicTagReader
                 }
             }
 
-            return new MusicTags
-            {
-                Title = Clean(tags.GetValueOrDefault("title")),
-                Artist = Clean(tags.GetValueOrDefault("artist")),
-                AlbumArtist = Clean(tags.GetValueOrDefault("album_artist") ?? tags.GetValueOrDefault("albumartist")),
-                Album = Clean(tags.GetValueOrDefault("album")),
-                Track = Number(tags.GetValueOrDefault("track")),
-                Disc = Number(tags.GetValueOrDefault("disc")),
-                Year = Year(tags.GetValueOrDefault("date") ?? tags.GetValueOrDefault("year"))
-            };
+            return WithIds(
+                new MusicTags
+                {
+                    Title = Clean(tags.GetValueOrDefault("title")),
+                    Artist = Clean(tags.GetValueOrDefault("artist")),
+                    AlbumArtist = Clean(tags.GetValueOrDefault("album_artist") ?? tags.GetValueOrDefault("albumartist")),
+                    Album = Clean(tags.GetValueOrDefault("album")),
+                    Track = Number(tags.GetValueOrDefault("track")),
+                    Disc = Number(tags.GetValueOrDefault("disc")),
+                    Year = Year(tags.GetValueOrDefault("date") ?? tags.GetValueOrDefault("year")),
+                    Genre = Clean(tags.GetValueOrDefault("genre"))
+                },
+                tags);
         }
         catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException or JsonException)
         {

@@ -22,8 +22,13 @@ public static class MusicTagWriter
 
     public static bool CanWrite(string extension) => Muxers.ContainsKey(extension);
 
-    /// <summary>Null when the tags were written; otherwise why not (the file is then unchanged).</summary>
-    public static async Task<string?> WriteAsync(string path, MusicTags tags, Simplifiarr.Core.Services.SeedingCheck? seeding = null)
+    /// <summary>
+    /// Null when the tags were written; otherwise why not (the file is then
+    /// unchanged). With <paramref name="only"/>, just those tags are set,
+    /// and one that is null is taken off; without it, every tag that has a
+    /// value is set and the rest are left as they are.
+    /// </summary>
+    public static async Task<string?> WriteAsync(string path, MusicTags tags, Simplifiarr.Core.Services.SeedingCheck? seeding = null, MusicTagParts? only = null)
     {
         var extension = Path.GetExtension(path);
 
@@ -71,22 +76,31 @@ public static class MusicTagWriter
             start.ArgumentList.Add(argument);
         }
 
-        void Set(string key, string? value)
+        void Set(MusicTagParts part, string key, string? value)
         {
-            if (value is not null)
+            if (only is { } parts ? !parts.HasFlag(part) : value is null)
             {
-                start.ArgumentList.Add(target);
-                start.ArgumentList.Add($"{key}={value}");
+                return;
             }
+
+            // An empty value takes the tag off.
+            start.ArgumentList.Add(target);
+            start.ArgumentList.Add($"{key}={value ?? string.Empty}");
         }
 
-        Set("title", tags.Title);
-        Set("artist", tags.Artist);
-        Set("album_artist", tags.AlbumArtist);
-        Set("album", tags.Album);
-        Set("track", tags.Track?.ToString());
-        Set("disc", tags.Disc?.ToString());
-        Set("date", tags.Year);
+        Set(MusicTagParts.Title, "title", tags.Title);
+        Set(MusicTagParts.Artist, "artist", tags.Artist);
+        Set(MusicTagParts.AlbumArtist, "album_artist", tags.AlbumArtist);
+        Set(MusicTagParts.Album, "album", tags.Album);
+        Set(MusicTagParts.Track, "track", tags.Track?.ToString());
+        Set(MusicTagParts.Disc, "disc", tags.Disc?.ToString());
+        Set(MusicTagParts.Year, "date", tags.Year);
+        Set(MusicTagParts.Genre, "genre", tags.Genre);
+
+        foreach (var id in MusicIdTags.For(extension))
+        {
+            Set(MusicTagParts.Ids, MusicIdTags.IsVorbis(extension) ? id.Vorbis : id.Named, id.Get(tags));
+        }
 
         if (muxer == "mp3")
         {
@@ -133,7 +147,9 @@ public static class MusicTagWriter
 
             var check = MusicTagReader.Read(partial);
 
-            if (check.Problem is not null || (tags.Title is not null && CanReadBack(extension) && check.Title != tags.Title))
+            var titleWritten = tags.Title is not null && (only is null || only.Value.HasFlag(MusicTagParts.Title));
+
+            if (check.Problem is not null || (titleWritten && CanReadBack(extension) && check.Title != tags.Title))
             {
                 TryDelete(partial);
 

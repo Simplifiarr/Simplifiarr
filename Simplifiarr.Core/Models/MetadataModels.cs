@@ -104,12 +104,31 @@ public static class MetadataFields
         new(Thumb, "Episode picture", IsArtwork: true)
     ];
 
+    public const string AlbumArtist = "albumartist";
+    public const string TrackTitles = "tracktitles";
+    public const string TrackArtists = "trackartists";
+    public const string TrackNumbers = "tracknumbers";
+
+    /// <summary>An album: its own tags, and its tracks', all written into the tracks.</summary>
+    public static readonly IReadOnlyList<MetadataField> Album =
+    [
+        new(Title, "Album"),
+        new(AlbumArtist, "Album artist"),
+        new(Year, "Year"),
+        new(Genres, "Genres", IsList: true),
+        new(TrackTitles, "Track titles", IsList: true),
+        new(TrackArtists, "Track artists", IsList: true),
+        new(TrackNumbers, "Track and disc numbers", IsList: true),
+        new(Ids, "MusicBrainz IDs", IsList: true)
+    ];
+
     /// <summary>Every field a tab has, for its rules.</summary>
     public static IReadOnlyList<MetadataField> For(MetadataKind kind) =>
         kind switch
         {
             MetadataKind.Movies => Movie,
             MetadataKind.Tv => [.. Series, .. Episode.Where(field => Series.All(other => other.Key != field.Key))],
+            MetadataKind.Music => Album,
             _ => []
         };
 
@@ -307,7 +326,19 @@ public sealed class MetadataReview
 
     /// <summary>An "episode" that's really a film kept in a show's folder, and where it could go.</summary>
     public MetadataFilm? Film { get; init; }
+
+    /// <summary>An album's tracks and the tags each would get.</summary>
+    public MetadataAlbum? Album { get; init; }
 }
+
+/// <summary>The tracks of an album that would change.</summary>
+public sealed record MetadataAlbum(IReadOnlyList<MetadataAlbumTrack> Tracks);
+
+/// <summary>
+/// One track: its tags now, the tags it would get, and which of the tab's
+/// fields would change on it.
+/// </summary>
+public sealed record MetadataAlbumTrack(string Path, MusicTags Now, MusicTags New, IReadOnlyCollection<string> Fields);
 
 /// <summary>
 /// A film found among a show's episodes: the folder it would get in the
@@ -345,6 +376,19 @@ public sealed class MetadataUndo
 
     /// <summary>Files moved (a film taken out of a show's folder), to move back.</summary>
     public List<MetadataUndoMove> Moves { get; set; } = [];
+
+    /// <summary>Tracks whose tags were written, with the tags they had.</summary>
+    public List<MetadataUndoTags> Tags { get; set; } = [];
+}
+
+public sealed class MetadataUndoTags
+{
+    public string Path { get; set; } = string.Empty;
+
+    /// <summary>The tags that were changed; only those are put back.</summary>
+    public MusicTagParts Parts { get; set; }
+
+    public MusicTags Old { get; set; } = new();
 }
 
 public sealed class MetadataUndoMove

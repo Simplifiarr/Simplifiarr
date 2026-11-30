@@ -121,7 +121,13 @@ public static class MusicBrainzMatcher
                 Album = release.Title,
                 Track = match.Track.Position,
                 Disc = multiDisc ? match.Medium : track.Tags.Disc,
-                Year = release.Year ?? track.Tags.Year
+                Year = release.Year ?? track.Tags.Year,
+                MbAlbumId = release.Id.Length > 0 ? release.Id : null,
+                MbReleaseGroupId = release.ReleaseGroupId,
+                MbAlbumArtistId = release.ArtistId,
+                MbArtistId = match.Track.ArtistId,
+                MbRecordingId = match.Track.RecordingId,
+                MbReleaseTrackId = match.Track.Id
             };
 
             proposals.Add(new MusicTrackProposal(track.Path, tags, Changes(track.Tags, tags)));
