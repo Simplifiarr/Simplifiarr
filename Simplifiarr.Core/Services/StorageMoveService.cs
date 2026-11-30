@@ -4,11 +4,16 @@ using Simplifiarr.Core.Utilities;
 
 namespace Simplifiarr.Core.Services;
 
-/// <summary>One title waiting to move, or moving.</summary>
+/// <summary>
+/// One title waiting to move, or moving. <paramref name="LinkTo"/> names,
+/// for some of its files, a file already on the new drive (a torrent's)
+/// that becomes the moved file instead of a copy, when every byte matches.
+/// </summary>
 public sealed record StorageMoveRequest(
     StorageTitle Title,
     string ToLibraryPath,
-    bool WithTorrents = false);
+    bool WithTorrents = false,
+    IReadOnlyDictionary<string, string>? LinkTo = null);
 
 public sealed record StorageMoveResult(
     StorageMoveRequest Request,
@@ -457,6 +462,12 @@ public partial class StorageMoveService : IStorageMoveService
             return await MoveSeedingAsync(request);
         }
 
+        // Move Seeds' Move library: the title goes to where its torrent seeds.
+        if (request.LinkTo is not null)
+        {
+            return await MoveLibraryToSeedAsync(request);
+        }
+
         var title = request.Title;
         var source = Path.TrimEndingDirectorySeparator(title.FolderPath);
         var target = Path.Combine(request.ToLibraryPath, Path.GetFileName(source));
@@ -739,6 +750,49 @@ public partial class StorageMoveService : IStorageMoveService
 
         File.Move(partial, to);
         File.SetLastWriteTimeUtc(to, File.GetLastWriteTimeUtc(from));
+    }
+
+    /// <summary>True when the second file exists and every byte matches the first.</summary>
+    private static async Task<bool> SameBytesAsync(string first, string second, Action<long> onProgress)
+    {
+        try
+        {
+            if (!File.Exists(second) || new FileInfo(first).Length != new FileInfo(second).Length)
+            {
+                return false;
+            }
+
+            var bufferA = new byte[BufferBytes];
+            var bufferB = new byte[BufferBytes];
+
+            await using var a = new FileStream(first, FileMode.Open, FileAccess.Read, FileShare.Read, BufferBytes, FileOptions.SequentialScan);
+            await using var b = new FileStream(second, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, BufferBytes, FileOptions.SequentialScan);
+
+            long done = 0;
+
+            while (true)
+            {
+                var readA = await a.ReadAtLeastAsync(bufferA, bufferA.Length, throwOnEndOfStream: false);
+                var readB = await b.ReadAtLeastAsync(bufferB, bufferB.Length, throwOnEndOfStream: false);
+
+                if (readA != readB || !bufferA.AsSpan(0, readA).SequenceEqual(bufferB.AsSpan(0, readB)))
+                {
+                    return false;
+                }
+
+                if (readA == 0)
+                {
+                    return true;
+                }
+
+                done += readA;
+                onProgress(done);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     private DateTime _lastReportUtc;

@@ -27,6 +27,7 @@ public class SeedingStorageMoveTests : TempFolderTest
     private FakeTorrentClient _client = default!;
     private FakeArrPaths _arr = default!;
     private StorageMoveService _mover = default!;
+    private SimplifiarrSettings _settings = default!;
 
     [TestInitialize]
     public void Build()
@@ -42,16 +43,17 @@ public class SeedingStorageMoveTests : TempFolderTest
             Directory.CreateDirectory(folder);
         }
 
-        var settings =
-            new DriveSettings(
-                new SimplifiarrSettings
-                {
-                    DriveProfiles =
-                    [
-                        new DriveProfile { Name = "C", DownloadPath = _oldTorrents, MovieLibraryPath = _oldMovies },
-                        new DriveProfile { Name = "H", DownloadPath = _newTorrents, MovieLibraryPath = _newMovies }
-                    ]
-                });
+        _settings =
+            new SimplifiarrSettings
+            {
+                DriveProfiles =
+                [
+                    new DriveProfile { Name = "C", DownloadPath = _oldTorrents, MovieLibraryPath = _oldMovies },
+                    new DriveProfile { Name = "H", DownloadPath = _newTorrents, MovieLibraryPath = _newMovies }
+                ]
+            };
+
+        var settings = new DriveSettings(_settings);
 
         _client = new FakeTorrentClient();
         _arr = new FakeArrPaths();
@@ -167,6 +169,105 @@ public class SeedingStorageMoveTests : TempFolderTest
         Assert.IsFalse(result.Succeeded);
         StringAssert.Contains(result.Message, "isn't part of this title");
         Assert.IsEmpty(_client.Calls, "The torrent wasn't touched.");
+    }
+
+    /// <summary>A torrent seeding on "h" whose film was copied (not linked) into the library on "c".</summary>
+    private (SeedMoveCandidate Candidate, string Seed, string Film) CopiedFilm(byte[] libraryBytes)
+    {
+        var seed = Path.Combine(_newTorrents, Release, Release + ".mkv");
+        Directory.CreateDirectory(Path.GetDirectoryName(seed)!);
+        File.WriteAllBytes(seed, FilmBytes);
+
+        var folder = Path.Combine(_oldMovies, "Night Pier (2021)");
+        Directory.CreateDirectory(folder);
+
+        var film = Path.Combine(folder, "Night Pier (2021).mkv");
+        File.WriteAllBytes(film, libraryBytes);
+        File.WriteAllText(Path.Combine(folder, "Night Pier (2021).en.srt"), "subtitles");
+
+        _arr.KnownFolder = folder;
+
+        var candidate =
+            new SeedMoveCandidate
+            {
+                TorrentHash = Hash,
+                TorrentName = Release,
+                SavePath = _newTorrents,
+                SourceDriveName = "H",
+                TargetDriveName = "C",
+                Files = [new SeedMoveFile { RelativePath = Release + "/" + Release + ".mkv", SizeBytes = FilmBytes.Length, LibraryCandidates = [film] }]
+            };
+
+        return (candidate, seed, film);
+    }
+
+    [TestMethod]
+    public async Task Move_library_takes_the_title_to_the_seeds_drive_and_shares_the_torrents_file()
+    {
+        var (candidate, seed, film) = CopiedFilm(FilmBytes);
+
+        var (request, why) = SeedLibraryMove.Plan(candidate, _settings);
+
+        Assert.IsNotNull(request, why);
+        Assert.AreEqual(Path.Combine(_oldMovies, "Night Pier (2021)"), request.Title.FolderPath);
+        Assert.AreEqual(_newMovies, request.ToLibraryPath);
+
+        var result = await _mover.MoveAsync(request);
+
+        Assert.IsTrue(result.Succeeded, result.Message);
+        StringAssert.Contains(result.Message, "1 of its files share the torrent's copy");
+
+        var newFilm = Path.Combine(_newMovies, "Night Pier (2021)", "Night Pier (2021).mkv");
+
+        Assert.AreEqual(NativeHardlinks.GetIdentity(seed)!.Value.FileIndex, NativeHardlinks.GetIdentity(newFilm)!.Value.FileIndex, "The library file is the torrent's file.");
+        Assert.AreEqual("subtitles", File.ReadAllText(Path.Combine(_newMovies, "Night Pier (2021)", "Night Pier (2021).en.srt")));
+        Assert.AreEqual((Path.Combine(_newMovies, "Night Pier (2021)"), _newMovies), _arr.Moves.Single());
+        Assert.IsFalse(File.Exists(film));
+        Assert.IsEmpty(_client.Calls, "The torrent wasn't touched.");
+    }
+
+    [TestMethod]
+    public async Task Move_library_copies_a_file_still_seeding_from_the_old_drive_and_quarantines_the_old_folder()
+    {
+        var (candidate, seed, film) = CopiedFilm(FilmBytes);
+
+        // Like a later season in the same show folder, seeding from the old drive.
+        var otherSeed = Path.Combine(_oldTorrents, "Night.Pier.Extras", "extras.mkv");
+        Directory.CreateDirectory(Path.GetDirectoryName(otherSeed)!);
+        File.WriteAllText(otherSeed, "extras seeding here");
+        var extras = Path.Combine(Path.GetDirectoryName(film)!, "extras.mkv");
+        Assert.IsNull(NativeHardlinks.CreateHardlink(otherSeed, extras));
+
+        var (request, _) = SeedLibraryMove.Plan(candidate, _settings);
+        var result = await _mover.MoveAsync(request!);
+
+        Assert.IsTrue(result.Succeeded, result.Message);
+        StringAssert.Contains(result.Message, "1 file(s) still seed from the old drive");
+        StringAssert.Contains(result.Message, "Quarantine");
+
+        Assert.AreEqual("extras seeding here", File.ReadAllText(Path.Combine(_newMovies, "Night Pier (2021)", "extras.mkv")), "Copied to the new folder.");
+        Assert.AreEqual("extras seeding here", File.ReadAllText(otherSeed), "The other torrent still has its file.");
+        Assert.IsTrue(File.Exists(Path.Combine(_quarantine, "Night Pier (2021)", "Night Pier (2021).mkv")), "The old folder is in Quarantine.");
+        Assert.HasCount(1, _arr.Rescans);
+    }
+
+    [TestMethod]
+    public async Task Move_library_copies_a_file_that_isnt_byte_for_byte_the_torrents()
+    {
+        var different = (byte[])FilmBytes.Clone();
+        different[^1] ^= 0xFF;
+
+        var (candidate, seed, _) = CopiedFilm(different);
+
+        var (request, _) = SeedLibraryMove.Plan(candidate, _settings);
+        var result = await _mover.MoveAsync(request!);
+
+        Assert.IsTrue(result.Succeeded, result.Message);
+
+        var newFilm = Path.Combine(_newMovies, "Night Pier (2021)", "Night Pier (2021).mkv");
+
+        Assert.AreNotEqual(NativeHardlinks.GetIdentity(seed)!.Value.FileIndex, NativeHardlinks.GetIdentity(newFilm)!.Value.FileIndex);
+        CollectionAssert.AreEqual(different, File.ReadAllBytes(newFilm), "Its own bytes were copied.");
     }
 
     [TestMethod]

@@ -11,6 +11,7 @@
 @inject ISeedMoveService Seeds
 @inject ITorrentClient Client
 @inject IScanCoordinator Scans
+@inject IStorageMoveService StorageMover
 
 <PageTitle>Move Seeds - Simplifiarr</PageTitle>
 
@@ -38,6 +39,13 @@
         <p class="mb-2">
             Files the library doesn't have, such as samples or episodes Sonarr skipped, are
             copied across by @Client.Name itself.
+        </p>
+        <p class="mb-2">
+            To keep the seed where it is instead, use Move library: the title's library folder moves to
+            the seed's drive. Each library file that is byte for byte the torrent's becomes another name
+            of the torrent's file there (no extra space); anything else, such as a season still seeding from
+            the old drive, is copied and checked. Sonarr or Radarr is given the new folder and rescans it, it
+            is checked again, and only then does the old folder go to Quarantine.
         </p>
         <p class="mb-0">
             Afterwards the torrent starts seeding again, or stays paused if you untick
@@ -117,6 +125,19 @@ else if (Seeds.Current is { } current)
         <i class="bi bi-arrow-repeat" aria-hidden="true"></i>
         <strong>Moving @current.TorrentName:</strong> @current.Step...
         <div class="cell-note">This carries on if you leave the page.</div>
+    </div>
+}
+
+@if (StorageMover.Current is { } libraryMove && _libraryMoves.ContainsValue(libraryMove.Request))
+{
+    <div class="alert alert-info">
+        <i class="bi bi-arrow-repeat" aria-hidden="true"></i>
+        <strong>Moving the library of @libraryMove.Request.Title.Name:</strong> @libraryMove.Step...
+        @if (libraryMove.BytesTotal > 0)
+        {
+            <span class="cell-note">(@SizeFormatter.FormatBytes(libraryMove.BytesDone) of @SizeFormatter.FormatBytes(libraryMove.BytesTotal))</span>
+        }
+        <div class="cell-note">This carries on if you leave the page; <a href="storage">Storage</a> shows it too.</div>
     </div>
 }
 
@@ -291,14 +312,35 @@ else
                         <td class="col-num">@SizeFormatter.FormatBytes(candidate.LinkedBytes)</td>
 
                         <td>
-                            @if (_confirmHash == candidate.TorrentHash)
+                            @if (_libraryMoves.ContainsKey(candidate.TorrentHash))
+                            {
+                                <span class="cell-note">Library moving to @candidate.SourceDriveName...</span>
+                            }
+                            else if (_confirmLibraryHash == candidate.TorrentHash)
+                            {
+                                <div class="d-flex gap-2 flex-wrap">
+                                    <button type="button"
+                                            class="btn btn-primary btn-sm"
+                                            disabled="@IsBusy"
+                                            @onclick="() => MoveLibraryAsync(candidate)">
+                                        Move the library
+                                    </button>
+                                    <button type="button"
+                                            class="btn btn-secondary btn-sm"
+                                            @onclick="() => _confirmLibraryHash = null">
+                                        Cancel
+                                    </button>
+                                </div>
+                                <div class="cell-note mt-1">The seed stays on @candidate.SourceDriveName; the whole library folder of this title moves there and shares the torrent's files.</div>
+                            }
+                            else if (_confirmHash == candidate.TorrentHash)
                             {
                                 <div class="d-flex gap-2 flex-wrap">
                                     <button type="button"
                                             class="btn btn-primary btn-sm"
                                             disabled="@IsBusy"
                                             @onclick="() => MoveAsync(candidate)">
-                                        Move it
+                                        Move the seed
                                     </button>
                                     <button type="button"
                                             class="btn btn-secondary btn-sm"
@@ -307,16 +349,24 @@ else
                                         Cancel
                                     </button>
                                 </div>
-                                <div class="cell-note mt-1">@(_startAfter ? $"Pauses it in {Client.Name} while it moves, then starts it again." : $"Pauses it in {Client.Name} and leaves it paused.")</div>
+                                <div class="cell-note mt-1">The library stays on @candidate.TargetDriveName; the seed moves there. @(_startAfter ? $"Pauses it in {Client.Name} while it moves, then starts it again." : $"Pauses it in {Client.Name} and leaves it paused.")</div>
                             }
                             else
                             {
-                                <button type="button"
-                                        class="btn btn-secondary btn-sm"
-                                        disabled="@IsBusy"
-                                        @onclick="() => _confirmHash = candidate.TorrentHash">
-                                    Move to @candidate.TargetDriveName
-                                </button>
+                                <div class="d-flex gap-2 flex-wrap">
+                                    <button type="button"
+                                            class="btn btn-secondary btn-sm"
+                                            disabled="@IsBusy"
+                                            @onclick="() => { _confirmLibraryHash = null; _confirmHash = candidate.TorrentHash; }">
+                                        Keep both on @candidate.TargetDriveName
+                                    </button>
+                                    <button type="button"
+                                            class="btn btn-secondary btn-sm"
+                                            disabled="@IsBusy"
+                                            @onclick="() => { _confirmHash = null; _confirmLibraryHash = candidate.TorrentHash; }">
+                                        Keep both on @candidate.SourceDriveName
+                                    </button>
+                                </div>
                             }
                         </td>
                     </tr>
@@ -335,6 +385,10 @@ else
     private bool _hasScanned;
 
     private string? _confirmHash;
+    private string? _confirmLibraryHash;
+
+    // Library moves started here, by torrent, until their result comes in.
+    private readonly Dictionary<string, StorageMoveRequest> _libraryMoves = new(StringComparer.OrdinalIgnoreCase);
     private List<SeedMoveCandidate>? _pending;
     private bool _startAfter = true;
     private bool _batchWasRunning;
@@ -361,6 +415,7 @@ else
 
         Seeds.Changed += OnChanged;
         Scans.Changed += OnScanChanged;
+        StorageMover.Changed += OnLibraryMoveChanged;
 
         Load();
     }
@@ -394,6 +449,55 @@ else
 
         _selection.Remove(candidate);
         Load();
+    }
+
+    private async Task MoveLibraryAsync(SeedMoveCandidate candidate)
+    {
+        _confirmLibraryHash = null;
+        _result = null;
+
+        var (request, why) = SeedLibraryMove.Plan(candidate, await SettingsService.GetSettingsAsync());
+
+        if (request is null)
+        {
+            _result = new SeedMoveResult(false, $"The library of {candidate.TorrentName} wasn't moved: {why}");
+
+            return;
+        }
+
+        _libraryMoves[candidate.TorrentHash] = request;
+        _selection.Remove(candidate);
+
+        StorageMover.Enqueue([request]);
+    }
+
+    private void OnLibraryMoveChanged()
+    {
+        _ = InvokeAsync(() =>
+        {
+            foreach (var (hash, request) in _libraryMoves.ToList())
+            {
+                if (StorageMover.Results.FirstOrDefault(result => result.Request == request) is not { } done)
+                {
+                    continue;
+                }
+
+                _libraryMoves.Remove(hash);
+                _result =
+                    new SeedMoveResult(
+                        done.Succeeded,
+                        done.Succeeded
+                            ? done.Message
+                            : $"The library of {request.Title.Name} wasn't moved: {done.Message}");
+
+                if (done.Succeeded)
+                {
+                    _candidates.RemoveAll(candidate => candidate.TorrentHash == hash);
+                }
+            }
+
+            StateHasChanged();
+        });
     }
 
     private void StartBatch()
@@ -455,5 +559,6 @@ else
     {
         Seeds.Changed -= OnChanged;
         Scans.Changed -= OnScanChanged;
+        StorageMover.Changed -= OnLibraryMoveChanged;
     }
 }
