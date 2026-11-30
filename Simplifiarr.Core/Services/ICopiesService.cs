@@ -56,4 +56,18 @@ public interface ICopiesService
 
     /// <summary>Compares them again from the next check.</summary>
     void UndoKeptApart(KeptApart entry);
+
+    /// <summary>Titles waiting until their torrent is done seeding.</summary>
+    IReadOnlyList<DeferredTitle> Deferred { get; }
+
+    bool IsDeferred(CopyVersionGroup group);
+
+    /// <summary>
+    /// Lists the title apart until no torrent seeds it any more (a check
+    /// after that brings it back). Only for a title something still seeds.
+    /// </summary>
+    void Defer(CopyVersionGroup group);
+
+    /// <summary>Lists it with the others again straight away.</summary>
+    void UndoDefer(DeferredTitle entry);
 }

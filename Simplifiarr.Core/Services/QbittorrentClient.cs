@@ -128,6 +128,9 @@ public class QbittorrentClient : ITorrentClient
                         DownloadSpeed = GetLong(torrent, "dlspeed"),
                         Ratio = torrent.TryGetProperty("ratio", out var ratio) && ratio.ValueKind == JsonValueKind.Number ? ratio.GetDouble() : 0,
                         SeedingTime = TimeSpan.FromSeconds(GetLong(torrent, "seeding_time")),
+                        // Its own limits or the global ones, whichever it uses; below 0 is none.
+                        SeedRatioLimit = torrent.TryGetProperty("max_ratio", out var maxRatio) && maxRatio.ValueKind == JsonValueKind.Number && maxRatio.GetDouble() >= 0 ? maxRatio.GetDouble() : null,
+                        SeedTimeLimit = GetLong(torrent, "max_seeding_time") is >= 0 and var minutes && torrent.TryGetProperty("max_seeding_time", out _) ? TimeSpan.FromMinutes(minutes) : null,
                         Tags = GetString(torrent, "tags"),
                         // qBittorrent says 8640000 (100 days) when it can't tell.
                         TimeLeft = GetLong(torrent, "eta") is > 0 and < 8640000 and var eta ? TimeSpan.FromSeconds(eta) : null,

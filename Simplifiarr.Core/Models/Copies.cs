@@ -29,6 +29,25 @@ public class CopyFile
     /// <summary>True when the torrent client couldn't be asked: treated as seeding.</summary>
     public bool SeedingUnknown { get; set; }
 
+    /// <summary>What <see cref="Torrent"/> is doing; null when there's none, or it wasn't asked.</summary>
+    public TorrentStatus? TorrentState { get; set; }
+
+    /// <summary>About how long until the torrent stops seeding; null when it has no limit.</summary>
+    public TimeSpan? SeedingLeft { get; set; }
+
+    /// <summary>The torrent's ratio, and the ratio it stops at (null when none).</summary>
+    public double SeedRatio { get; set; }
+
+    public double? SeedRatioLimit { get; set; }
+
+    /// <summary>
+    /// A torrent still shares it: not stopped by its limits or by hand. A
+    /// stopped torrent holds the file too, but it's done seeding.
+    /// </summary>
+    [JsonIgnore]
+    public bool StillSeeding =>
+        SeedingUnknown || Torrent.Length > 0 && TorrentState is not (TorrentStatus.Stopped or TorrentStatus.Error);
+
     /// <summary>
     /// For a download nothing else shares a torrent folder with: the
     /// folder, and its subtitles, pictures and the like, which go with it.
@@ -102,6 +121,10 @@ public class CopyVersionGroup
     /// <summary>Largest first.</summary>
     public List<CopyFile> Versions { get; set; } = [];
 
+    /// <summary>A torrent still shares one of its versions, so it can be put off until it's done.</summary>
+    [JsonIgnore]
+    public bool StillSeeding => Versions.Any(version => version.StillSeeding);
+
     /// <summary>Space freed by keeping only the largest version, counting only ones that can be removed.</summary>
     [JsonIgnore]
     public long ReclaimableBytes =>
@@ -132,6 +155,20 @@ public class KeptApart
     public DateTime MarkedUtc { get; set; }
 }
 
+/// <summary>
+/// A title put off until its torrent is done seeding: it's listed apart,
+/// and comes back by itself once nothing seeds it any more.
+/// </summary>
+public class DeferredTitle
+{
+    /// <summary><see cref="CopyVersionGroup.Identity"/>.</summary>
+    public string Identity { get; set; } = string.Empty;
+
+    public string Title { get; set; } = string.Empty;
+
+    public DateTime DeferredUtc { get; set; }
+}
+
 /// <summary>What one Copies scan found, across every drive at once.</summary>
 public class CopiesScanResult
 {
@@ -160,6 +197,9 @@ public class CopiesScanResult
     /// each download is in one place only.
     /// </summary>
     public List<string> MatchedDownloads { get; set; } = [];
+
+    /// <summary>Titles that were waiting for seeding and came back with this check.</summary>
+    public List<string> DoneWaiting { get; set; } = [];
 
     /// <summary>Library files that are already one file with a download.</summary>
     public int AlreadyLinkedCount { get; set; }

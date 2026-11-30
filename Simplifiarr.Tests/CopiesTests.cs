@@ -207,6 +207,101 @@ public class CopiesTests : TempFolderTest
     }
 
     [TestMethod]
+    public async Task A_deferred_title_waits_until_its_torrent_stops_seeding()
+    {
+        Write(_movies, @"Night Pier (2021)\Night Pier (2021).mkv", "the bigger newer film");
+        var download = Write(Torrent("Night.Pier.2021.720p"), "Night.Pier.2021.720p.mkv", "older film");
+        var torrent =
+            new TorrentRecord
+            {
+                Name = "Night.Pier.2021.720p.mkv",
+                ContentPath = download,
+                Status = TorrentStatus.Seeding,
+                SeedingTime = TimeSpan.FromDays(1),
+                SeedTimeLimit = TimeSpan.FromDays(4)
+            };
+        _client.Torrents.Add(torrent);
+
+        var group = (await _service.ScanAsync()).Versions.Single();
+        var version = group.Versions.Single(candidate => !candidate.InLibrary);
+
+        Assert.IsTrue(group.StillSeeding);
+        Assert.AreEqual(TimeSpan.FromDays(3), version.SeedingLeft, "Four days to seed, one done.");
+
+        _service.Defer(group);
+
+        Assert.IsTrue(_service.IsDeferred(group));
+
+        var stillSeeding = await _service.ScanAsync();
+
+        Assert.IsTrue(_service.IsDeferred(stillSeeding.Versions.Single()), "Still seeding, so still waiting.");
+        Assert.IsEmpty(stillSeeding.DoneWaiting);
+
+        // Unreachable: nobody knows whether it's done, so it keeps waiting.
+        _client.IsReachable = false;
+        await _service.ScanAsync();
+        Assert.HasCount(1, _service.Deferred);
+        _client.IsReachable = true;
+
+        torrent.Status = TorrentStatus.Stopped;
+
+        var done = await _service.ScanAsync();
+        var back = done.Versions.Single();
+
+        Assert.IsFalse(_service.IsDeferred(back));
+        Assert.IsEmpty(_service.Deferred);
+        CollectionAssert.AreEqual(new[] { "Night Pier (2021)" }, done.DoneWaiting);
+
+        var stopped = back.Versions.Single(candidate => !candidate.InLibrary);
+
+        Assert.IsTrue(stopped.Seeding, "A stopped torrent still holds the file: remove it in the client first.");
+        Assert.IsFalse(stopped.StillSeeding);
+    }
+
+    [TestMethod]
+    public async Task Only_a_title_something_seeds_can_be_deferred_and_undo_brings_it_back()
+    {
+        Write(_movies, @"Night Pier (2021)\Night Pier (2021).mkv", "the bigger newer film");
+        var download = Write(Torrent("Night.Pier.2021.720p"), "Night.Pier.2021.720p.mkv", "older film");
+
+        var group = (await _service.ScanAsync()).Versions.Single();
+
+        _service.Defer(group);
+
+        Assert.IsEmpty(_service.Deferred, "Nothing seeds it: there's nothing to wait for.");
+
+        _client.Torrents.Add(new TorrentRecord { Name = "Night.Pier.2021.720p.mkv", ContentPath = download, Status = TorrentStatus.Seeding });
+
+        group = (await _service.ScanAsync()).Versions.Single();
+        _service.Defer(group);
+        _service.Defer(group);
+
+        Assert.HasCount(1, _service.Deferred, "Deferring twice is once.");
+
+        _service.UndoDefer(_service.Deferred.Single());
+
+        Assert.IsFalse(_service.IsDeferred(group));
+    }
+
+    [TestMethod]
+    public void Seeding_left_is_the_clients_estimate_while_it_seeds_else_what_is_left_of_its_time_limit()
+    {
+        Assert.AreEqual(
+            TimeSpan.FromHours(5),
+            new TorrentRecord { Status = TorrentStatus.Seeding, TimeLeft = TimeSpan.FromHours(5), SeedTimeLimit = TimeSpan.FromDays(9) }.SeedingLeft);
+
+        Assert.AreEqual(
+            TimeSpan.FromDays(2),
+            new TorrentRecord { Status = TorrentStatus.Queued, SeedingTime = TimeSpan.FromDays(1), SeedTimeLimit = TimeSpan.FromDays(3) }.SeedingLeft);
+
+        Assert.AreEqual(
+            TimeSpan.Zero,
+            new TorrentRecord { Status = TorrentStatus.Queued, SeedingTime = TimeSpan.FromDays(5), SeedTimeLimit = TimeSpan.FromDays(3) }.SeedingLeft);
+
+        Assert.IsNull(new TorrentRecord { Status = TorrentStatus.Seeding, SeedRatioLimit = 2 }.SeedingLeft, "No time limit and no estimate: unknown.");
+    }
+
+    [TestMethod]
     public async Task A_version_whose_other_name_is_in_the_Recycle_Bin_still_goes_to_Quarantine()
     {
         // A swap sent the old library file (a hardlink of this download) to the Recycle Bin.

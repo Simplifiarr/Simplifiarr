@@ -9,6 +9,7 @@ public sealed class CopiesService : ICopiesService
 {
     private const string CacheFileName = "copies.json";
     private const string ApartFileName = "kept-apart.json";
+    private const string DeferredFileName = "copies-deferred.json";
 
     private static readonly TimeSpan ModifiedTolerance = TimeSpan.FromSeconds(2);
 
@@ -70,9 +71,11 @@ public sealed class CopiesService : ICopiesService
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly string _cachePath;
     private readonly string _apartPath;
+    private readonly string _deferredPath;
 
     private CopiesScanResult? _last;
     private List<KeptApart> _apart;
+    private List<DeferredTitle> _deferred;
 
     public CopiesService(
         ISettingsService settings,
@@ -106,6 +109,9 @@ public sealed class CopiesService : ICopiesService
 
         _apartPath = AppPaths.DataFile(ApartFileName);
         _apart = JsonFileStore.Load<List<KeptApart>>(_apartPath) ?? [];
+
+        _deferredPath = AppPaths.DataFile(DeferredFileName);
+        _deferred = JsonFileStore.Load<List<DeferredTitle>>(_deferredPath) ?? [];
     }
 
     /// <summary>Smaller videos are extras and samples, never a version of a title.</summary>
@@ -134,6 +140,8 @@ public sealed class CopiesService : ICopiesService
         try
         {
             var result = await BuildAsync(cancellationToken);
+
+            EndWaiting(result);
 
             _last = result;
             Save();
@@ -452,7 +460,17 @@ public sealed class CopiesService : ICopiesService
 
             foreach (var version in result.Versions.SelectMany(group => group.Versions))
             {
-                version.Torrent = await SeedingTorrentAsync(version.Names, lookup, fileLists) ?? string.Empty;
+                var seeding = await SeedingTorrentRecordAsync(version.Names, lookup, fileLists);
+
+                version.Torrent = seeding?.Name ?? string.Empty;
+
+                if (seeding is { Record: var torrent })
+                {
+                    version.TorrentState = torrent.Status;
+                    version.SeedingLeft = torrent.SeedingLeft;
+                    version.SeedRatio = torrent.Ratio;
+                    version.SeedRatioLimit = torrent.SeedRatioLimit;
+                }
             }
         }
 
@@ -1078,6 +1096,59 @@ public sealed class CopiesService : ICopiesService
         }
     }
 
+    public IReadOnlyList<DeferredTitle> Deferred => _deferred;
+
+    public bool IsDeferred(CopyVersionGroup group) =>
+        _deferred.Any(entry => string.Equals(entry.Identity, group.Identity, StringComparison.Ordinal));
+
+    public void Defer(CopyVersionGroup group)
+    {
+        if (!group.StillSeeding || IsDeferred(group))
+        {
+            return;
+        }
+
+        _deferred.Add(new DeferredTitle { Identity = group.Identity, Title = group.DisplayTitle, DeferredUtc = DateTime.UtcNow });
+        JsonFileStore.Save(_deferredPath, _deferred);
+
+        AppLog.Info($"Copies: \"{group.DisplayTitle}\" waits until it's done seeding.");
+    }
+
+    public void UndoDefer(DeferredTitle entry)
+    {
+        if (_deferred.Remove(entry))
+        {
+            JsonFileStore.Save(_deferredPath, _deferred);
+        }
+    }
+
+    /// <summary>
+    /// Titles stop waiting once nothing seeds them, or once they aren't
+    /// here more than once any more. Only when the torrent client
+    /// answered: otherwise nobody knows.
+    /// </summary>
+    private void EndWaiting(CopiesScanResult result)
+    {
+        if (!result.ClientReachable || _deferred.Count == 0)
+        {
+            return;
+        }
+
+        var groups = result.Versions.ToLookup(group => group.Identity, StringComparer.Ordinal);
+        var done = _deferred.Where(entry => !groups[entry.Identity].Any(group => group.StillSeeding)).ToList();
+
+        if (done.Count == 0)
+        {
+            return;
+        }
+
+        result.DoneWaiting = done.Where(entry => groups.Contains(entry.Identity)).Select(entry => entry.Title).ToList();
+        _deferred.RemoveAll(done.Contains);
+        JsonFileStore.Save(_deferredPath, _deferred);
+
+        AppLog.Info($"Copies: {done.Count} title(s) done waiting for seeding.");
+    }
+
     private IEnumerable<CopyVersionGroup> Resplit(CopyVersionGroup group)
     {
         var shows = SplitApart(group.Versions, group.MediaType);
@@ -1602,6 +1673,12 @@ public sealed class CopiesService : ICopiesService
     private async Task<string?> SeedingTorrentAsync(
         IEnumerable<string> names,
         TorrentLookup lookup,
+        Dictionary<string, HashSet<string>?> fileLists) =>
+        (await SeedingTorrentRecordAsync(names, lookup, fileLists))?.Name;
+
+    private async Task<(string Name, TorrentRecord Record)?> SeedingTorrentRecordAsync(
+        IEnumerable<string> names,
+        TorrentLookup lookup,
         Dictionary<string, HashSet<string>?> fileLists)
     {
         foreach (var name in names)
@@ -1617,7 +1694,7 @@ public sealed class CopiesService : ICopiesService
                 string.IsNullOrWhiteSpace(hash) ||
                 string.IsNullOrWhiteSpace(found.Record.SavePath))
             {
-                return found.Name;
+                return (found.Name, found.Record);
             }
 
             if (!fileLists.TryGetValue(hash, out var files))
@@ -1637,7 +1714,7 @@ public sealed class CopiesService : ICopiesService
 
             if (files is null || files.Contains(Path.GetFullPath(WithoutPartSuffix(name))))
             {
-                return found.Name;
+                return (found.Name, found.Record);
             }
         }
 

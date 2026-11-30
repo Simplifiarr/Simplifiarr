@@ -18,10 +18,15 @@
 <p class="text-muted">
     Usually an older or smaller quality left after an upgrade. Nothing is picked for you: remove the ones you don't
     want and they go to Quarantine, where you can restore them. The last one of a title always stays, and one a
-    torrent is seeding can't be removed here.
+    torrent is seeding can't be removed here: Defer puts it aside until the torrent is done.
 </p>
 
-@if (Result.Versions.Count == 0)
+@if (Result.DoneWaiting.Count > 0)
+{
+    <div class="alert alert-info">Done seeding, so back in the list: @string.Join(", ", Result.DoneWaiting).</div>
+}
+
+@if (Listed.Count == 0)
 {
     <EmptyState Icon="check-circle" Text="Nothing is here more than once." />
 }
@@ -29,13 +34,13 @@ else
 {
     <div class="app-tabs app-tabs-sub" role="tablist" aria-label="Media type">
         <button type="button" role="tab" aria-selected="@(_type is null)" class="app-tab @(_type is null ? "active" : null)" @onclick="() => Show(null)">
-            All <span class="app-tab-count">@Result.Versions.Count</span>
+            All <span class="app-tab-count">@Listed.Count</span>
         </button>
 
-        @foreach (var type in TypeOrder.Where(type => Result.Versions.Any(group => group.MediaType == type)))
+        @foreach (var type in TypeOrder.Where(type => Listed.Any(group => group.MediaType == type)))
         {
             <button type="button" role="tab" aria-selected="@(_type == type)" class="app-tab @(_type == type ? "active" : null)" @onclick="() => Show(type)">
-                @TypeLabel(type) <span class="app-tab-count">@Result.Versions.Count(group => group.MediaType == type)</span>
+                @TypeLabel(type) <span class="app-tab-count">@Listed.Count(group => group.MediaType == type)</span>
             </button>
         }
     </div>
@@ -152,6 +157,21 @@ else
                 </div>
             </div>
 
+            @if (CanDefer(group))
+            {
+                <div class="show-card-actions">
+                    <button type="button"
+                            class="btn btn-outline-secondary btn-sm"
+                            title="Put this title aside until its torrent is done seeding. It comes back by itself after that; undo it any time below."
+                            disabled="@Busy"
+                            @onclick="() => DeferAsync(group)">
+                        Defer
+                    </button>
+
+                    <span class="cell-note">Seeding: @Left(group)</span>
+                </div>
+            }
+
             <div class="table-scroll">
                 <table class="table table-sm">
                     <thead>
@@ -197,9 +217,13 @@ else
                                 <td>
                                     <div>@Where(version)</div>
 
-                                    @if (version.Seeding)
+                                    @if (version.StillSeeding)
                                     {
                                         <span class="pill pill-warn" title="@SeedingTitle(version)">Seeding</span>
+                                    }
+                                    else if (version.Seeding)
+                                    {
+                                        <span class="pill pill-muted" title="@DoneTitle(version)">Done seeding</span>
                                     }
                                 </td>
 
@@ -253,6 +277,66 @@ else
             Show @Math.Min(PageSize, Blocks.Count - _shown) more (@(Blocks.Count - _shown) left)
         </button>
     }
+}
+
+@if (Waiting.Count > 0)
+{
+    <details class="mt-4" open>
+        <summary class="h6">Waiting for seeding <span class="app-tab-count">@Waiting.Count</span></summary>
+
+        <p class="cell-note mt-2">
+            Put aside until the torrent is done. Each comes back by itself on the first check after its torrent stops
+            seeding (by its limits in @Result.ClientName, or by hand), or once it's no longer here more than once.
+        </p>
+
+        <div class="table-scroll">
+            <table class="table table-sm">
+                <thead>
+                    <tr>
+                        <th>Title</th>
+                        <th>Torrent</th>
+                        <th>Done seeding</th>
+                        <th>Actions</th>
+                    </tr>
+                </thead>
+
+                <tbody>
+                    @foreach (var (entry, group) in Waiting)
+                    {
+                        var seeding = group?.Versions.Where(version => version.StillSeeding).ToList() ?? [];
+
+                        <tr @key="entry.Identity">
+                            <td>
+                                <div>@entry.Title</div>
+                                <div class="cell-note">Deferred @entry.DeferredUtc.ToLocalTime().ToString("g")</div>
+                            </td>
+                            <td>
+                                @if (seeding.Count == 0)
+                                {
+                                    <span class="cell-note">Checked again on the next scan.</span>
+                                }
+
+                                @foreach (var version in seeding)
+                                {
+                                    <div class="cell-note">@(version.Torrent.Length > 0 ? version.Torrent : version.FileName)</div>
+                                }
+                            </td>
+                            <td>@(seeding.Count > 0 ? Left(group!) : "-")</td>
+                            <td>
+                                <button type="button"
+                                        class="btn btn-secondary btn-sm"
+                                        title="List it with the others again now."
+                                        disabled="@Busy"
+                                        @onclick="() => UndoDeferAsync(entry)">
+                                    Undo
+                                </button>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </details>
 }
 
 @code
@@ -454,11 +538,11 @@ else
             return;
         }
 
-        var before = Result.Versions.Count(group => group.MediaType == block.Type);
+        var before = Listed.Count(group => group.MediaType == block.Type);
 
         Copies.KeepApart(block.Title, block.Folders);
 
-        var gone = before - Result.Versions.Count(group => group.MediaType == block.Type);
+        var gone = before - Listed.Count(group => group.MediaType == block.Type);
         var what = block.Type == MediaType.Music ? "song" : "episode";
 
         _confirmApart = null;
@@ -470,8 +554,75 @@ else
         await OnChanged.InvokeAsync();
     }
 
+    // Everything but the titles waiting for seeding.
+    private List<CopyVersionGroup> Listed =>
+        Result.Versions.Where(group => !Copies.IsDeferred(group)).ToList();
+
+    private List<(DeferredTitle Entry, CopyVersionGroup? Group)> Waiting =>
+        Copies.Deferred
+            .Select(entry => (entry, Result.Versions.FirstOrDefault(group => string.Equals(group.Identity, entry.Identity, StringComparison.Ordinal))))
+            .ToList();
+
+    // Only when the torrent client answered: otherwise it can't tell when it's done.
+    private bool CanDefer(CopyVersionGroup group) =>
+        Result.ClientReachable &&
+        group.Versions.Any(version => version.StillSeeding && !version.SeedingUnknown);
+
+    /// <summary>When its torrents should be done: it waits for the last of them.</summary>
+    private string Left(CopyVersionGroup group)
+    {
+        var seeding = group.Versions.Where(version => version.StillSeeding && !version.SeedingUnknown).ToList();
+
+        if (seeding.Count > 0 && seeding.All(version => version.SeedingLeft is not null))
+        {
+            var left = seeding.Max(version => version.SeedingLeft!.Value);
+
+            return left <= TimeSpan.FromMinutes(1) ? "should stop any minute" : $"about {Duration(left)} left";
+        }
+
+        if (seeding.FirstOrDefault(version => version.SeedingLeft is null && version.SeedRatioLimit is not null) is { } byRatio)
+        {
+            return $"stops at ratio {byRatio.SeedRatioLimit:0.##} (now {byRatio.SeedRatio:0.##})";
+        }
+
+        return $"no limit set in {Result.ClientName}, so until you stop it";
+    }
+
+    private static string Duration(TimeSpan span) =>
+        span.TotalDays >= 2 ? $"{Math.Round(span.TotalDays)} days"
+        : span.TotalHours >= 2 ? $"{Math.Round(span.TotalHours)} hours"
+        : span.TotalMinutes >= 2 ? $"{Math.Round(span.TotalMinutes)} minutes"
+        : "a minute";
+
+    private string DoneTitle(CopyFile version) =>
+        $"\"{version.Torrent}\" has stopped seeding. Remove the torrent in {Result.ClientName}, then this copy can be removed here.";
+
+    private async Task DeferAsync(CopyVersionGroup group)
+    {
+        if (Busy)
+        {
+            return;
+        }
+
+        var left = Left(group);
+
+        Copies.Defer(group);
+        _confirmPath = null;
+        _status = $"\"{group.DisplayTitle}\" waits until it's done seeding ({left}). It's under Waiting for seeding at the bottom.";
+
+        await OnChanged.InvokeAsync();
+    }
+
+    private async Task UndoDeferAsync(DeferredTitle entry)
+    {
+        Copies.UndoDefer(entry);
+        _status = $"\"{entry.Title}\" is listed with the others again.";
+
+        await OnChanged.InvokeAsync();
+    }
+
     private List<CopyVersionGroup> Filtered =>
-        Result.Versions
+        Listed
             .Where(group => _type is null || group.MediaType == _type)
             .Where(group =>
                 string.IsNullOrWhiteSpace(_filter) ||
@@ -480,7 +631,7 @@ else
 
     protected override void OnParametersSet()
     {
-        if (_type is not null && !Result.Versions.Any(group => group.MediaType == _type))
+        if (_type is not null && !Listed.Any(group => group.MediaType == _type))
         {
             _type = null;
         }

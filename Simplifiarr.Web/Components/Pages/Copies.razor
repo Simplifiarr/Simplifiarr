@@ -179,7 +179,8 @@ else
 
         if (tab == Versions)
         {
-            return _result.Versions.Count;
+            // Titles waiting for seeding are listed apart.
+            return _result.Versions.Count(group => !CopiesService.IsDeferred(group));
         }
 
         var matched = new HashSet<string>(_result.MatchedDownloads, StringComparer.OrdinalIgnoreCase);

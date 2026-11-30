@@ -70,6 +70,22 @@ public class TorrentRecord
     /// <summary>How long it has seeded in total.</summary>
     public TimeSpan SeedingTime { get; set; }
 
+    /// <summary>The ratio it stops seeding at, or null when it has none.</summary>
+    public double? SeedRatioLimit { get; set; }
+
+    /// <summary>How long it seeds before it stops, or null when there's no limit.</summary>
+    public TimeSpan? SeedTimeLimit { get; set; }
+
+    /// <summary>
+    /// About how long until it stops seeding by itself: the client's own
+    /// estimate while it seeds, else what's left of its time limit. Null
+    /// when it has no limit (it seeds until it's stopped).
+    /// </summary>
+    public TimeSpan? SeedingLeft =>
+        Status == TorrentStatus.Seeding && TimeLeft is { } estimate ? estimate
+        : SeedTimeLimit is { } limit ? limit > SeedingTime ? limit - SeedingTime : TimeSpan.Zero
+        : null;
+
     /// <summary>The client's tags, comma separated.</summary>
     public string Tags { get; set; } = string.Empty;
 }
