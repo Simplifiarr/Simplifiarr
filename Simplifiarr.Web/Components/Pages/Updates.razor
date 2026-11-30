@@ -104,7 +104,7 @@
                 <div class="action-row">
                     <div>
                         <div class="action-row-title">What's new</div>
-                        <div class="release-notes">@shown.Notes</div>
+                        <div class="release-notes">@UpdateService.ReadableNotes(shown.Notes, shown.Version)</div>
                         <a class="cell-note" href="@shown.PageUrl" target="_blank" rel="noopener">See it on GitHub</a>
                     </div>
                 </div>
@@ -141,8 +141,62 @@
     </div>
 </section>
 
+<section class="section">
+    <h2 class="section-title">Update log</h2>
+
+    @if (Updater.State.History.Count == 0)
+    {
+        <div class="panel p-3 cell-note">
+            @(Updater.IsChecking ? "Reading what changed in each version..." : "Press Check now to read what changed in each version.")
+        </div>
+    }
+    else
+    {
+        <div class="panel">
+            @foreach (var release in Updater.State.History)
+            {
+                var installed = Same(release.Version, Updater.CurrentVersion);
+                var newer = UpdateService.IsNewer(release.Version, Updater.CurrentVersion);
+
+                <details class="action-row d-block" open="@(installed || newer)">
+                    <summary>
+                        <strong>@release.Version</strong>
+                        @if (installed)
+                        {
+                            <span class="badge text-bg-success ms-1">You have this</span>
+                        }
+                        else if (newer)
+                        {
+                            <span class="badge text-bg-primary ms-1">New</span>
+                        }
+                        @if (release.PublishedUtc is { } published)
+                        {
+                            <span class="cell-note ms-1">· @published.ToLocalTime().ToString("MMM d, yyyy")</span>
+                        }
+                    </summary>
+
+                    <div class="mt-2">
+                        @if (release.Notes.Length > 0)
+                        {
+                            <div class="release-notes">@UpdateService.ReadableNotes(release.Notes, release.Version)</div>
+                        }
+                        else
+                        {
+                            <div class="cell-note">No notes for this version.</div>
+                        }
+                        <a class="cell-note" href="@release.PageUrl" target="_blank" rel="noopener">See it on GitHub</a>
+                    </div>
+                </details>
+            }
+        </div>
+    }
+</section>
+
 @code
 {
+    private static bool Same(string a, string b) =>
+        string.Equals(UpdateService.NormalizeVersion(a), UpdateService.NormalizeVersion(b), StringComparison.OrdinalIgnoreCase);
+
     private bool _check;
     private bool _install;
     private string _time = "04:00";
@@ -161,7 +215,8 @@
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         // First visit: look straight away rather than showing "Not checked yet".
-        if (firstRender && Updater.State.LastCheckedUtc is null)
+        // Also once to fill in the update log after updating from a version without one.
+        if (firstRender && (Updater.State.LastCheckedUtc is null || Updater.State.History.Count == 0))
         {
             await Updater.CheckAsync();
         }

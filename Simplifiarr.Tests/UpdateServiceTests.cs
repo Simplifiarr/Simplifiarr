@@ -57,6 +57,37 @@ public class UpdateServiceTests
     }
 
     [TestMethod]
+    public void The_update_log_lists_published_releases_newest_first_without_drafts_or_betas()
+    {
+        const string json = """
+            [
+              { "tag_name": "v1.9.0", "body": "Older" },
+              { "tag_name": "v1.10.0", "body": "Newest" },
+              { "tag_name": "v1.11.0", "draft": true },
+              { "tag_name": "v1.11.0-beta.1", "prerelease": true },
+              { "tag_name": "v1.9.1", "body": "Middle" }
+            ]
+            """;
+
+        using var document = JsonDocument.Parse(json);
+        var log = UpdateService.ParseReleases(document.RootElement);
+
+        CollectionAssert.AreEqual(new[] { "1.10.0", "1.9.1", "1.9.0" }, log.Select(release => release.Version).ToList());
+        Assert.AreEqual("Newest", log[0].Notes);
+        Assert.IsEmpty(UpdateService.ParseReleases(JsonDocument.Parse("{}").RootElement));
+    }
+
+    [TestMethod]
+    public void Notes_wrapped_by_a_tag_message_read_as_paragraphs_and_lists()
+    {
+        const string notes = "Simplifiarr 1.4.0\n\nFixed: pages listed every\ndrive twice.\n\n- One item\n  wrapped\n- Two\n\n\nLast.";
+
+        Assert.AreEqual(
+            "Fixed: pages listed every drive twice.\n\n- One item wrapped\n- Two\n\nLast.",
+            UpdateService.ReadableNotes(notes, "1.4.0"));
+    }
+
+    [TestMethod]
     public void A_release_without_an_installer_has_nothing_to_install()
     {
         using var document = JsonDocument.Parse("""{ "tag_name": "v1.3.0", "assets": [] }""");

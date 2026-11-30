@@ -30,6 +30,9 @@ public class UpdateState
 
     public string? LastError { get; set; }
 
+    /// <summary>Recent published releases, newest first, for the update log.</summary>
+    public List<ReleaseInfo> History { get; set; } = [];
+
     /// <summary>The version an update was last started for, and when.</summary>
     public string? InstallingVersion { get; set; }
 

@@ -127,6 +127,8 @@ public class UpdateService : IUpdateService
                 using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
                 State.Latest = ParseRelease(json.RootElement);
                 State.LastError = null;
+
+                await LoadHistoryAsync();
             }
         }
         catch (Exception exception)
@@ -259,6 +261,26 @@ public class UpdateService : IUpdateService
         }
     }
 
+    /// <summary>The notes of recent releases, for the update log. A failure here only leaves the old log.</summary>
+    private async Task LoadHistoryAsync()
+    {
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, $"https://api.github.com/repos/{Repository}/releases?per_page={HistoryCount}");
+            request.Headers.Accept.ParseAdd("application/vnd.github+json");
+
+            using var response = await _http.SendAsync(request);
+            response.EnsureSuccessStatusCode();
+
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            State.History = ParseReleases(json.RootElement);
+        }
+        catch (Exception exception)
+        {
+            AppLog.Warn("Reading the update log from GitHub failed.", exception);
+        }
+    }
+
     private void SetProgress(string? text)
     {
         Progress = text;
@@ -350,6 +372,87 @@ public class UpdateService : IUpdateService
 
         // 1.2.0 is newer than 1.2.0-beta.
         return compared > 0 || (compared == 0 && b.PreRelease && !a.PreRelease);
+    }
+
+    public const int HistoryCount = 20;
+
+    /// <summary>
+    /// Release notes for reading on a page: lines a tag message wrapped are
+    /// joined back into their paragraph (list items keep their own line),
+    /// and a first line that only names the release is left out.
+    /// </summary>
+    public static string ReadableNotes(string notes, string version)
+    {
+        var lines = notes.Replace("\r\n", "\n").Split('\n').Select(line => line.TrimEnd()).ToList();
+
+        if (lines.Count > 0 &&
+            lines[0].Trim().TrimStart('#').Trim() is var first &&
+            (first.Length == 0 ||
+             string.Equals(first, $"Simplifiarr {version}", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(first, $"v{version}", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(first, version, StringComparison.OrdinalIgnoreCase)))
+        {
+            lines.RemoveAt(0);
+        }
+
+        static bool StartsItem(string line) =>
+            line.TrimStart() is var text &&
+            (text.StartsWith("- ") || text.StartsWith("* ") || text.StartsWith('#') ||
+             (text.Length > 2 && char.IsDigit(text[0]) && (text[1] == '.' || text[1] == ')')));
+
+        var result = new System.Text.StringBuilder();
+
+        foreach (var line in lines)
+        {
+            if (line.Length == 0)
+            {
+                // A blank line ends a paragraph; never more than one in a row.
+                if (result.Length > 0 && !result.ToString().EndsWith("\n\n"))
+                {
+                    result.Append(result[^1] == '\n' ? "\n" : "\n\n");
+                }
+
+                continue;
+            }
+
+            if (result.Length == 0 || result[^1] == '\n' || StartsItem(line))
+            {
+                if (result.Length > 0 && result[^1] != '\n')
+                {
+                    result.Append('\n');
+                }
+
+                result.Append(line.Trim());
+            }
+            else
+            {
+                result.Append(' ').Append(line.Trim());
+            }
+        }
+
+        return result.ToString().Trim();
+    }
+
+    /// <summary>GitHub's list of releases, without drafts and pre-releases, newest version first.</summary>
+    public static List<ReleaseInfo> ParseReleases(JsonElement releases)
+    {
+        if (releases.ValueKind != JsonValueKind.Array)
+        {
+            return [];
+        }
+
+        static bool Flag(JsonElement element, string name) =>
+            element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.True;
+
+        var list =
+            releases.EnumerateArray()
+                .Where(release => !Flag(release, "draft") && !Flag(release, "prerelease"))
+                .Select(ParseRelease)
+                .ToList();
+
+        list.Sort((a, b) => IsNewer(a.Version, b.Version) ? -1 : IsNewer(b.Version, a.Version) ? 1 : 0);
+
+        return list;
     }
 
     /// <summary>Reads GitHub's release JSON.</summary>
