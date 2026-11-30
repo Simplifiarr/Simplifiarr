@@ -511,6 +511,31 @@ public class MetadataMusicServiceTests : TempFolderTest
     }
 
     [TestMethod]
+    public async Task Apple_is_not_asked_when_Deezer_has_the_whole_album()
+    {
+        var library = Path.Combine(Folder, "music");
+        await MakeTrack(Path.Combine(library, "Low Tide", "Harbour Lights"), "01 Pier.flac", "Pier", 1);
+        await MakeTrack(Path.Combine(library, "Low Tide", "Harbour Lights"), "02 Gulls.flac", "Gulls", 2);
+
+        var settings = new JellyfinSettings();
+        settings.Settings.DriveProfiles = [new DriveProfile { Name = "M", Enabled = true, MusicLibraryPath = library }];
+
+        var deezer = new FakeAlbumSource(MusicAlbumSources.Deezer, AppleAlbum("Harbour Lights") with { Id = "deezer:7", Source = MusicAlbumSources.Deezer });
+        var apple = new FakeAlbumSource(MusicAlbumSources.Apple, AppleAlbum("Harbour Lights"));
+
+        await Fixer(settings, new FakeMusicBrainz(), deezer, apple).ScanAsync(MetadataKind.Music);
+
+        Assert.AreEqual(1, deezer.Searches);
+        Assert.AreEqual(0, apple.Searches, "Deezer's answer fits the whole folder.");
+
+        var nowhere = Fixer(settings, new FakeMusicBrainz { Reachable = false }, new FakeAlbumSource(MusicAlbumSources.Deezer), new FakeAlbumSource(MusicAlbumSources.Apple));
+
+        await nowhere.ScanAsync(MetadataKind.Music);
+
+        Assert.AreEqual("MusicBrainz didn't answer and Deezer and Apple haven't got it. Check again later.", nowhere.State(MetadataKind.Music).Reviews.Single().Problem);
+    }
+
+    [TestMethod]
     public async Task A_release_picked_by_hand_is_used_as_it_is()
     {
         var library = Path.Combine(Folder, "music");
@@ -654,6 +679,54 @@ public class MusicAlbumSourceTests
             """);
 
         CollectionAssert.AreEqual(new long[] { 3, 2, 1 }, AppleMusicClient.Candidates(json.RootElement, 12, "2019"));
+    }
+
+    [TestMethod]
+    public void A_Deezer_album_and_its_tracks_become_a_release()
+    {
+        using var album = JsonDocument.Parse("""
+            {"id":42,"title":"Harbour Lights","link":"https://music.example/album/42","release_date":"2020-03-06",
+             "artist":{"name":"Low Tide"},"genres":{"data":[{"name":"Folk"},{"name":"Pop"}]}}
+            """);
+        using var tracks = JsonDocument.Parse("""
+            {"data":[
+              {"title":"Gulls","track_position":2,"disk_number":1,"artist":{"name":"Low Tide"}},
+              {"title":"Pier","track_position":1,"disk_number":1,"artist":{"name":"Low Tide"}},
+              {"title":"Lantern","track_position":1,"disk_number":2,"artist":{"name":"Low Tide feat. Shore"}}
+            ],"total":3}
+            """);
+
+        var release = DeezerMusicClient.Parse(album.RootElement, tracks.RootElement)!;
+
+        Assert.AreEqual("deezer:42", release.Id);
+        Assert.AreEqual("Harbour Lights", release.Title);
+        Assert.AreEqual("Low Tide", release.Artist);
+        Assert.AreEqual("2020", release.Year);
+        Assert.AreEqual(MusicAlbumSources.Deezer, release.Source);
+        Assert.AreEqual("https://music.example/album/42", release.Url);
+        CollectionAssert.AreEqual(new[] { "Folk", "Pop" }, release.Genres.ToList());
+        Assert.HasCount(2, release.Media);
+        CollectionAssert.AreEqual(new[] { "Pier", "Gulls" }, release.Media[0].Tracks.Select(track => track.Title).ToList());
+        Assert.AreEqual("Low Tide feat. Shore", release.Media[1].Tracks.Single().Artist);
+
+        using var empty = JsonDocument.Parse("""{"data":[]}""");
+
+        Assert.IsNull(DeezerMusicClient.Parse(album.RootElement, empty.RootElement), "No tracks, nothing to match.");
+    }
+
+    [TestMethod]
+    public void Deezer_candidates_put_the_closest_track_count_first_and_fewer_tracks_last()
+    {
+        using var json = JsonDocument.Parse("""
+            {"data":[
+              {"id":1,"nb_tracks":9},
+              {"id":2,"nb_tracks":14},
+              {"id":3,"nb_tracks":12},
+              {"id":4,"nb_tracks":1}
+            ]}
+            """);
+
+        CollectionAssert.AreEqual(new long[] { 3, 2, 1 }, DeezerMusicClient.Candidates(json.RootElement, 12));
     }
 
     [TestMethod]

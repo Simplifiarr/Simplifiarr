@@ -6,6 +6,8 @@ public static class MusicAlbumSources
     public const string MusicBrainz = "MusicBrainz";
 
     public const string Apple = "Apple";
+
+    public const string Deezer = "Deezer";
 }
 
 /// <summary>

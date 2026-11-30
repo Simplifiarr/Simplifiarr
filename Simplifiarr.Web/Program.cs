@@ -142,6 +142,7 @@ builder.Services.AddSingleton<IMusicCleanupService, MusicCleanupService>();
 builder.Services.AddSingleton<IMusicConvertService, MusicConvertService>();
 builder.Services.AddHttpClient<IMusicBrainzClient, MusicBrainzClient>();
 builder.Services.AddHttpClient<AppleMusicClient>();
+builder.Services.AddHttpClient<DeezerMusicClient>();
 builder.Services.AddHttpClient(nameof(CoverService));
 builder.Services.AddSingleton<ICoverService>(services =>
     new CoverService(
@@ -173,7 +174,8 @@ builder.Services.AddSingleton<IMetadataFixerService>(services =>
         ],
         torrents: services.GetRequiredService<ITorrentClient>(),
         musicBrainz: services.GetRequiredService<IMusicBrainzClient>(),
-        musicBackups: [services.GetRequiredService<AppleMusicClient>()]);
+        // Deezer first: it allows far more requests than Apple.
+        musicBackups: [services.GetRequiredService<DeezerMusicClient>(), services.GetRequiredService<AppleMusicClient>()]);
 });
 
 var app = builder.Build();

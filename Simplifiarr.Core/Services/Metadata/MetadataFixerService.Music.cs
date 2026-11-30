@@ -242,7 +242,7 @@ public partial class MetadataFixerService
                 {
                     Item = item,
                     Match = MetadataMatch.None,
-                    Problem = $"MusicBrainz didn't answer and {string.Join(" and ", backups.Select(source => source.Name))} hasn't got it. Check again later."
+                    Problem = $"MusicBrainz didn't answer and {string.Join(" and ", backups.Select(source => source.Name))} {(backups.Count == 1 ? "hasn't" : "haven't")} got it. Check again later."
                 },
                 MusicOutcome.Listed,
                 true);
