@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 
@@ -76,6 +78,68 @@ public static class FilePermissions
 
         return identities;
     }
+
+    private const uint FilePersistentAcls = 0x8;
+
+    private static readonly ConcurrentDictionary<string, bool> VolumeKeepsPermissionsCache =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Whether the drive this path is on stores Windows permissions at all.
+    /// exFAT and FAT32 drives don't: Windows reports a made-up "Everyone:
+    /// full control" on every file, which can't be changed and never comes
+    /// from the folder, so permission checks there are meaningless. When the
+    /// drive can't be asked, this answers true so the checks still run.
+    /// </summary>
+    public static bool VolumeKeepsPermissions(
+        string path)
+    {
+        string? root;
+
+        try
+        {
+            root = Path.GetPathRoot(Path.GetFullPath(path));
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return true;
+        }
+
+        if (string.IsNullOrEmpty(root))
+        {
+            return true;
+        }
+
+        if (!root.EndsWith('\\'))
+        {
+            root += "\\";
+        }
+
+        if (VolumeKeepsPermissionsCache.TryGetValue(root, out var known))
+        {
+            return known;
+        }
+
+        // Only a real answer is remembered: a drive that couldn't be asked
+        // (unplugged, offline share) is asked again next time.
+        if (!GetVolumeInformation(root, null, 0, out _, out _, out var flags, null, 0))
+        {
+            return true;
+        }
+
+        return VolumeKeepsPermissionsCache[root] = (flags & FilePersistentAcls) != 0;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool GetVolumeInformation(
+        string rootPathName,
+        char[]? volumeNameBuffer,
+        int volumeNameSize,
+        out uint volumeSerialNumber,
+        out uint maximumComponentLength,
+        out uint fileSystemFlags,
+        char[]? fileSystemNameBuffer,
+        int fileSystemNameSize);
 
     /// <summary>
     /// Whether any of these identities is allowed to read the file and none

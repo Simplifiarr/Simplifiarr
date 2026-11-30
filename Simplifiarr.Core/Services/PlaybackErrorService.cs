@@ -316,7 +316,13 @@ public class PlaybackErrorService : IPlaybackErrorService
                 sourceUrl: source);
         }
 
-        // ---- Permissions.
+        // ---- Permissions. exFAT and FAT32 drives don't store any: every
+        // file reads as "Everyone: full control", so there's nothing to check.
+        if (!FilePermissions.VolumeKeepsPermissions(file.FullPath))
+        {
+            return;
+        }
+
         FileSecurity security;
 
         try

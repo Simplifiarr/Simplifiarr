@@ -414,4 +414,24 @@ public class PlaybackErrorTests : TempFolderTest
 
         Assert.IsFalse(FilePermissions.MatchesFolder(moved, folder));
     }
+
+    [TestMethod]
+    public void Drives_without_permissions_are_skipped()
+    {
+        // The system drive is NTFS, which stores permissions.
+        var system = Path.GetPathRoot(Environment.SystemDirectory)!;
+
+        Assert.IsTrue(FilePermissions.VolumeKeepsPermissions(Path.Combine(system, "Windows", "x.mkv")));
+
+        // Every exFAT or FAT32 drive on this PC reports that it doesn't.
+        foreach (var drive in DriveInfo.GetDrives().Where(d => d.IsReady && d.DriveFormat is "exFAT" or "FAT32" or "FAT"))
+        {
+            Assert.IsFalse(
+                FilePermissions.VolumeKeepsPermissions(Path.Combine(drive.RootDirectory.FullName, "Music", "x.mp3")),
+                drive.Name);
+        }
+
+        // A drive that can't be asked: keep checking rather than hide problems.
+        Assert.IsTrue(FilePermissions.VolumeKeepsPermissions(@"\\no-such-server-xyz\share\x.mkv"));
+    }
 }
