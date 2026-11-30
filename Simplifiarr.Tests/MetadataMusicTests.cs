@@ -203,24 +203,85 @@ public class MusicAlbumPlannerTests
 [TestClass]
 public class MetadataMusicServiceTests : TempFolderTest
 {
-    private sealed class FakeMusicBrainz(MbRelease release) : IMusicBrainzClient
+    /// <summary>A source that has these releases, found by their exact title.</summary>
+    internal class FakeAlbumSource(string name, params MbRelease[] releases) : IMusicAlbumSource
     {
-        public int Searches { get; private set; }
+        private int _searches;
+
+        public int Searches => _searches;
+
+        /// <summary>Track lists handed out, i.e. what a real source would have fetched.</summary>
+        public int Fetched { get; private set; }
 
         public bool Reachable { get; set; } = true;
 
-        public Task<IReadOnlyList<MbRelease>> FindReleasesAsync(string artist, string album, int trackCount, string? year, int max = 4)
-        {
-            Searches++;
+        public string Name => name;
 
-            return Task.FromResult<IReadOnlyList<MbRelease>>(Reachable && album == release.Title ? [release] : []);
+        public async IAsyncEnumerable<MbRelease> FindReleasesAsync(
+            string artist,
+            string album,
+            int trackCount,
+            string? year,
+            MusicLookupAnswer? answer = null,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref _searches);
+            await Task.Yield();
+
+            if (!Reachable)
+            {
+                answer?.Unanswered = true;
+                yield break;
+            }
+
+            foreach (var release in releases.Where(release => release.Title == album))
+            {
+                Fetched++;
+                yield return release;
+            }
         }
 
-        public Task<MbRelease?> GetReleaseAsync(string id) =>
-            Task.FromResult(id == release.Id ? release : null);
+        protected MbRelease? ById(string id) => releases.FirstOrDefault(release => release.Id == id);
+    }
+
+    internal sealed class FakeMusicBrainz(params MbRelease[] releases) : FakeAlbumSource(MusicAlbumSources.MusicBrainz, releases), IMusicBrainzClient
+    {
+        public Task<MbRelease?> GetReleaseAsync(string id, MusicLookupAnswer? answer = null)
+        {
+            if (!Reachable)
+            {
+                answer?.Unanswered = true;
+            }
+
+            return Task.FromResult(Reachable ? ById(id) : null);
+        }
 
         public Task<IReadOnlyList<string>> GetReleaseGroupGenresAsync(string id) =>
             Task.FromResult<IReadOnlyList<string>>(["Folk"]);
+    }
+
+    private static MbRelease AppleAlbum(string title) =>
+        new("apple:42", title, "Low Tide", "2020", null, null,
+            [new MbMedium(1, null, [new MbTrack(1, "Pier", "Low Tide"), new MbTrack(2, "Gulls", "Low Tide")])])
+        {
+            Source = MusicAlbumSources.Apple,
+            Link = "https://music.example/album/42",
+            Genres = ["Folk"]
+        };
+
+    private MetadataFixerService Fixer(JellyfinSettings settings, IMusicBrainzClient musicBrainz, params IMusicAlbumSource[] backups)
+    {
+        var http = new HttpClient(new FakeMetadataWeb());
+
+        return new MetadataFixerService(
+            new JellyfinClient(http, settings),
+            settings,
+            new HistoryService(settings),
+            http,
+            [new MusicBrainzSource()],
+            Path.Combine(Folder, "data"),
+            musicBrainz: musicBrainz,
+            musicBackups: backups);
     }
 
     private const string ReleaseId = "0f0f0f0f-1111-2222-3333-444444444444";
@@ -346,8 +407,7 @@ public class MetadataMusicServiceTests : TempFolderTest
 
         var release = new MbRelease(ReleaseId, "Harbour Lights", "Low Tide", "2019", null, null, []);
         var down = new FakeMusicBrainz(release) { Reachable = false };
-        var http = new HttpClient(new FakeMetadataWeb());
-        var fixer = new MetadataFixerService(new JellyfinClient(http, settings), settings, new HistoryService(settings), http, [new MusicBrainzSource()], Path.Combine(Folder, "data"), musicBrainz: down);
+        var fixer = Fixer(settings, down);
 
         await fixer.ScanAsync(MetadataKind.Music);
 
@@ -355,6 +415,99 @@ public class MetadataMusicServiceTests : TempFolderTest
 
         StringAssert.Contains(state.Error, "isn't answering");
         Assert.IsEmpty(state.Reviews, "Nothing is called not found when MusicBrainz wasn't asked.");
+    }
+
+    [TestMethod]
+    public async Task When_MusicBrainz_and_Apple_both_do_not_answer_the_check_stops()
+    {
+        var library = Path.Combine(Folder, "music");
+
+        for (var index = 1; index <= 5; index++)
+        {
+            await MakeTrack(Path.Combine(library, "Low Tide", $"Album {index}"), "01 Pier.flac", "Pier", 1);
+        }
+
+        var settings = new JellyfinSettings();
+        settings.Settings.DriveProfiles = [new DriveProfile { Name = "M", Enabled = true, MusicLibraryPath = library }];
+
+        var fixer = Fixer(settings, new FakeMusicBrainz { Reachable = false }, new FakeAlbumSource(MusicAlbumSources.Apple) { Reachable = false });
+
+        await fixer.ScanAsync(MetadataKind.Music);
+
+        var state = fixer.State(MetadataKind.Music);
+
+        StringAssert.Contains(state.Error, "Neither MusicBrainz nor Apple");
+        Assert.IsEmpty(state.Reviews);
+    }
+
+    [TestMethod]
+    public async Task When_MusicBrainz_is_down_Apple_fills_the_tags_without_ids_and_MusicBrainz_stops_being_asked()
+    {
+        var library = Path.Combine(Folder, "music");
+
+        for (var index = 1; index <= 8; index++)
+        {
+            var album = Path.Combine(library, "Low Tide", $"Album {index}");
+            await MakeTrack(album, "01 Pier.flac", "Pier", 1);
+            await MakeTrack(album, "02 Gulls.flac", "Gulls", 2);
+        }
+
+        var settings = new JellyfinSettings();
+        settings.Settings.DriveProfiles = [new DriveProfile { Name = "M", Enabled = true, MusicLibraryPath = library }];
+
+        // Every track says its album is "Harbour Lights".
+        var down = new FakeMusicBrainz { Reachable = false };
+        var apple = new FakeAlbumSource(MusicAlbumSources.Apple, AppleAlbum("Harbour Lights"));
+        var fixer = Fixer(settings, down, apple);
+
+        await fixer.ScanAsync(MetadataKind.Music);
+
+        var state = fixer.State(MetadataKind.Music);
+
+        Assert.IsNull(state.Error, state.Error);
+        Assert.HasCount(8, state.Reviews);
+        Assert.IsLessThanOrEqualTo(6, down.Searches, "After three albums in a row without an answer, MusicBrainz is left out (a few were already under way).");
+        Assert.AreEqual(8, apple.Searches);
+
+        var review = state.Reviews[0];
+
+        Assert.AreEqual(MetadataMatch.Unsure, review.Match, "One other site's word isn't sure.");
+        Assert.AreEqual(MusicAlbumSources.Apple, review.MatchSource);
+        Assert.AreEqual("https://music.example/album/42", review.Link);
+        StringAssert.Contains(review.Problem, "MusicBrainz didn't answer");
+        StringAssert.Contains(review.Problem, "Found on Apple");
+        Assert.IsFalse(review.Changes.Any(change => change.Field == MetadataFields.Ids), "Apple's ids aren't MusicBrainz's.");
+        Assert.AreEqual("Folk", review.Changes.Single(change => change.Field == MetadataFields.Genres).New.Single());
+        Assert.IsTrue(review.Changes.All(change => change.Source == MusicAlbumSources.Apple));
+        Assert.IsTrue(review.Album!.Tracks.All(track => track.New.MbAlbumId is null && track.New.MbReleaseTrackId is null));
+    }
+
+    [TestMethod]
+    public async Task An_album_MusicBrainz_has_not_got_is_found_on_Apple_and_one_neither_has_is_not_found()
+    {
+        var library = Path.Combine(Folder, "music");
+        await MakeTrack(Path.Combine(library, "Low Tide", "Harbour Lights"), "01 Pier.flac", "Pier", 1);
+        await MakeTrack(Path.Combine(library, "Low Tide", "Harbour Lights"), "02 Gulls.flac", "Gulls", 2);
+
+        var settings = new JellyfinSettings();
+        settings.Settings.DriveProfiles = [new DriveProfile { Name = "M", Enabled = true, MusicLibraryPath = library }];
+
+        var musicBrainz = new FakeMusicBrainz();
+        var fixer = Fixer(settings, musicBrainz, new FakeAlbumSource(MusicAlbumSources.Apple, AppleAlbum("Harbour Lights")));
+
+        await fixer.ScanAsync(MetadataKind.Music);
+
+        var review = fixer.State(MetadataKind.Music).Reviews.Single();
+
+        Assert.AreEqual(1, musicBrainz.Searches, "MusicBrainz was asked and answered: it hasn't got it.");
+        Assert.AreEqual(MusicAlbumSources.Apple, review.MatchSource);
+        Assert.AreEqual("Found on Apple, not MusicBrainz. Check it's this album and edition.", review.Problem, "MusicBrainz answered, so there's no \"check again later\".");
+
+        var nowhere = Fixer(settings, new FakeMusicBrainz(), new FakeAlbumSource(MusicAlbumSources.Apple));
+
+        await nowhere.ScanAsync(MetadataKind.Music);
+
+        Assert.AreEqual(MetadataMatch.None, nowhere.State(MetadataKind.Music).Reviews.Single().Match);
     }
 
     [TestMethod]
@@ -381,5 +534,133 @@ public class MetadataMusicServiceTests : TempFolderTest
         Assert.AreEqual("Low Tide - Harbour Lights (Deluxe) (2019, CD)", review.FoundAs);
         CollectionAssert.AreEqual(new[] { $"release:{ReleaseId}" }, review.Changes.Single(change => change.Field == MetadataFields.Ids).New.ToList());
         Assert.IsFalse(review.Changes.Any(change => change.Field == MetadataFields.Title), "The album has a name already; filling blanks leaves it.");
+    }
+}
+
+[TestClass]
+public class MusicAlbumSourceTests
+{
+    private static List<MusicTrack> Tracks(string album, params string[] titles) =>
+        titles.Select((title, index) => new MusicTrack
+        {
+            Path = $@"C:\m\Low Tide\{album}\{index + 1:00} {title}.flac",
+            Folder = $@"C:\m\Low Tide\{album}",
+            Extension = ".flac",
+            Tags = new MusicTags { Title = title, Artist = "Low Tide", Album = album, Track = index + 1 }
+        }).ToList();
+
+    private static MbRelease Release(string id, string title, params string[] titles) =>
+        new(id, title, "Low Tide", "2019", null, null,
+            [new MbMedium(1, "CD", titles.Select((name, index) => new MbTrack(index + 1, name, "Low Tide")).ToList())]);
+
+    [TestMethod]
+    public async Task The_lookup_stops_at_the_first_release_that_is_exactly_the_folder()
+    {
+        var tracks = Tracks("Harbour Lights", "Pier", "Gulls");
+
+        var source =
+            new MetadataMusicServiceTests.FakeMusicBrainz(
+                Release("a", "Harbour Lights", "Pier", "Gulls"),
+                Release("b", "Harbour Lights", "Pier", "Gulls", "Bonus"));
+
+        var found = await MusicAlbumLookup.FindAsync(source, tracks, @"C:\m\Low Tide\Harbour Lights", max: 3, firstFit: true);
+
+        Assert.AreEqual("a", found.Single().Release.Id);
+        Assert.AreEqual(1, source.Fetched, "The second release's track list was never needed.");
+
+        var all = await MusicAlbumLookup.FindAsync(source, tracks, @"C:\m\Low Tide\Harbour Lights", max: 3);
+
+        Assert.HasCount(2, all, "Without firstFit every candidate is fetched, for a choice.");
+    }
+
+    [TestMethod]
+    public async Task The_plain_name_is_only_searched_when_the_full_one_found_nothing_that_fits()
+    {
+        var tracks = Tracks("Harbour Lights (Deluxe Edition)", "Pier", "Gulls");
+        var source = new MetadataMusicServiceTests.FakeMusicBrainz(Release("a", "Harbour Lights", "Pier", "Gulls"));
+
+        var found = await MusicAlbumLookup.FindAsync(source, tracks, @"C:\m\Low Tide\Harbour Lights (Deluxe Edition)", firstFit: true);
+
+        Assert.AreEqual("a", found.Single().Release.Id);
+        Assert.AreEqual(2, source.Searches, "The full name, then the plain one.");
+    }
+
+    [TestMethod]
+    public async Task Another_sites_album_of_the_same_name_by_someone_else_is_not_taken()
+    {
+        var tracks = Tracks("Harbour Lights", "Pier", "Gulls");
+
+        var cover =
+            new MbRelease("apple:7", "Harbour Lights", "Quiet Keys Piano", "2020", null, null,
+                [new MbMedium(1, null, [new MbTrack(1, "Pier", "Quiet Keys Piano"), new MbTrack(2, "Gulls", "Quiet Keys Piano")])])
+            {
+                Source = MusicAlbumSources.Apple
+            };
+
+        var source = new MetadataMusicServiceTests.FakeAlbumSource(MusicAlbumSources.Apple, cover);
+
+        Assert.IsEmpty(await MusicAlbumLookup.FindAsync(source, tracks, @"C:\m\Low Tide\Harbour Lights", firstFit: true));
+    }
+
+    [TestMethod]
+    public void A_release_from_another_site_never_gives_MusicBrainz_ids()
+    {
+        var tracks = Tracks("Harbour Lights", "Pier");
+        var release = Release("apple:42", "Harbour Lights", "Pier");
+        var apple = new MbRelease(release.Id, release.Title, release.Artist, release.Year, null, null, release.Media) { Source = MusicAlbumSources.Apple, ReleaseGroupId = "x" };
+
+        var proposal = MusicBrainzMatcher.Match(tracks, apple).Tracks.Single().NewTags;
+
+        Assert.IsNull(proposal.MbAlbumId);
+        Assert.IsNull(proposal.MbReleaseGroupId);
+        Assert.AreEqual("Pier", proposal.Title);
+    }
+
+    [TestMethod]
+    public void An_iTunes_album_lookup_becomes_a_release()
+    {
+        using var json = JsonDocument.Parse("""
+            {"resultCount":4,"results":[
+              {"wrapperType":"collection","collectionId":42,"collectionName":"Harbour Lights - EP","artistName":"Low Tide","releaseDate":"2020-03-06T08:00:00Z","primaryGenreName":"Folk","collectionViewUrl":"https://music.example/album/42?uo=4"},
+              {"wrapperType":"track","kind":"song","trackName":"Gulls","artistName":"Low Tide","discNumber":1,"trackNumber":2},
+              {"wrapperType":"track","kind":"song","trackName":"Pier","artistName":"Low Tide","discNumber":1,"trackNumber":1},
+              {"wrapperType":"track","kind":"song","trackName":"Lantern","artistName":"Low Tide feat. Shore","discNumber":2,"trackNumber":1}
+            ]}
+            """);
+
+        var release = AppleMusicClient.Parse(json.RootElement)!;
+
+        Assert.AreEqual("apple:42", release.Id);
+        Assert.AreEqual("Harbour Lights", release.Title, "The store's \" - EP\" isn't the album's name.");
+        Assert.AreEqual("2020", release.Year);
+        Assert.AreEqual(MusicAlbumSources.Apple, release.Source);
+        Assert.AreEqual("https://music.example/album/42", release.Url);
+        CollectionAssert.AreEqual(new[] { "Folk" }, release.Genres.ToList());
+        Assert.HasCount(2, release.Media);
+        CollectionAssert.AreEqual(new[] { "Pier", "Gulls" }, release.Media[0].Tracks.Select(track => track.Title).ToList());
+        Assert.AreEqual("Low Tide feat. Shore", release.Media[1].Tracks.Single().Artist);
+    }
+
+    [TestMethod]
+    public void iTunes_candidates_put_censored_editions_last_and_the_closest_track_count_first()
+    {
+        using var json = JsonDocument.Parse("""
+            {"results":[
+              {"wrapperType":"collection","collectionId":1,"trackCount":12,"collectionExplicitness":"cleaned","releaseDate":"2019-01-01T00:00:00Z"},
+              {"wrapperType":"collection","collectionId":2,"trackCount":20,"collectionExplicitness":"explicit","releaseDate":"2021-01-01T00:00:00Z"},
+              {"wrapperType":"collection","collectionId":3,"trackCount":12,"collectionExplicitness":"explicit","releaseDate":"2019-01-01T00:00:00Z"},
+              {"wrapperType":"artist","artistId":9}
+            ]}
+            """);
+
+        CollectionAssert.AreEqual(new long[] { 3, 2, 1 }, AppleMusicClient.Candidates(json.RootElement, 12, "2019"));
+    }
+
+    [TestMethod]
+    public void The_store_name_of_a_single_or_EP_is_the_album_name()
+    {
+        Assert.AreEqual("Pier", AppleMusicClient.AlbumName("Pier - Single"));
+        Assert.AreEqual("Harbour Lights", AppleMusicClient.AlbumName("Harbour Lights - EP"));
+        Assert.AreEqual("Ep - Live", AppleMusicClient.AlbumName("Ep - Live"));
     }
 }

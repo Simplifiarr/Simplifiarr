@@ -7,7 +7,8 @@ namespace Simplifiarr.Core.Services.Metadata;
 /// <summary>
 /// The Music tab. An album is its folder: its tracks' tags are read from
 /// the files (Jellyfin reads them from there too), it is matched against a
-/// MusicBrainz release track by track, and applying writes the tags into
+/// MusicBrainz release track by track (or, when MusicBrainz hasn't got it or
+/// is down, another source's album), and applying writes the tags into
 /// the tracks. Seeding tracks are never rewritten: the torrent would break.
 /// </summary>
 public partial class MetadataFixerService
@@ -20,11 +21,18 @@ public partial class MetadataFixerService
         Complete,
         Seeding,
 
-        /// <summary>MusicBrainz didn't answer, so whether it has the album isn't known.</summary>
+        /// <summary>No source answered, so whether any has the album isn't known.</summary>
         Unanswered
     }
 
-    /// <summary>Albums in a row MusicBrainz doesn't answer for before the check stops.</summary>
+    /// <summary>How one album's lookup went.</summary>
+    private sealed record MusicLookup(MetadataReview? Review, MusicOutcome Outcome, bool MusicBrainzUnanswered);
+
+    /// <summary>
+    /// Albums in a row MusicBrainz doesn't answer for before the rest are
+    /// looked up on the other sources only; albums in a row no source
+    /// answers for before the check stops.
+    /// </summary>
     private const int UnansweredBeforeGivingUp = 3;
 
     private async Task<List<MetadataReview>> ScanMusicAsync(
@@ -52,10 +60,13 @@ public partial class MetadataFixerService
 
         var byFolder = albums.ToDictionary(album => album.Folder, StringComparer.OrdinalIgnoreCase);
 
-        // When MusicBrainz is busy or down, every album would come back "not
-        // found" a slow 20 seconds at a time; a few in a row stop the check.
+        // When MusicBrainz is busy or down, every album would wait a slow 20
+        // seconds for it: after a few in a row it's left out, and when no
+        // source answers either, the check stops.
         using var giveUp = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var unanswered = 0;
+        var musicBrainzUnanswered = 0;
+        var musicBrainzDown = false;
 
         try
         {
@@ -65,16 +76,29 @@ public partial class MetadataFixerService
                 giveUp.Token,
                 async (entry, token) =>
                 {
-                    var (review, outcome) = await MusicReviewAsync(musicBrainz, byFolder[entry.Id], rules, seeding, null, token);
+                    bool skip;
 
                     lock (state)
                     {
-                        unanswered = outcome == MusicOutcome.Unanswered ? unanswered + 1 : 0;
+                        skip = musicBrainzDown;
+                    }
 
-                        switch (outcome)
+                    var lookup = await MusicReviewAsync(musicBrainz, _musicBackups, byFolder[entry.Id], rules, seeding, null, skip, token);
+
+                    lock (state)
+                    {
+                        unanswered = lookup.Outcome == MusicOutcome.Unanswered ? unanswered + 1 : 0;
+
+                        if (!skip)
                         {
-                            case MusicOutcome.Listed when review is not null:
-                                reviews.Add(review);
+                            musicBrainzUnanswered = lookup.MusicBrainzUnanswered ? musicBrainzUnanswered + 1 : 0;
+                            musicBrainzDown |= musicBrainzUnanswered >= UnansweredBeforeGivingUp && _musicBackups.Count > 0;
+                        }
+
+                        switch (lookup.Outcome)
+                        {
+                            case MusicOutcome.Listed when lookup.Review is not null:
+                                reviews.Add(lookup.Review);
                                 break;
                             case MusicOutcome.Seeding:
                                 state.Seeding++;
@@ -95,7 +119,10 @@ public partial class MetadataFixerService
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new InvalidOperationException("MusicBrainz isn't answering right now (it's busy or down), so the check stopped. Try again later.");
+            throw new InvalidOperationException(
+                _musicBackups.Count == 0
+                    ? "MusicBrainz isn't answering right now (it's busy or down), so the check stopped. Try again later."
+                    : $"Neither MusicBrainz nor {string.Join(" nor ", _musicBackups.Select(source => source.Name))} is answering right now, so the check stopped. Try again later.");
         }
 
         return reviews
@@ -106,14 +133,19 @@ public partial class MetadataFixerService
 
     /// <summary>
     /// What would change on one album. Not listed: nothing it lacks
-    /// (Complete), or every track seeding (Seeding).
+    /// (Complete), or every track seeding (Seeding). MusicBrainz is asked
+    /// first, for its ids; the other sources when it has no release that
+    /// fits the whole folder, or doesn't answer, or
+    /// <paramref name="skipMusicBrainz"/> (it hasn't been answering).
     /// </summary>
-    private static async Task<(MetadataReview? Review, MusicOutcome Outcome)> MusicReviewAsync(
+    private static async Task<MusicLookup> MusicReviewAsync(
         IMusicBrainzClient musicBrainz,
+        IReadOnlyList<IMusicAlbumSource> backups,
         MusicAlbum album,
         MetadataKindRules rules,
         SeedingCheck seeding,
         string? chosenId,
+        bool skipMusicBrainz,
         CancellationToken cancellationToken)
     {
         var unwritable =
@@ -129,56 +161,112 @@ public partial class MetadataFixerService
 
         if (writable.Count == 0)
         {
-            return (null, MusicOutcome.Seeding);
+            return new MusicLookup(null, MusicOutcome.Seeding, false);
         }
 
-        if (chosenId is null && MusicAlbumPlanner.Needed(writable, rules).Count == 0)
+        var needed = MusicAlbumPlanner.Needed(writable, rules);
+
+        if (chosenId is null && needed.Count == 0)
         {
-            return (null, MusicOutcome.Complete);
+            return new MusicLookup(null, MusicOutcome.Complete, false);
         }
 
         cancellationToken.ThrowIfCancellationRequested();
 
         MusicMatch? match = null;
         var byId = false;
+        var answer = new MusicLookupAnswer();
 
-        // An id picked by hand, or the one every track already has, is used as it is.
-        var ids = writable.Select(track => track.Tags.MbAlbumId).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        var known = chosenId ?? (ids.Count == 1 ? ids[0] : null);
-
-        if (known is not null)
+        if (!skipMusicBrainz)
         {
-            if (await musicBrainz.GetReleaseAsync(known) is { } release)
+            // An id picked by hand, or the one every track already has, is used as it is.
+            var ids = writable.Select(track => track.Tags.MbAlbumId).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var known = chosenId ?? (ids.Count == 1 ? ids[0] : null);
+
+            if (known is not null)
             {
-                match = MusicBrainzMatcher.Match(album.Tracks, release);
-                byId = true;
+                if (await musicBrainz.GetReleaseAsync(known, answer) is { } release)
+                {
+                    match = MusicBrainzMatcher.Match(album.Tracks, release);
+                    byId = true;
+                }
+                else if (chosenId is not null)
+                {
+                    return answer.Unanswered
+                        ? new MusicLookup(null, MusicOutcome.Unanswered, true)
+                        : new MusicLookup(new MetadataReview { Item = item, Match = MetadataMatch.None, Problem = "MusicBrainz has no release with that id." }, MusicOutcome.Listed, false);
+                }
             }
-            else if (chosenId is not null)
+
+            match ??= (await MusicAlbumLookup.FindAsync(musicBrainz, album.Tracks, album.Folder, max: 3, answer, firstFit: true, cancellationToken)).FirstOrDefault();
+        }
+
+        var musicBrainzUnanswered = skipMusicBrainz || answer.Unanswered;
+        var backupsUnanswered = true;
+
+        // A release picked by hand is MusicBrainz's; otherwise the other
+        // sources are asked when it has nothing that fits the whole folder.
+        if (chosenId is null && match is not { FitsWholeFolder: true })
+        {
+            foreach (var backup in backups)
             {
-                return (new MetadataReview { Item = item, Match = MetadataMatch.None, Problem = "MusicBrainz has no release with that id." }, MusicOutcome.Listed);
+                var backupAnswer = new MusicLookupAnswer();
+                var found = (await MusicAlbumLookup.FindAsync(backup, album.Tracks, album.Folder, max: 2, backupAnswer, firstFit: true, cancellationToken)).FirstOrDefault();
+
+                backupsUnanswered &= backupAnswer.Unanswered;
+
+                if (found is { FitsWholeFolder: true } || found is not null && match is null)
+                {
+                    match = found;
+                }
+
+                if (match is { FitsWholeFolder: true })
+                {
+                    break;
+                }
             }
         }
 
-        match ??= (await MusicAlbumLookup.FindAsync(musicBrainz, album.Tracks, album.Folder, max: 3)).FirstOrDefault();
-
-        if (match is null && !musicBrainz.Reachable)
+        if (match is null && musicBrainzUnanswered)
         {
-            return (new MetadataReview { Item = item, Match = MetadataMatch.None, Problem = "MusicBrainz didn't answer, so it wasn't looked up. Check again later." }, MusicOutcome.Unanswered);
+            if (backups.Count == 0 || backupsUnanswered)
+            {
+                return new MusicLookup(
+                    new MetadataReview { Item = item, Match = MetadataMatch.None, Problem = "MusicBrainz didn't answer, so it wasn't looked up. Check again later." },
+                    MusicOutcome.Unanswered,
+                    true);
+            }
+
+            return new MusicLookup(
+                new MetadataReview
+                {
+                    Item = item,
+                    Match = MetadataMatch.None,
+                    Problem = $"MusicBrainz didn't answer and {string.Join(" and ", backups.Select(source => source.Name))} hasn't got it. Check again later."
+                },
+                MusicOutcome.Listed,
+                true);
         }
 
-        // Genres are usually voted on the album, not on each of its editions.
+        // Genres are usually voted on the album, not on each of its editions,
+        // and are only worth asking for when a track lacks them.
         var genres = match?.Release.Genres ?? [];
 
-        if (match is not null && genres.Count == 0 && rules.IsOn(MetadataFields.Genres) && match.Release.ReleaseGroupId is { } group)
+        if (match is not null && genres.Count == 0 && needed.Contains(MetadataFields.Genres) && match.Release.ReleaseGroupId is { } group)
         {
             genres = await musicBrainz.GetReleaseGroupGenresAsync(group);
         }
 
-        var review = MusicAlbumPlanner.Plan(item, album.Tracks, unwritable, match, genres, rules, byId);
+        var note =
+            match is not null && match.Release.Source != MusicAlbumSources.MusicBrainz && musicBrainzUnanswered && needed.Contains(MetadataFields.Ids)
+                ? "MusicBrainz didn't answer, so its IDs aren't here; check again later to add them."
+                : null;
+
+        var review = MusicAlbumPlanner.Plan(item, album.Tracks, unwritable, match, genres, rules, byId, note);
 
         return review.Changes.Count == 0 && review.Match != MetadataMatch.None && review.Problem is null
-            ? (null, MusicOutcome.Complete)
-            : (review, MusicOutcome.Listed);
+            ? new MusicLookup(null, MusicOutcome.Complete, musicBrainzUnanswered)
+            : new MusicLookup(review, MusicOutcome.Listed, musicBrainzUnanswered);
     }
 
     /// <summary>Every album folder in these music libraries, with its tracks' tags.</summary>
@@ -260,7 +348,7 @@ public partial class MetadataFixerService
         }
 
         var seeding = await SeedingCheck.CreateAsync(_torrents);
-        var (review, outcome) = await MusicReviewAsync(musicBrainz, album, rules, seeding, chosenId, CancellationToken.None);
+        var (review, outcome, _) = await MusicReviewAsync(musicBrainz, _musicBackups, album, rules, seeding, chosenId, false, CancellationToken.None);
 
         if (outcome == MusicOutcome.Unanswered)
         {

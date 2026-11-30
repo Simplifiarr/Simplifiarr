@@ -105,6 +105,9 @@ public static class MusicBrainzMatcher
         var proposals = new List<MusicTrackProposal>();
         var unmatched = new List<string>();
 
+        // Another site's ids aren't MusicBrainz's.
+        var ids = release.Source == MusicAlbumSources.MusicBrainz;
+
         foreach (var track in ordered)
         {
             if (!found.TryGetValue(track.Path, out var match))
@@ -122,12 +125,12 @@ public static class MusicBrainzMatcher
                 Track = match.Track.Position,
                 Disc = multiDisc ? match.Medium : track.Tags.Disc,
                 Year = release.Year ?? track.Tags.Year,
-                MbAlbumId = release.Id.Length > 0 ? release.Id : null,
-                MbReleaseGroupId = release.ReleaseGroupId,
-                MbAlbumArtistId = release.ArtistId,
-                MbArtistId = match.Track.ArtistId,
-                MbRecordingId = match.Track.RecordingId,
-                MbReleaseTrackId = match.Track.Id
+                MbAlbumId = ids && release.Id.Length > 0 ? release.Id : null,
+                MbReleaseGroupId = ids ? release.ReleaseGroupId : null,
+                MbAlbumArtistId = ids ? release.ArtistId : null,
+                MbArtistId = ids ? match.Track.ArtistId : null,
+                MbRecordingId = ids ? match.Track.RecordingId : null,
+                MbReleaseTrackId = ids ? match.Track.Id : null
             };
 
             proposals.Add(new MusicTrackProposal(track.Path, tags, Changes(track.Tags, tags)));

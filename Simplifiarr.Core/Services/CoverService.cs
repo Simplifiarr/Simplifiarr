@@ -93,10 +93,6 @@ public sealed partial class CoverService : ICoverService
 
     private static readonly string[] PictureExtensions = [".jpg", ".jpeg", ".png", ".webp"];
 
-    // One iTunes search at a time, across the whole app.
-    private static readonly SemaphoreSlim ITunesGate = new(1, 1);
-    private static DateTime _iTunesLastUtc = DateTime.MinValue;
-
     private readonly HttpClient _web;
     private readonly IJellyfinClient _jellyfin;
     private readonly IHistoryService _history;
@@ -681,20 +677,20 @@ public sealed partial class CoverService : ICoverService
     /// </summary>
     private async Task<JsonDocument?> ITunesJsonAsync(string url, CancellationToken cancellation)
     {
-        await ITunesGate.WaitAsync(cancellation);
+        await ITunesPace.Gate.WaitAsync(cancellation);
 
         try
         {
             for (var attempt = 1; ; attempt++)
             {
-                var wait = _iTunesLastUtc + ITunesGap - DateTime.UtcNow;
+                var wait = ITunesPace.LastUtc + ITunesGap - DateTime.UtcNow;
 
                 if (wait > TimeSpan.Zero)
                 {
                     await Task.Delay(wait, cancellation);
                 }
 
-                _iTunesLastUtc = DateTime.UtcNow;
+                ITunesPace.LastUtc = DateTime.UtcNow;
 
                 using var response = await _web.GetAsync(url, cancellation);
 
@@ -717,7 +713,7 @@ public sealed partial class CoverService : ICoverService
         }
         finally
         {
-            ITunesGate.Release();
+            ITunesPace.Gate.Release();
         }
     }
 

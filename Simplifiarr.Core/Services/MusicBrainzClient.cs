@@ -17,7 +17,13 @@ public sealed record MbRelease(
 {
     public int TrackCount => Media.Sum(medium => medium.Tracks.Count);
 
-    public string Url => $"https://musicbrainz.org/release/{Id}";
+    /// <summary>Where it was found, one of <see cref="MusicAlbumSources"/>; only MusicBrainz's releases carry its ids.</summary>
+    public string Source { get; init; } = MusicAlbumSources.MusicBrainz;
+
+    /// <summary>Its page on the source's site, when that isn't MusicBrainz.</summary>
+    public string? Link { get; init; }
+
+    public string Url => Link ?? $"https://musicbrainz.org/release/{Id}";
 
     /// <summary>The album this is an edition of.</summary>
     public string? ReleaseGroupId { get; init; }
@@ -43,19 +49,13 @@ public sealed record MbTrack(int Position, string Title, string Artist)
     public string? ArtistId { get; init; }
 }
 
-public interface IMusicBrainzClient
+public interface IMusicBrainzClient : IMusicAlbumSource
 {
-    /// <summary>Releases that might be this album, best guesses first, each with its track list.</summary>
-    Task<IReadOnlyList<MbRelease>> FindReleasesAsync(string artist, string album, int trackCount, string? year, int max = 4);
-
-    /// <summary>One release by its id, or null when MusicBrainz doesn't have it (or can't be reached).</summary>
-    Task<MbRelease?> GetReleaseAsync(string id);
+    /// <summary>One release by its id, or null when MusicBrainz doesn't have it (or can't be reached: see <paramref name="answer"/>).</summary>
+    Task<MbRelease?> GetReleaseAsync(string id, MusicLookupAnswer? answer = null);
 
     /// <summary>The genres of an album (release group), the most voted first.</summary>
     Task<IReadOnlyList<string>> GetReleaseGroupGenresAsync(string id);
-
-    /// <summary>False when the last request got no answer, or "busy" or a server error: an empty result then means nothing.</summary>
-    bool Reachable { get; }
 }
 
 /// <summary>
@@ -76,10 +76,13 @@ public sealed class MusicBrainzClient : IMusicBrainzClient
     private static readonly SemaphoreSlim OneAtATime = new(1, 1);
     private static DateTime _lastRequestUtc = DateTime.MinValue;
 
+    /// <summary>The most search results whose track lists are fetched for one album name.</summary>
+    private const int Candidates = 4;
+
     private readonly HttpClient _http;
     private readonly string? _cacheFolder;
 
-    public bool Reachable { get; private set; } = true;
+    public string Name => MusicAlbumSources.MusicBrainz;
 
     public MusicBrainzClient(HttpClient http, IUpdateService updates, string? cacheFolder = null)
     {
@@ -91,11 +94,33 @@ public sealed class MusicBrainzClient : IMusicBrainzClient
         _http.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
     }
 
-    public async Task<IReadOnlyList<MbRelease>> FindReleasesAsync(string artist, string album, int trackCount, string? year, int max = 4)
+    public async IAsyncEnumerable<MbRelease> FindReleasesAsync(
+        string artist,
+        string album,
+        int trackCount,
+        string? year,
+        MusicLookupAnswer? answer = null,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         var query = $"release:\"{Escape(album)}\"" + (string.IsNullOrWhiteSpace(artist) ? string.Empty : $" AND artist:\"{Escape(artist)}\"");
 
-        using var search = await GetAsync($"release/?query={Uri.EscapeDataString(query)}&limit=25&fmt=json");
+        var ids = await SearchAsync(query, trackCount, year, answer);
+
+        foreach (var id in ids)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (await GetReleaseAsync(id, answer) is { } release)
+            {
+                yield return release;
+            }
+        }
+    }
+
+    // The ids of the search's releases, the likeliest first.
+    private async Task<List<string>> SearchAsync(string query, int trackCount, string? year, MusicLookupAnswer? answer)
+    {
+        using var search = await GetAsync($"release/?query={Uri.EscapeDataString(query)}&limit=25&fmt=json", answer: answer);
 
         if (search is null || !search.RootElement.TryGetProperty("releases", out var found))
         {
@@ -104,7 +129,7 @@ public sealed class MusicBrainzClient : IMusicBrainzClient
 
         // Of the good name matches, the editions that look most like the
         // folder: about as many tracks (not fewer), then the same year.
-        var ids =
+        return
             found.EnumerateArray()
                 .Select(release => (
                     Id: Text(release, "id"),
@@ -117,31 +142,19 @@ public sealed class MusicBrainzClient : IMusicBrainzClient
                 .ThenByDescending(release => year is not null && release.Year == year)
                 .ThenByDescending(release => release.Official)
                 .ThenByDescending(release => release.Score)
-                .Take(max)
+                .Take(Candidates)
                 .Select(release => release.Id)
                 .ToList();
-
-        var releases = new List<MbRelease>();
-
-        foreach (var id in ids)
-        {
-            if (await GetReleaseAsync(id) is { } release)
-            {
-                releases.Add(release);
-            }
-        }
-
-        return releases;
     }
 
-    public async Task<MbRelease?> GetReleaseAsync(string id)
+    public async Task<MbRelease?> GetReleaseAsync(string id, MusicLookupAnswer? answer = null)
     {
         if (!Guid.TryParse(id, out var guid))
         {
             return null;
         }
 
-        using var detail = await GetAsync($"release/{guid:D}?inc={Includes}&fmt=json", cache: true);
+        using var detail = await GetAsync($"release/{guid:D}?inc={Includes}&fmt=json", cache: true, answer: answer);
 
         return detail is null ? null : Parse(detail.RootElement);
     }
@@ -236,7 +249,7 @@ public sealed class MusicBrainzClient : IMusicBrainzClient
         return text.Length > 0 ? text : null;
     }
 
-    private async Task<JsonDocument?> GetAsync(string path, bool cache = false)
+    private async Task<JsonDocument?> GetAsync(string path, bool cache = false, MusicLookupAnswer? answer = null)
     {
         var cached = cache && _cacheFolder is not null ? Path.Combine(_cacheFolder, CacheName(path)) : null;
 
@@ -279,7 +292,10 @@ public sealed class MusicBrainzClient : IMusicBrainzClient
                 }
 
                 // Busy or down (5xx, or still 503 after waiting) isn't the same as "it has nothing".
-                Reachable = (int)response.StatusCode < 500;
+                if ((int)response.StatusCode >= 500 && answer is not null)
+                {
+                    answer.Unanswered = true;
+                }
 
                 if (!response.IsSuccessStatusCode)
                 {
@@ -310,7 +326,11 @@ public sealed class MusicBrainzClient : IMusicBrainzClient
         catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or JsonException)
         {
             AppLog.Warn($"Couldn't reach MusicBrainz: {exception.Message}");
-            Reachable = exception is JsonException;
+
+            if (exception is not JsonException && answer is not null)
+            {
+                answer.Unanswered = true;
+            }
 
             return null;
         }

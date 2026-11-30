@@ -85,6 +85,7 @@ public partial class MetadataFixerService : IMetadataFixerService
     private readonly IReadOnlyList<IMetadataSource> _sources;
     private readonly ITorrentClient? _torrents;
     private readonly IMusicBrainzClient? _musicBrainz;
+    private readonly IReadOnlyList<IMusicAlbumSource> _musicBackups;
     private readonly string _musicTagCache;
     private readonly string _lockedFile;
     private readonly string _undoFile;
@@ -104,10 +105,12 @@ public partial class MetadataFixerService : IMetadataFixerService
         IEnumerable<IMetadataSource> sources,
         string? dataFolder = null,
         ITorrentClient? torrents = null,
-        IMusicBrainzClient? musicBrainz = null)
+        IMusicBrainzClient? musicBrainz = null,
+        IEnumerable<IMusicAlbumSource>? musicBackups = null)
     {
         _torrents = torrents;
         _musicBrainz = musicBrainz;
+        _musicBackups = musicBackups?.ToList() ?? [];
         _jellyfin = jellyfin;
         _settings = settings;
         _history = history;

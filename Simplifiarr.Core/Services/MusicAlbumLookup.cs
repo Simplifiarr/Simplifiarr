@@ -21,7 +21,22 @@ public static class MusicAlbumLookup
         return (artist, album, Most(track => track.Tags.Year));
     }
 
-    public static async Task<IReadOnlyList<MusicMatch>> FindAsync(IMusicBrainzClient musicBrainz, IReadOnlyList<MusicTrack> tracks, string albumFolder, int max = 4)
+    /// <summary>
+    /// The releases on this source the folder could be, best fit first.
+    /// <paramref name="max"/>: the most track lists fetched for each name
+    /// searched. <paramref name="firstFit"/>: stop at the first release that
+    /// is exactly the folder (every track, no more), which usually takes one
+    /// search and one track list; otherwise every candidate is fetched, for
+    /// a choice to pick from.
+    /// </summary>
+    public static async Task<IReadOnlyList<MusicMatch>> FindAsync(
+        IMusicAlbumSource source,
+        IReadOnlyList<MusicTrack> tracks,
+        string albumFolder,
+        int max = 4,
+        MusicLookupAnswer? answer = null,
+        bool firstFit = false,
+        CancellationToken cancellationToken = default)
     {
         var (artist, album, year) = Guess(tracks, albumFolder);
 
@@ -29,22 +44,68 @@ public static class MusicAlbumLookup
         // brackets at the end are editions, "(Something)" at the
         // start is part of the name.
         var plain = MusicAnalyzer.WithoutEdition(album);
+        var matches = new List<MusicMatch>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        var releases = await musicBrainz.FindReleasesAsync(artist, album, tracks.Count, year);
-
-        if (plain != album)
+        foreach (var name in new[] { album, plain }.Distinct(StringComparer.Ordinal))
         {
-            releases = releases.Concat(await musicBrainz.FindReleasesAsync(artist, plain, tracks.Count, year)).DistinctBy(release => release.Id).ToList();
+            // The plain name is only worth a search when the full one found nothing that fits.
+            if (name != album && matches.Any(match => match.FitsWholeFolder))
+            {
+                break;
+            }
+
+            var fetched = 0;
+
+            await foreach (var release in source.FindReleasesAsync(artist, name, tracks.Count, year, answer, cancellationToken))
+            {
+                if (!seen.Add(release.Id))
+                {
+                    continue;
+                }
+
+                // Only releases of this album, whatever edition; never another
+                // album by the same artist. MusicBrainz is searched by artist
+                // too, but a store's search isn't: a piano cover of the album
+                // has its name, so the artist must be the album's as well.
+                if ((MusicAnalyzer.NameMatches(release.Title, plain) || MusicAnalyzer.NameMatches(plain, release.Title)) &&
+                    (source.Name == MusicAlbumSources.MusicBrainz || SameArtist(release.Artist, artist)))
+                {
+                    var match = MusicBrainzMatcher.Match(tracks, release);
+
+                    // At least a third of the folder must be on it to be worth showing.
+                    if (match.Tracks.Count * 3 >= tracks.Count)
+                    {
+                        matches.Add(match);
+
+                        if (firstFit && IsExactly(match, tracks))
+                        {
+                            return [match];
+                        }
+                    }
+                }
+
+                if (++fetched >= max)
+                {
+                    break;
+                }
+            }
         }
 
-        return releases
-            // Only releases of this album, whatever edition; never another album by the same artist.
-            .Where(release => MusicAnalyzer.NameMatches(release.Title, plain) || MusicAnalyzer.NameMatches(plain, release.Title))
-            .Select(release => MusicBrainzMatcher.Match(tracks, release))
-            // At least a third of the folder must be on it to be worth showing.
-            .Where(match => match.Tracks.Count * 3 >= tracks.Count)
+        return matches
             .OrderByDescending(match => match.Score)
             .Take(max)
             .ToList();
     }
+
+    // No artist to go by (or "Various Artists") lets any through.
+    private static bool SameArtist(string found, string artist) =>
+        artist.Length == 0 ||
+        artist.Equals("Various Artists", StringComparison.OrdinalIgnoreCase) ||
+        MusicAnalyzer.NameMatches(found, artist) ||
+        MusicAnalyzer.NameMatches(artist, found);
+
+    // Every track is on it and it has no others.
+    private static bool IsExactly(MusicMatch match, IReadOnlyList<MusicTrack> tracks) =>
+        match.Unmatched.Count == 0 && match.Release.TrackCount == tracks.Count;
 }

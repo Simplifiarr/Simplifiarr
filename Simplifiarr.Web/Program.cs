@@ -141,6 +141,7 @@ builder.Services.AddSingleton<ISupportBundleService, SupportBundleService>();
 builder.Services.AddSingleton<IMusicCleanupService, MusicCleanupService>();
 builder.Services.AddSingleton<IMusicConvertService, MusicConvertService>();
 builder.Services.AddHttpClient<IMusicBrainzClient, MusicBrainzClient>();
+builder.Services.AddHttpClient<AppleMusicClient>();
 builder.Services.AddHttpClient(nameof(CoverService));
 builder.Services.AddSingleton<ICoverService>(services =>
     new CoverService(
@@ -171,7 +172,8 @@ builder.Services.AddSingleton<IMetadataFixerService>(services =>
             new MusicBrainzSource()
         ],
         torrents: services.GetRequiredService<ITorrentClient>(),
-        musicBrainz: services.GetRequiredService<IMusicBrainzClient>());
+        musicBrainz: services.GetRequiredService<IMusicBrainzClient>(),
+        musicBackups: [services.GetRequiredService<AppleMusicClient>()]);
 });
 
 var app = builder.Build();

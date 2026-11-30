@@ -109,7 +109,8 @@ public static class MusicAlbumPlanner
     /// What would change on the album. <paramref name="unwritable"/>: tracks
     /// that are seeding (or can't be written), left as they are.
     /// <paramref name="byId"/>: the release was found by an id the tracks
-    /// (or someone) gave, not by searching.
+    /// (or someone) gave, not by searching. <paramref name="note"/>: said
+    /// first among the review's notes.
     /// </summary>
     public static MetadataReview Plan(
         MetadataItem item,
@@ -118,7 +119,8 @@ public static class MusicAlbumPlanner
         MusicMatch? match,
         IReadOnlyList<string> genres,
         MetadataKindRules rules,
-        bool byId)
+        bool byId,
+        string? note = null)
     {
         if (match is null)
         {
@@ -127,6 +129,8 @@ public static class MusicAlbumPlanner
 
         var release = match.Release;
         var foundAs = FoundAs(release);
+        var source = release.Source;
+        var fromMusicBrainz = source == MusicAlbumSources.MusicBrainz;
 
         if (!match.FitsWholeFolder)
         {
@@ -136,7 +140,7 @@ public static class MusicAlbumPlanner
                 Match = MetadataMatch.Unsure,
                 FoundAs = foundAs,
                 Link = release.Url,
-                MatchSource = SourceName,
+                MatchSource = source,
                 Problem = $"Only {match.Tracks.Count} of its {tracks.Count} tracks are on this release, so nothing would be changed. Pick the right release with Not this one."
             };
         }
@@ -188,7 +192,7 @@ public static class MusicAlbumPlanner
             if (touched.Count > 0)
             {
                 var (now, proposedValues) = Rows(field, touched, match.Release.Media.Count > 1);
-                changes.Add(new MetadataChange(field, now, proposedValues, SourceName));
+                changes.Add(new MetadataChange(field, now, proposedValues, source));
             }
         }
 
@@ -201,11 +205,19 @@ public static class MusicAlbumPlanner
                 : $"{unwritable.Count} of its tracks are seeding (or can't be written), so they're left as they are.");
         }
 
-        var sure = byId || LooksExact(item, tracks, match);
+        // Another source's album is never taken as sure: only one site says so.
+        var sure = byId || fromMusicBrainz && LooksExact(item, tracks, match);
 
         if (!sure)
         {
-            notes.Insert(0, "The best of the releases found. Check it's this album and edition.");
+            notes.Insert(0, fromMusicBrainz
+                ? "The best of the releases found. Check it's this album and edition."
+                : $"Found on {source}, not MusicBrainz. Check it's this album and edition.");
+        }
+
+        if (note is not null)
+        {
+            notes.Insert(0, note);
         }
 
         return new MetadataReview
@@ -214,7 +226,7 @@ public static class MusicAlbumPlanner
             Match = sure ? MetadataMatch.Exact : MetadataMatch.Unsure,
             FoundAs = foundAs,
             Link = release.Url,
-            MatchSource = SourceName,
+            MatchSource = source,
             Changes = changes,
             Problem = notes.Count > 0 ? string.Join(" ", notes) : null,
             Album = new MetadataAlbum(planned)
