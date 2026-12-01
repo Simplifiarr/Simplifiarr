@@ -145,7 +145,8 @@ public static class MusicTagWriter
                 return $"The rewritten file came out {SizeFormatter.FormatBytes(after)} instead of about {SizeFormatter.FormatBytes(before)}, so it wasn't used.";
             }
 
-            var check = MusicTagReader.Read(partial);
+            // Read as what it is: by its name it would go to ffprobe.
+            var check = MusicTagReader.Read(partial, extension);
 
             var titleWritten = tags.Title is not null && (only is null || only.Value.HasFlag(MusicTagParts.Title));
 

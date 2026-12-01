@@ -20,7 +20,13 @@ public static class MusicTagReader
     // Smaller than this can't hold a second of music.
     private const long SmallestTrackBytes = 16 * 1024;
 
-    public static MusicTags Read(string path)
+    public static MusicTags Read(string path) => Read(path, Path.GetExtension(path));
+
+    /// <summary>
+    /// Read as a file of this kind, whatever its name ends in: a file being
+    /// written ("x.mp3.simplifiarr-partial") is still an MP3.
+    /// </summary>
+    public static MusicTags Read(string path, string extension)
     {
         try
         {
@@ -36,7 +42,7 @@ public static class MusicTagReader
                 return new MusicTags { Problem = $"Only {size:N0} bytes, too small to be a track" };
             }
 
-            return Path.GetExtension(path).ToLowerInvariant() switch
+            return extension.ToLowerInvariant() switch
             {
                 ".flac" => ReadFlac(path),
                 ".mp3" => ReadMp3(path),
@@ -410,6 +416,9 @@ public static class MusicTagReader
                         ArgumentList = { "-v", "error", "-show_entries", "format_tags:stream_tags", "-of", "json", path },
                         RedirectStandardOutput = true,
                         RedirectStandardError = true,
+                        // Its JSON is UTF-8; the console's code page would mangle ’, é, ü and the like.
+                        StandardOutputEncoding = Encoding.UTF8,
+                        StandardErrorEncoding = Encoding.UTF8,
                         UseShellExecute = false,
                         CreateNoWindow = true
                     });
