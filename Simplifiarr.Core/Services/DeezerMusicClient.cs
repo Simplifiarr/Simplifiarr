@@ -61,23 +61,12 @@ public sealed class DeezerMusicClient : IMusicAlbumSource
             yield break;
         }
 
-        List<long> ids;
+        // Plain words: its artist:"" album:"" syntax misses many smaller
+        // artists the plain search finds. Another artist's album with the
+        // same name is turned away by the lookup's artist check.
+        using var search = await GetAsync($"{Api}/search/album?q={Uri.EscapeDataString($"{artist} {album}".Trim())}&limit=15", null, answer, cancellationToken);
 
-        // Its own search syntax finds the album by that artist; when the
-        // names are written differently there, the plain words still might.
-        var exact = artist.Trim().Length > 0 ? $"artist:\"{Quoted(artist)}\" album:\"{Quoted(album)}\"" : $"album:\"{Quoted(album)}\"";
-
-        using (var search = await GetAsync($"{Api}/search/album?q={Uri.EscapeDataString(exact)}&limit=15", null, answer, cancellationToken))
-        {
-            ids = search is null ? [] : Candidates(search.RootElement, trackCount);
-        }
-
-        if (ids.Count == 0 && artist.Trim().Length > 0)
-        {
-            using var search = await GetAsync($"{Api}/search/album?q={Uri.EscapeDataString($"{artist} {album}".Trim())}&limit=15", null, answer, cancellationToken);
-
-            ids = search is null ? [] : Candidates(search.RootElement, trackCount);
-        }
+        var ids = search is null ? [] : Candidates(search.RootElement, trackCount, artist);
 
         foreach (var id in ids)
         {
@@ -97,12 +86,20 @@ public sealed class DeezerMusicClient : IMusicAlbumSource
         }
     }
 
-    /// <summary>The albums in a search answer worth a track list, likeliest first: about as many tracks (not fewer).</summary>
-    public static List<long> Candidates(JsonElement root, int trackCount) =>
+    /// <summary>
+    /// The albums in a search answer worth a track list, likeliest first:
+    /// by the folder's artist (a plain search also finds others' albums of
+    /// that name), then about as many tracks (not fewer).
+    /// </summary>
+    public static List<long> Candidates(JsonElement root, int trackCount, string? artist = null) =>
         Data(root)
             .Where(album => Number(album, "id") is not null)
-            .Select(album => (Id: Number(album, "id")!.Value, Tracks: Number(album, "nb_tracks") is { } count ? (int)count : 0))
-            .OrderBy(album => album.Tracks >= trackCount ? album.Tracks - trackCount : (trackCount - album.Tracks) * 3)
+            .Select(album => (
+                Id: Number(album, "id")!.Value,
+                Tracks: Number(album, "nb_tracks") is { } count ? (int)count : 0,
+                Artist: album.TryGetProperty("artist", out var by) && by.ValueKind == JsonValueKind.Object ? Text(by, "name") : string.Empty))
+            .OrderByDescending(album => string.IsNullOrWhiteSpace(artist) || MusicAnalyzer.NameMatches(album.Artist, artist) || MusicAnalyzer.NameMatches(artist, album.Artist))
+            .ThenBy(album => album.Tracks >= trackCount ? album.Tracks - trackCount : (trackCount - album.Tracks) * 3)
             .Take(MostCandidates)
             .Select(album => album.Id)
             .ToList();
@@ -156,10 +153,6 @@ public sealed class DeezerMusicClient : IMusicAlbumSource
             Genres = genres
         };
     }
-
-    // Its search syntax ends a name at a quote.
-    private static string Quoted(string name) =>
-        name.Replace("\"", " ").Trim();
 
     private async Task<JsonDocument?> GetAsync(string url, string? cacheName, MusicLookupAnswer? answer, CancellationToken cancellationToken)
     {

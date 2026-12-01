@@ -730,6 +730,20 @@ public class MusicAlbumSourceTests
     }
 
     [TestMethod]
+    public void Deezer_candidates_by_the_folders_artist_come_first()
+    {
+        using var json = JsonDocument.Parse("""
+            {"data":[
+              {"id":1,"nb_tracks":8,"artist":{"name":"Someone Else"}},
+              {"id":2,"nb_tracks":11,"artist":{"name":"Low Tide"}},
+              {"id":3,"nb_tracks":8,"artist":{"name":"Another Band"}}
+            ]}
+            """);
+
+        Assert.AreEqual(2, DeezerMusicClient.Candidates(json.RootElement, 8, "Low Tide")[0], "A plain search finds others' albums of that name too.");
+    }
+
+    [TestMethod]
     public void The_store_name_of_a_single_or_EP_is_the_album_name()
     {
         Assert.AreEqual("Pier", AppleMusicClient.AlbumName("Pier - Single"));

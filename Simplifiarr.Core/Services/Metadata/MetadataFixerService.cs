@@ -44,6 +44,9 @@ public interface IMetadataFixerService
 
     IReadOnlyList<IMetadataSource> Sources(MetadataKind kind);
 
+    /// <summary>The Music tab's other sources, in the order they're asked when MusicBrainz misses.</summary>
+    IReadOnlyList<string> MusicBackups { get; }
+
     MetadataScanState State(MetadataKind kind);
 
     /// <summary>Looks every item of this kind up and keeps what would change.</summary>
@@ -132,6 +135,8 @@ public partial class MetadataFixerService : IMetadataFixerService
     /// <summary>A kind's sources, the matching one first.</summary>
     public IReadOnlyList<IMetadataSource> Sources(MetadataKind kind) =>
         _sources.Where(source => source.Kind == kind).OrderBy(source => source.IsMatcher ? 0 : 1).ToList();
+
+    public IReadOnlyList<string> MusicBackups => _musicBackups.Select(source => source.Name).ToList();
 
     public MetadataScanState State(MetadataKind kind) =>
         _states.GetOrAdd(kind, _ => new MetadataScanState());

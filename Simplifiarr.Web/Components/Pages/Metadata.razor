@@ -54,6 +54,17 @@ else if (_settings is not null)
                 @source.Name
             </span>
         }
+        @if (_kind == MetadataKind.Music)
+        {
+            // Free, no account: always ready. Asked in this order when MusicBrainz is busy or hasn't got an album.
+            foreach (var backup in Fixer.MusicBackups)
+            {
+                <span class="pill pill-ok" title="Ready. Asked when MusicBrainz is busy or hasn't got an album; gives no MusicBrainz IDs.">
+                    <i class="bi bi-check2" aria-hidden="true"></i>
+                    @backup
+                </span>
+            }
+        }
         @if (!anyMatcher)
         {
             <span class="cell-note status-warn">@NoMatcher(sources) <a href="settings">Open Settings</a></span>
