@@ -85,8 +85,16 @@ public sealed class MusicBrainzClient : IMusicBrainzClient
     /// <summary>After it turns a request away (busy, down), nothing is asked of it until then.</summary>
     private static DateTime _restUntilUtc = DateTime.MinValue;
 
-    /// <summary>How long it's left alone after turning a request away: it lets requests through again 5 to 10 seconds later.</summary>
-    private static readonly TimeSpan Rest = TimeSpan.FromSeconds(10);
+    /// <summary>How long it's left alone after turning a request away: 10 seconds was often too soon (it turned the next one away too).</summary>
+    private static readonly TimeSpan Rest = TimeSpan.FromSeconds(15);
+
+    /// <summary>
+    /// The least time between two requests. Its rule is one a second, but
+    /// at that pace it turns most away after a few: the limit is counted per
+    /// address, and an address is often shared. Every two seconds gets
+    /// more through.
+    /// </summary>
+    private static readonly TimeSpan Gap = TimeSpan.FromSeconds(2);
 
     /// <summary>How many times a patient request is sent before it's left for the next round.</summary>
     private const int PatientTries = 3;
@@ -328,7 +336,7 @@ public sealed class MusicBrainzClient : IMusicBrainzClient
         {
             for (var attempt = 1; ; attempt++)
             {
-                var wait = Max(_lastRequestUtc.AddMilliseconds(1100), _restUntilUtc) - DateTime.UtcNow;
+                var wait = Max(_lastRequestUtc + Gap, _restUntilUtc) - DateTime.UtcNow;
 
                 if (wait > TimeSpan.Zero)
                 {
