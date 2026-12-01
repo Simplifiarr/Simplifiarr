@@ -152,7 +152,11 @@ else if (_settings is not null)
             else if (state.FinishedUtc is { } finished)
             {
                 <span>
-                    @state.Complete already complete · @state.Reviews.Count(review => review.Changes.Count > 0) to review · @state.Reviews.Count(review => review.Changes.Count == 0 && review.Film is null) not found
+                    @state.Complete already complete · @state.Reviews.Count(review => review.Changes.Count > 0) to review · @state.Reviews.Count(review => review.Changes.Count == 0 && review.Film is null && !review.WaitingForMusicBrainz) not found
+                    @if (state.Reviews.Count(review => review.WaitingForMusicBrainz) is > 0 and var waiting)
+                    {
+                        <text> · @Count(waiting, "album") waiting for MusicBrainz IDs</text>
+                    }
                     @if (state.Reviews.Count(review => review.Film is not null) is > 0 and var films)
                     {
                         <text> · @Count(films, "film") in show folders</text>
@@ -163,6 +167,14 @@ else if (_settings is not null)
                     }
                     <span class="cell-note">· checked @finished.ToLocalTime().ToString("h:mm tt")</span>
                 </span>
+                @if (state.MusicBrainzLeft > 0)
+                {
+                    <span role="status" class="d-block cell-note" title="MusicBrainz turned these away during the check. They're asked again one at a time, waiting when it's busy; each one updates on the list when it answers. The rest can be applied meanwhile.">
+                        <i class="bi bi-hourglass-split" aria-hidden="true"></i>
+                        Getting MusicBrainz IDs: @Count(state.MusicBrainzLeft, "album") left
+                        <button type="button" class="btn btn-link btn-sm p-0 ms-1 align-baseline" @onclick="Fixer.StopMusicCatchUp">Stop</button>
+                    </span>
+                }
             }
             else
             {
@@ -187,6 +199,11 @@ else if (_settings is not null)
     @if (state.Error is not null)
     {
         <div class="alert alert-warning">@state.Error</div>
+    }
+
+    @if (!state.Running && state.MusicBrainzLeft == 0 && state.CatchUpNote is not null && _kind == MetadataKind.Music)
+    {
+        <div class="alert alert-info" role="status">@state.CatchUpNote</div>
     }
 
     @if (_message is not null)
@@ -379,8 +396,8 @@ else if (_settings is not null)
     @if (locked.Count > 0)
     {
         <section class="section">
-            <h2 class="section-title">Locked</h2>
-            <p class="cell-note">The fixer never looks at these.</p>
+            <h2 class="section-title">Left as is</h2>
+            <p class="cell-note">You said these are right as they are, so the fixer never looks at them.</p>
             <ul class="metadata-locked">
                 @foreach (var path in locked)
                 {
@@ -493,7 +510,8 @@ else if (_settings is not null)
         {
             "exact" => state.Reviews.Where(review => review.Match == MetadataMatch.Exact && review.Changes.Count > 0),
             "check" => state.Reviews.Where(review => review.Match == MetadataMatch.Unsure && review.Changes.Count > 0),
-            "none" => state.Reviews.Where(review => review.Changes.Count == 0 && review.Film is null),
+            "none" => state.Reviews.Where(review => review.Changes.Count == 0 && review.Film is null && !review.WaitingForMusicBrainz),
+            "waiting" => state.Reviews.Where(review => review.WaitingForMusicBrainz),
             "films" => state.Reviews.Where(review => review.Film is not null),
             _ => state.Reviews
         };
@@ -503,7 +521,12 @@ else if (_settings is not null)
         yield return ("all", "All", state.Reviews.Count);
         yield return ("exact", "Exact", state.Reviews.Count(review => review.Match == MetadataMatch.Exact && review.Changes.Count > 0));
         yield return ("check", "To check", state.Reviews.Count(review => review.Match == MetadataMatch.Unsure && review.Changes.Count > 0));
-        yield return ("none", "Not found", state.Reviews.Count(review => review.Changes.Count == 0 && review.Film is null));
+        yield return ("none", "Not found", state.Reviews.Count(review => review.Changes.Count == 0 && review.Film is null && !review.WaitingForMusicBrainz));
+
+        if (state.Reviews.Count(review => review.WaitingForMusicBrainz) is > 0 and var waiting)
+        {
+            yield return ("waiting", "Waiting for MusicBrainz", waiting);
+        }
 
         if (state.Reviews.Count(review => review.Film is not null) is > 0 and var films)
         {
@@ -622,6 +645,34 @@ else if (_settings is not null)
             }
 
             _choosing = null;
+        }
+        catch (InvalidOperationException exception)
+        {
+            _messageOk = false;
+            _message = exception.Message;
+            _problems = [];
+        }
+        finally
+        {
+            _rechecking = false;
+        }
+    }
+
+    private async Task AnswerAsync(MetadataReview review, MetadataTrackQuestion question, bool same)
+    {
+        _rechecking = true;
+
+        try
+        {
+            var updated = await Fixer.AnswerTrackAsync(review, question.Path, same);
+
+            _seen.Add(review.Item.Id);
+
+            // Every track answered: ready to apply.
+            if (updated.Questions.Count == 0 && updated.Changes.Count > 0)
+            {
+                _picked.Add(review.Item.Id);
+            }
         }
         catch (InvalidOperationException exception)
         {
@@ -813,7 +864,7 @@ else if (_settings is not null)
 
         <div class="group-card-header">
             <label class="d-flex gap-2 align-items-start min-w-0">
-                @if (review.Changes.Count > 0)
+                @if (review.Changes.Count > 0 && review.Questions.Count == 0)
                 {
                     <input class="form-check-input mt-1" type="checkbox" checked="@_picked.Contains(item.Id)" @onchange="e => Pick(item.Id, e.Value is true)" aria-label="@($"Apply {item.DisplayName}")" />
                 }
@@ -856,8 +907,8 @@ else if (_settings is not null)
                         @(review.Match == MetadataMatch.None ? "Find it..." : "Not this one...")
                     </button>
                 }
-                <button type="button" class="btn btn-link btn-sm" title="@(item.Level == MetadataLevel.Series ? "Never change this show or its episodes" : "Never change this one")" @onclick="() => LockItem(item)">
-                    <i class="bi bi-lock" aria-hidden="true"></i> Lock
+                <button type="button" class="btn btn-link btn-sm" title="@(item.Level == MetadataLevel.Series ? "It's right as it is: never suggest changes to this show or its episodes. Undo it under Left as is." : "It's right as it is: never suggest changes to it. Undo it under Left as is.")" @onclick="() => LockItem(item)">
+                    <i class="bi bi-check2-circle" aria-hidden="true"></i> Leave as is
                 </button>
             </div>
         </div>
@@ -882,6 +933,36 @@ else if (_settings is not null)
         @if (review.Problem is not null)
         {
             <div class="cell-note status-warn metadata-choose">@review.Problem</div>
+        }
+
+        @if (review.Questions.Count > 0)
+        {
+            <div class="table-scroll">
+                <table class="table metadata-changes">
+                    <thead>
+                        <tr>
+                            <th>#</th>
+                            <th>Your track</th>
+                            <th>On the release</th>
+                            <th>Same song?</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var question in review.Questions)
+                        {
+                            <tr @key="question.Path">
+                                <td data-label="#">@(question.Disc is > 1 ? $"{question.Disc}-" : null)@question.Number</td>
+                                <td class="metadata-value" data-label="Your track">@question.Yours</td>
+                                <td class="metadata-value" data-label="On the release">@question.Theirs</td>
+                                <td class="text-nowrap">
+                                    <button type="button" class="btn btn-secondary btn-sm" disabled="@_rechecking" @onclick="() => AnswerAsync(review, question, true)">Same</button>
+                                    <button type="button" class="btn btn-link btn-sm" disabled="@_rechecking" title="Its tags are left as they are" @onclick="() => AnswerAsync(review, question, false)">Not on it</button>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
         }
 
         @if (review.Changes.Count > 0)

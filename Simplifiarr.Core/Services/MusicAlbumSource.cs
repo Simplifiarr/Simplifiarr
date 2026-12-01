@@ -18,6 +18,12 @@ public static class MusicAlbumSources
 public sealed class MusicLookupAnswer
 {
     public bool Unanswered { get; set; }
+
+    /// <summary>
+    /// Wait out a source that's turning requests away, instead of giving up
+    /// on it straight away: for going back over what it didn't answer.
+    /// </summary>
+    public bool Patient { get; init; }
 }
 
 /// <summary>A site albums can be looked up on, with their track lists.</summary>

@@ -329,6 +329,34 @@ public sealed class MetadataReview
 
     /// <summary>An album's tracks and the tags each would get.</summary>
     public MetadataAlbum? Album { get; init; }
+
+    /// <summary>The id of what it was matched to on <see cref="MatchSource"/>.</summary>
+    public string? MatchId { get; init; }
+
+    /// <summary>
+    /// Tracks lined up with the release by their number only, as their titles
+    /// differ: each needs a yes or no before the album can be applied.
+    /// </summary>
+    public IReadOnlyList<MetadataTrackQuestion> Questions { get; init; } = [];
+
+    /// <summary>
+    /// Another site found it, but MusicBrainz didn't answer and its ids are
+    /// what it lacks: not "not found", just not finished.
+    /// </summary>
+    public bool WaitingForMusicBrainz { get; set; }
+}
+
+/// <summary>"Is your track 3, this title, the release's track 3, that title?"</summary>
+public sealed record MetadataTrackQuestion(string Path, int? Disc, int Number, string Yours, string Theirs);
+
+/// <summary>What someone said about an album's track questions.</summary>
+public sealed class MusicTrackAnswers
+{
+    /// <summary>Tracks that are the release's track at their number.</summary>
+    public HashSet<string> Same { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Tracks that aren't on the release: left as they are.</summary>
+    public HashSet<string> NotOnIt { get; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
 /// <summary>The tracks of an album that would change.</summary>

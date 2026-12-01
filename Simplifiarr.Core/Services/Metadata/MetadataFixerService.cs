@@ -27,6 +27,12 @@ public sealed class MetadataScanState
     public string? Error { get; set; }
 
     public DateTime? FinishedUtc { get; set; }
+
+    /// <summary>Albums MusicBrainz is still being asked about after the check (Music only).</summary>
+    public int MusicBrainzLeft { get; set; }
+
+    /// <summary>What going back to MusicBrainz after the check couldn't finish.</summary>
+    public string? CatchUpNote { get; set; }
 }
 
 /// <summary>One item to apply, and which of its changes.</summary>
@@ -55,11 +61,21 @@ public interface IMetadataFixerService
     /// <summary>Looks one item up again, by an id someone picked when given.</summary>
     Task<MetadataReview> RecheckAsync(MetadataKind kind, string itemId, string? chosenId);
 
+    /// <summary>
+    /// Says whether an album's track, lined up with the release by its
+    /// number only, is the release's track there; the album is then
+    /// looked at again with that answer.
+    /// </summary>
+    Task<MetadataReview> AnswerTrackAsync(MetadataReview review, string trackPath, bool same);
+
     Task<MetadataApplyResult> ApplyAsync(MetadataKind kind, IReadOnlyList<MetadataApply> items);
 
     IReadOnlyList<string> Locked(MetadataKind kind);
 
     void Lock(MetadataKind kind, string path);
+
+    /// <summary>Stops going back to MusicBrainz for the albums it didn't answer for.</summary>
+    void StopMusicCatchUp();
 
     void Unlock(MetadataKind kind, string path);
 
@@ -150,6 +166,12 @@ public partial class MetadataFixerService : IMetadataFixerService
             return;
         }
 
+        if (kind == MetadataKind.Music)
+        {
+            StopMusicCatchUp();
+            state.CatchUpNote = null;
+        }
+
         state.Running = true;
         state.Error = null;
         state.Done = 0;
@@ -183,8 +205,13 @@ public partial class MetadataFixerService : IMetadataFixerService
 
             if (kind == MetadataKind.Music)
             {
-                state.Reviews = await ScanMusicAsync(state, settings, rules, locked, cancellationToken);
+                var (albums, later) = await ScanMusicAsync(state, settings, rules, locked, cancellationToken);
+
+                state.Reviews = albums;
                 state.FinishedUtc = DateTime.UtcNow;
+
+                // MusicBrainz is asked again for what it didn't answer, after the check, so its results can be used meanwhile.
+                _ = CatchUpMusicAsync(later, rules);
 
                 return;
             }
@@ -855,6 +882,13 @@ public partial class MetadataFixerService : IMetadataFixerService
 
             if (changes.Count == 0)
             {
+                continue;
+            }
+
+            if (review.Questions.Count > 0)
+            {
+                problems.Add($"{review.Item.DisplayName}: say whether its tracks lined up by number are the same tracks first.");
+
                 continue;
             }
 

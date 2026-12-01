@@ -179,7 +179,85 @@ public class MusicAlbumPlannerTests
 
         Assert.AreEqual(MetadataMatch.Unsure, review.Match);
         Assert.IsEmpty(review.Changes);
-        StringAssert.Contains(review.Problem, "Only 2 of its 4 tracks");
+        StringAssert.Contains(review.Problem, "2 of its 4 tracks aren't on this release (\"03 Other\", \"04 Other\")");
+    }
+
+    private static readonly MbRelease Mashups =
+        new("rel-2", "Night Pier Mixtape", "Various Artists", "2005", null, null,
+            [new MbMedium(1, "Digital Media",
+            [
+                new MbTrack(1, "Pier Lights (The Gulls vs. Low Tide)", "DJ Shore"),
+                new MbTrack(2, "Harbour Song (Low Tide vs. Night Pier)", "DJ Shore"),
+                new MbTrack(3, "Tide Tonight (Shore vs. Gulls)", "DJ Shore"),
+                new MbTrack(4, "Gulls 2 Fly (Low Tide vs. Shore)", "DJ Shore"),
+                new MbTrack(5, "Last Ferry (Night Pier vs. Low Tide)", "DJ Shore")
+            ])]);
+
+    private static List<MusicTrack> MashupFolder() =>
+    [
+        Track("01.mp3", new MusicTags { Title = "Pier Lights (Gulls vs. Low Tide)", Track = 1 }),
+        Track("02.mp3", new MusicTags { Title = "Harbour Song (Night Pier vs. Low Tide)", Track = 2 }),
+        Track("03.mp3", new MusicTags { Title = "Tide Tonight (Shore vs. Gulls)", Track = 3 }),
+        Track("04.mp3", new MusicTags { Title = "Gulls To Fly (Low Tide vs. Shore)", Track = 4 }),
+        Track("05.mp3", new MusicTags { Title = "Last Ferry (Night Pier vs. Low Tide)", Track = 5 })
+    ];
+
+    private static MetadataReview PlanMashups(List<MusicTrack> tracks, MusicTrackAnswers? answers = null) =>
+        MusicAlbumPlanner.Plan(MusicAlbumPlanner.Item(Folder, tracks), tracks, new HashSet<string>(), MusicBrainzMatcher.Match(tracks, Mashups), [], new MetadataKindRules(), false, null, answers);
+
+    [TestMethod]
+    public void Credits_written_another_way_still_match_and_a_title_that_differs_is_asked_about()
+    {
+        var tracks = MashupFolder();
+        var match = MusicBrainzMatcher.Match(tracks, Mashups);
+
+        Assert.IsEmpty(match.Unmatched, "Every track lines up.");
+        Assert.AreEqual(MusicTrackMatchedBy.MainTitle, match.Tracks.Single(track => track.Path.EndsWith("01.mp3")).By, "\"The Gulls\" or \"Gulls\" in the brackets.");
+        Assert.AreEqual(MusicTrackMatchedBy.Number, match.Tracks.Single(track => track.Path.EndsWith("04.mp3")).By, "\"To\" or \"2\": only its number says it's that track.");
+
+        var review = PlanMashups(tracks);
+        var question = review.Questions.Single();
+
+        Assert.AreEqual(MetadataMatch.Unsure, review.Match);
+        Assert.AreEqual(4, question.Number);
+        Assert.AreEqual("Gulls To Fly (Low Tide vs. Shore)", question.Yours);
+        Assert.AreEqual("Gulls 2 Fly (Low Tide vs. Shore)", question.Theirs);
+        StringAssert.StartsWith(review.Problem, "One track's title differs");
+    }
+
+    [TestMethod]
+    public void Saying_a_track_is_the_same_clears_the_question_and_saying_it_is_not_leaves_it_alone()
+    {
+        var tracks = MashupFolder();
+        var fourth = tracks[3].Path;
+
+        var same = new MusicTrackAnswers();
+        same.Same.Add(fourth);
+
+        var answered = PlanMashups(tracks, same);
+
+        Assert.IsEmpty(answered.Questions);
+        Assert.IsTrue(answered.Album!.Tracks.Any(track => track.Path == fourth && track.New.Title == "Gulls 2 Fly (Low Tide vs. Shore)"));
+
+        var notOnIt = new MusicTrackAnswers();
+        notOnIt.NotOnIt.Add(fourth);
+
+        var left = PlanMashups(tracks, notOnIt);
+
+        Assert.IsEmpty(left.Questions);
+        Assert.IsFalse(left.Album!.Tracks.Any(track => track.Path == fourth), "Its tags are left as they are.");
+        StringAssert.Contains(left.Problem, "One track you said isn't on this release is left as it is.");
+    }
+
+    [TestMethod]
+    public void A_live_track_is_never_lined_up_by_its_number_with_the_album_track()
+    {
+        var tracks = MashupFolder();
+        tracks[4].Tags.Title = "Last Ferry (Live)";
+
+        var match = MusicBrainzMatcher.Match(tracks, Mashups);
+
+        Assert.AreEqual(tracks[4].Path, match.Unmatched.Single());
     }
 
     [TestMethod]
@@ -577,6 +655,107 @@ public class MetadataMusicServiceTests : TempFolderTest
 
         Assert.IsNull(await MusicTagWriter.WriteAsync(track, tags, null, MusicTagParts.Title), "The check reads the new file as what it is, not by its partial name.");
         Assert.AreEqual(tags.Title, MusicTagReader.Read(track).Title);
+    }
+
+    private static async Task UntilCaughtUp(MetadataFixerService fixer)
+    {
+        var state = fixer.State(MetadataKind.Music);
+
+        for (var waited = 0; waited < 200 && (state.MusicBrainzLeft > 0 || state.Running); waited++)
+        {
+            await Task.Delay(50);
+        }
+    }
+
+    [TestMethod]
+    public async Task Albums_MusicBrainz_turned_away_are_asked_again_after_the_check_and_get_its_ids()
+    {
+        var library = Path.Combine(Folder, "music");
+        await MakeTrack(Path.Combine(library, "Low Tide", "Harbour Lights"), "01 Pier.flac", "Pier", 1);
+        await MakeTrack(Path.Combine(library, "Low Tide", "Harbour Lights"), "02 Gulls.flac", "Gulls", 2);
+
+        var settings = new JellyfinSettings();
+        settings.Settings.DriveProfiles = [new DriveProfile { Name = "M", Enabled = true, MusicLibraryPath = library }];
+
+        var release =
+            new MbRelease(ReleaseId, "Harbour Lights", "Low Tide", "2019", null, null,
+                [new MbMedium(1, "Digital Media", [new MbTrack(1, "Pier", "Low Tide") { RecordingId = "rec-1" }, new MbTrack(2, "Gulls", "Low Tide") { RecordingId = "rec-2" }])]);
+
+        var musicBrainz = new FakeMusicBrainz(release) { Reachable = false };
+        var deezer = new FakeAlbumSource(MusicAlbumSources.Deezer, AppleAlbum("Harbour Lights") with { Id = "deezer:7", Source = MusicAlbumSources.Deezer });
+        var fixer = Fixer(settings, musicBrainz, deezer);
+        fixer.MusicCatchUpPause = TimeSpan.FromMilliseconds(100);
+
+        await fixer.ScanAsync(MetadataKind.Music);
+
+        var state = fixer.State(MetadataKind.Music);
+
+        Assert.AreEqual(MusicAlbumSources.Deezer, state.Reviews.Single().MatchSource, "During the check, Deezer's tags without the ids.");
+        Assert.AreEqual(1, state.MusicBrainzLeft, "It's waiting to ask MusicBrainz again.");
+
+        // MusicBrainz answers again.
+        musicBrainz.Reachable = true;
+        await UntilCaughtUp(fixer);
+
+        var review = state.Reviews.Single();
+
+        Assert.AreEqual(0, state.MusicBrainzLeft);
+        Assert.AreEqual(MusicAlbumSources.MusicBrainz, review.MatchSource);
+        Assert.IsTrue(review.Changes.Any(change => change.Field == MetadataFields.Ids));
+        Assert.IsNull(state.CatchUpNote);
+    }
+
+    [TestMethod]
+    public async Task An_album_that_lacks_only_MusicBrainz_ids_is_waiting_not_not_found()
+    {
+        var library = Path.Combine(Folder, "music");
+        await MakeTrack(Path.Combine(library, "Low Tide", "Harbour Lights"), "01 Pier.flac", "Pier", 1);
+        await MakeTrack(Path.Combine(library, "Low Tide", "Harbour Lights"), "02 Gulls.flac", "Gulls", 2);
+
+        var settings = new JellyfinSettings();
+        settings.Settings.DriveProfiles = [new DriveProfile { Name = "M", Enabled = true, MusicLibraryPath = library }];
+
+        // Only the ids are wanted.
+        settings.Settings.MetadataRules.Kinds[MetadataKind.Music] =
+            new MetadataKindRules { Off = MetadataFields.Album.Select(field => field.Key).Where(key => key != MetadataFields.Ids).ToList() };
+
+        var deezer = new FakeAlbumSource(MusicAlbumSources.Deezer, AppleAlbum("Harbour Lights") with { Id = "deezer:7", Source = MusicAlbumSources.Deezer });
+        var fixer = Fixer(settings, new FakeMusicBrainz { Reachable = false }, deezer);
+        fixer.MusicCatchUpPause = TimeSpan.FromMinutes(5);
+
+        await fixer.ScanAsync(MetadataKind.Music);
+
+        var review = fixer.State(MetadataKind.Music).Reviews.Single();
+
+        Assert.IsTrue(review.WaitingForMusicBrainz, "Deezer has it; only MusicBrainz's ids are missing.");
+        Assert.IsEmpty(review.Changes);
+
+        fixer.StopMusicCatchUp();
+    }
+
+    [TestMethod]
+    public async Task Going_back_to_MusicBrainz_gives_up_after_rounds_without_an_answer_and_says_so()
+    {
+        var library = Path.Combine(Folder, "music");
+        await MakeTrack(Path.Combine(library, "Low Tide", "Harbour Lights"), "01 Pier.flac", "Pier", 1);
+        await MakeTrack(Path.Combine(library, "Low Tide", "Harbour Lights"), "02 Gulls.flac", "Gulls", 2);
+
+        var settings = new JellyfinSettings();
+        settings.Settings.DriveProfiles = [new DriveProfile { Name = "M", Enabled = true, MusicLibraryPath = library }];
+
+        var musicBrainz = new FakeMusicBrainz { Reachable = false };
+        var deezer = new FakeAlbumSource(MusicAlbumSources.Deezer, AppleAlbum("Harbour Lights") with { Id = "deezer:7", Source = MusicAlbumSources.Deezer });
+        var fixer = Fixer(settings, musicBrainz, deezer);
+        fixer.MusicCatchUpPause = TimeSpan.FromMilliseconds(10);
+
+        await fixer.ScanAsync(MetadataKind.Music);
+        await UntilCaughtUp(fixer);
+
+        var state = fixer.State(MetadataKind.Music);
+
+        Assert.AreEqual(0, state.MusicBrainzLeft);
+        Assert.AreEqual("MusicBrainz didn't answer for one album, so it has the other sites' tags but not its IDs. Check again later to add them.", state.CatchUpNote);
+        Assert.AreEqual(MusicAlbumSources.Deezer, state.Reviews.Single().MatchSource, "Deezer's tags are still there to apply.");
     }
 
     [TestMethod]

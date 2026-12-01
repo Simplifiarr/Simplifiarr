@@ -82,6 +82,20 @@ public sealed class MusicBrainzClient : IMusicBrainzClient
     private static readonly SemaphoreSlim OneAtATime = new(1, 1);
     private static DateTime _lastRequestUtc = DateTime.MinValue;
 
+    /// <summary>After it turns a request away (busy, down), nothing is asked of it until then.</summary>
+    private static DateTime _restUntilUtc = DateTime.MinValue;
+
+    /// <summary>How long it's left alone after turning a request away: it lets requests through again 5 to 10 seconds later.</summary>
+    private static readonly TimeSpan Rest = TimeSpan.FromSeconds(10);
+
+    /// <summary>How many times a patient request is sent before it's left for the next round.</summary>
+    private const int PatientTries = 3;
+
+    /// <summary>It turned a request away a moment ago and is being left alone for a few seconds.</summary>
+    private static bool IsResting => _restUntilUtc > DateTime.UtcNow;
+
+    private static DateTime Max(DateTime one, DateTime other) => one > other ? one : other;
+
     /// <summary>The most search results whose track lists are fetched for one album name.</summary>
     private const int Candidates = 4;
 
@@ -296,36 +310,57 @@ public sealed class MusicBrainzClient : IMusicBrainzClient
             }
         }
 
+        // Turning requests away: every request now would only be counted
+        // against this address too. A first look leaves it for later; a
+        // patient one (or one with nobody to tell) waits.
+        var patient = answer is null || answer.Patient;
+
+        if (!patient && IsResting)
+        {
+            answer!.Unanswered = true;
+
+            return null;
+        }
+
         await OneAtATime.WaitAsync();
 
         try
         {
-            var wait = _lastRequestUtc.AddMilliseconds(1100) - DateTime.UtcNow;
-
-            if (wait > TimeSpan.Zero)
-            {
-                await Task.Delay(wait);
-            }
-
-            // When it is busy it says so (503); waiting a little and asking
-            // again usually works.
             for (var attempt = 1; ; attempt++)
             {
+                var wait = Max(_lastRequestUtc.AddMilliseconds(1100), _restUntilUtc) - DateTime.UtcNow;
+
+                if (wait > TimeSpan.Zero)
+                {
+                    if (!patient && _restUntilUtc > DateTime.UtcNow)
+                    {
+                        answer!.Unanswered = true;
+
+                        return null;
+                    }
+
+                    await Task.Delay(wait);
+                }
+
                 _lastRequestUtc = DateTime.UtcNow;
 
                 using var response = await _http.GetAsync(Api + path);
 
-                if (response.StatusCode == System.Net.HttpStatusCode.ServiceUnavailable && attempt < 3)
+                // Busy or down (5xx) isn't the same as "it has nothing": it
+                // rests, and a patient request asks again once it has.
+                if ((int)response.StatusCode >= 500)
                 {
-                    await Task.Delay(TimeSpan.FromSeconds(2 * attempt));
+                    _restUntilUtc = DateTime.UtcNow + Rest;
 
-                    continue;
-                }
+                    if (patient && attempt < PatientTries)
+                    {
+                        continue;
+                    }
 
-                // Busy or down (5xx, or still 503 after waiting) isn't the same as "it has nothing".
-                if ((int)response.StatusCode >= 500 && answer is not null)
-                {
-                    answer.Unanswered = true;
+                    if (answer is not null)
+                    {
+                        answer.Unanswered = true;
+                    }
                 }
 
                 if (!response.IsSuccessStatusCode)
@@ -357,6 +392,11 @@ public sealed class MusicBrainzClient : IMusicBrainzClient
         catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or JsonException)
         {
             AppLog.Warn($"Couldn't reach MusicBrainz: {exception.Message}");
+
+            if (exception is not JsonException)
+            {
+                _restUntilUtc = DateTime.UtcNow + Rest;
+            }
 
             if (exception is not JsonException && answer is not null)
             {

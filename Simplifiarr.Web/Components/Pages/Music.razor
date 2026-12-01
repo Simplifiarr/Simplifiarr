@@ -241,7 +241,13 @@ else
                                                         @foreach (var proposal in chosen.Tracks.Where(track => track.Changes.Count > 0))
                                                         {
                                                             <tr>
-                                                                <td class="file-name">@Path.GetFileName(proposal.Path)</td>
+                                                                <td class="file-name">
+                                                                    @Path.GetFileName(proposal.Path)
+                                                                    @if (proposal.By == MusicTrackMatchedBy.Number && proposal.OldTitle is not null)
+                                                                    {
+                                                                        <span class="pill pill-warn" title="Its title differs: lined up with the release's track at the same number. Check it's the same song.">By number</span>
+                                                                    }
+                                                                </td>
                                                                 <td class="cell-note">
                                                                     @foreach (var change in proposal.Changes)
                                                                     {

@@ -110,7 +110,8 @@ public static class MusicAlbumPlanner
     /// that are seeding (or can't be written), left as they are.
     /// <paramref name="byId"/>: the release was found by an id the tracks
     /// (or someone) gave, not by searching. <paramref name="note"/>: said
-    /// first among the review's notes.
+    /// first among the review's notes. <paramref name="answers"/>: what
+    /// someone said about tracks lined up by their number only.
     /// </summary>
     public static MetadataReview Plan(
         MetadataItem item,
@@ -120,7 +121,8 @@ public static class MusicAlbumPlanner
         IReadOnlyList<string> genres,
         MetadataKindRules rules,
         bool byId,
-        string? note = null)
+        string? note = null,
+        MusicTrackAnswers? answers = null)
     {
         if (match is null)
         {
@@ -134,6 +136,9 @@ public static class MusicAlbumPlanner
 
         if (!match.FitsWholeFolder)
         {
+            var missing = match.Unmatched.Select(path => Path.GetFileNameWithoutExtension(path)).ToList();
+            var named = string.Join(", ", missing.Take(4).Select(name => $"\"{name}\"")) + (missing.Count > 4 ? $" and {missing.Count - 4} more" : string.Empty);
+
             return new MetadataReview
             {
                 Item = item,
@@ -141,18 +146,30 @@ public static class MusicAlbumPlanner
                 FoundAs = foundAs,
                 Link = release.Url,
                 MatchSource = source,
-                Problem = $"Only {match.Tracks.Count} of its {tracks.Count} tracks are on this release, so nothing would be changed. Pick the right release with Not this one."
+                MatchId = release.Id,
+                Problem =
+                    $"{missing.Count} of its {tracks.Count} tracks aren't on this release ({named}), so nothing is changed: " +
+                    "half an album with new tags would split in two. If it's fine as it is, choose Leave as is; otherwise pick the right release with Not this one."
             };
         }
 
         var byPath = tracks.ToDictionary(track => track.Path, StringComparer.OrdinalIgnoreCase);
         var genre = genres.Count > 0 ? string.Join("; ", genres) : null;
         var planned = new List<MetadataAlbumTrack>();
+        var questions = new List<MetadataTrackQuestion>();
+        var notOnIt = 0;
 
         foreach (var proposal in match.Tracks)
         {
             if (unwritable.Contains(proposal.Path) || !byPath.TryGetValue(proposal.Path, out var track))
             {
+                continue;
+            }
+
+            if (answers?.NotOnIt.Contains(proposal.Path) == true)
+            {
+                notOnIt++;
+
                 continue;
             }
 
@@ -177,6 +194,12 @@ public static class MusicAlbumPlanner
             if (fields.Count > 0)
             {
                 planned.Add(new MetadataAlbumTrack(track.Path, track.Tags, proposed, fields));
+
+                // Only asked when something would be written to it.
+                if (proposal.By == MusicTrackMatchedBy.Number && proposal.OldTitle is { } yours && answers?.Same.Contains(proposal.Path) != true)
+                {
+                    questions.Add(new MetadataTrackQuestion(proposal.Path, proposal.NewTags.Disc, proposal.NewTags.Track ?? 0, yours, proposal.NewTags.Title ?? string.Empty));
+                }
             }
         }
 
@@ -205,10 +228,26 @@ public static class MusicAlbumPlanner
                 : $"{unwritable.Count} of its tracks are seeding (or can't be written), so they're left as they are.");
         }
 
-        // Another source's album is never taken as sure: only one site says so.
-        var sure = byId || fromMusicBrainz && LooksExact(item, tracks, match);
+        if (notOnIt > 0)
+        {
+            notes.Add(notOnIt == 1
+                ? "One track you said isn't on this release is left as it is."
+                : $"{notOnIt} tracks you said aren't on this release are left as they are.");
+        }
 
-        if (!sure)
+        if (questions.Count > 0)
+        {
+            notes.Insert(0, questions.Count == 1
+                ? "One track's title differs from the release's track at its number. Say whether it's the same track, then it can be applied."
+                : $"{questions.Count} tracks' titles differ from the release's tracks at their numbers. Say whether each is the same track, then it can be applied.");
+        }
+
+        // Another source's album is never taken as sure: only one site says
+        // so. A track lined up by number alone isn't sure until someone says.
+        var sure = questions.Count == 0 && (byId || fromMusicBrainz && LooksExact(item, tracks, match));
+
+        // A track question says what to check; "check it's this album" would only blur it.
+        if (!sure && questions.Count == 0)
         {
             notes.Insert(0, fromMusicBrainz
                 ? "The best of the releases found. Check it's this album and edition."
@@ -229,7 +268,9 @@ public static class MusicAlbumPlanner
             MatchSource = source,
             Changes = changes,
             Problem = notes.Count > 0 ? string.Join(" ", notes) : null,
-            Album = new MetadataAlbum(planned)
+            Album = new MetadataAlbum(planned),
+            MatchId = release.Id,
+            Questions = questions.OrderBy(question => question.Disc ?? 1).ThenBy(question => question.Number).ToList()
         };
     }
 
@@ -244,6 +285,7 @@ public static class MusicAlbumPlanner
         var plain = MusicAnalyzer.WithoutEdition(album);
 
         return match.Unmatched.Count == 0 &&
+               match.Tracks.All(track => track.By == MusicTrackMatchedBy.Title) &&
                match.Release.TrackCount == tracks.Count &&
                tracks.All(track => track.Tags.Title is not null) &&
                (MusicAnalyzer.NameMatches(match.Release.Title, plain) || MusicAnalyzer.NameMatches(plain, match.Release.Title)) &&
