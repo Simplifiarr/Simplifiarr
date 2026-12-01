@@ -33,6 +33,9 @@ public sealed record MbRelease(
 
     /// <summary>Its genres, the most voted first.</summary>
     public IReadOnlyList<string> Genres { get; init; } = [];
+
+    /// <summary>Its barcode (UPC/EAN), when the source lists one: the surest way to find it on MusicBrainz.</summary>
+    public string? Barcode { get; init; }
 }
 
 public sealed record MbMedium(int Position, string? Format, IReadOnlyList<MbTrack> Tracks);
@@ -56,6 +59,9 @@ public interface IMusicBrainzClient : IMusicAlbumSource
 
     /// <summary>The genres of an album (release group), the most voted first.</summary>
     Task<IReadOnlyList<string>> GetReleaseGroupGenresAsync(string id);
+
+    /// <summary>The releases with this barcode, the closest track count first (two requests at most, not a search by name).</summary>
+    IAsyncEnumerable<MbRelease> FindByBarcodeAsync(string barcode, int trackCount, MusicLookupAnswer? answer = null, CancellationToken cancellationToken = default);
 }
 
 /// <summary>
@@ -107,6 +113,31 @@ public sealed class MusicBrainzClient : IMusicBrainzClient
         var ids = await SearchAsync(query, trackCount, year, answer);
 
         foreach (var id in ids)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (await GetReleaseAsync(id, answer) is { } release)
+            {
+                yield return release;
+            }
+        }
+    }
+
+    public async IAsyncEnumerable<MbRelease> FindByBarcodeAsync(
+        string barcode,
+        int trackCount,
+        MusicLookupAnswer? answer = null,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        var digits = new string(barcode.Where(char.IsAsciiDigit).ToArray());
+
+        if (digits.Length < 8)
+        {
+            yield break;
+        }
+
+        // A barcode is usually one release: only the likeliest is fetched.
+        foreach (var id in (await SearchAsync($"barcode:{digits}", trackCount, null, answer)).Take(1))
         {
             cancellationToken.ThrowIfCancellationRequested();
 

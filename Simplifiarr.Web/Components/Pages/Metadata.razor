@@ -59,7 +59,7 @@ else if (_settings is not null)
             // Free, no account: always ready. Asked in this order when MusicBrainz is busy or hasn't got an album.
             foreach (var backup in Fixer.MusicBackups)
             {
-                <span class="pill pill-ok" title="Ready. Asked when MusicBrainz is busy or hasn't got an album; gives no MusicBrainz IDs.">
+                <span class="pill pill-ok" title="Ready. Asked before MusicBrainz; gives no MusicBrainz IDs.">
                     <i class="bi bi-check2" aria-hidden="true"></i>
                     @backup
                 </span>
@@ -95,7 +95,7 @@ else if (_settings is not null)
                 </label>
                 @if (_kind == MetadataKind.Music)
                 {
-                    <div class="cell-note">Tags are written into the tracks themselves. Seeding tracks are never changed: the torrent would break. MusicBrainz IDs can't be written to M4A files. Albums MusicBrainz hasn't got (or can't be asked about right now) are looked up on Deezer and Apple instead, without the IDs.</div>
+                    <div class="cell-note">Tags are written into the tracks themselves. Seeding tracks are never changed: the torrent would break. MusicBrainz IDs can't be written to M4A files. Albums are looked up on Deezer and Apple first; MusicBrainz is asked last, for its IDs (by barcode when it can) or an album neither has whole.</div>
                 }
                 else
                 {

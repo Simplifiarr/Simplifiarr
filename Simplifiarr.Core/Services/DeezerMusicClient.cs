@@ -150,7 +150,8 @@ public sealed class DeezerMusicClient : IMusicAlbumSource
         {
             Source = MusicAlbumSources.Deezer,
             Link = Text(album, "link") is { Length: > 0 } link ? link : $"https://www.deezer.com/album/{id}",
-            Genres = genres
+            Genres = genres,
+            Barcode = Text(album, "upc") is { Length: > 0 } upc ? upc : null
         };
     }
 

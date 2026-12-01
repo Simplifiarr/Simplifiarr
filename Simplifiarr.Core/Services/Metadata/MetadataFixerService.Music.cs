@@ -25,8 +25,8 @@ public partial class MetadataFixerService
         Unanswered
     }
 
-    /// <summary>How one album's lookup went.</summary>
-    private sealed record MusicLookup(MetadataReview? Review, MusicOutcome Outcome, bool MusicBrainzUnanswered);
+    /// <summary>How one album's lookup went; <paramref name="MusicBrainzUnanswered"/> is null when MusicBrainz wasn't asked.</summary>
+    private sealed record MusicLookup(MetadataReview? Review, MusicOutcome Outcome, bool? MusicBrainzUnanswered);
 
     /// <summary>
     /// Albums in a row MusicBrainz doesn't answer for before the rest are
@@ -89,9 +89,9 @@ public partial class MetadataFixerService
                     {
                         unanswered = lookup.Outcome == MusicOutcome.Unanswered ? unanswered + 1 : 0;
 
-                        if (!skip)
+                        if (!skip && lookup.MusicBrainzUnanswered is { } notAnswered)
                         {
-                            musicBrainzUnanswered = lookup.MusicBrainzUnanswered ? musicBrainzUnanswered + 1 : 0;
+                            musicBrainzUnanswered = notAnswered ? musicBrainzUnanswered + 1 : 0;
                             musicBrainzDown |= musicBrainzUnanswered >= UnansweredBeforeGivingUp && _musicBackups.Count > 0;
                         }
 
@@ -133,10 +133,11 @@ public partial class MetadataFixerService
 
     /// <summary>
     /// What would change on one album. Not listed: nothing it lacks
-    /// (Complete), or every track seeding (Seeding). MusicBrainz is asked
-    /// first, for its ids; the other sources when it has no release that
-    /// fits the whole folder, or doesn't answer, or
-    /// <paramref name="skipMusicBrainz"/> (it hasn't been answering).
+    /// (Complete), or every track seeding (Seeding). The other sources are
+    /// asked first; MusicBrainz last, only for its ids or an album none of
+    /// them has whole, and not at all when <paramref name="skipMusicBrainz"/>
+    /// (it hasn't been answering). An id the tracks already have, or one
+    /// picked by hand, is looked up on MusicBrainz straight away.
     /// </summary>
     private static async Task<MusicLookup> MusicReviewAsync(
         IMusicBrainzClient musicBrainz,
@@ -176,36 +177,35 @@ public partial class MetadataFixerService
         MusicMatch? match = null;
         var byId = false;
         var answer = new MusicLookupAnswer();
+        var askedMusicBrainz = false;
 
-        if (!skipMusicBrainz)
+        // An id picked by hand, or the one every track already has, is used
+        // as it is: one lookup, kept for a month.
+        var ids = writable.Select(track => track.Tags.MbAlbumId).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var known = chosenId ?? (ids.Count == 1 ? ids[0] : null);
+
+        if (!skipMusicBrainz && known is not null)
         {
-            // An id picked by hand, or the one every track already has, is used as it is.
-            var ids = writable.Select(track => track.Tags.MbAlbumId).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-            var known = chosenId ?? (ids.Count == 1 ? ids[0] : null);
+            askedMusicBrainz = true;
 
-            if (known is not null)
+            if (await musicBrainz.GetReleaseAsync(known, answer) is { } release)
             {
-                if (await musicBrainz.GetReleaseAsync(known, answer) is { } release)
-                {
-                    match = MusicBrainzMatcher.Match(album.Tracks, release);
-                    byId = true;
-                }
-                else if (chosenId is not null)
-                {
-                    return answer.Unanswered
-                        ? new MusicLookup(null, MusicOutcome.Unanswered, true)
-                        : new MusicLookup(new MetadataReview { Item = item, Match = MetadataMatch.None, Problem = "MusicBrainz has no release with that id." }, MusicOutcome.Listed, false);
-                }
+                match = MusicBrainzMatcher.Match(album.Tracks, release);
+                byId = true;
             }
-
-            match ??= (await MusicAlbumLookup.FindAsync(musicBrainz, album.Tracks, album.Folder, max: 3, answer, firstFit: true, cancellationToken)).FirstOrDefault();
+            else if (chosenId is not null)
+            {
+                return answer.Unanswered
+                    ? new MusicLookup(null, MusicOutcome.Unanswered, true)
+                    : new MusicLookup(new MetadataReview { Item = item, Match = MetadataMatch.None, Problem = "MusicBrainz has no release with that id." }, MusicOutcome.Listed, false);
+            }
         }
 
-        var musicBrainzUnanswered = skipMusicBrainz || answer.Unanswered;
+        // The other sources first: they answer quickly and rarely turn a
+        // request away, where MusicBrainz allows one a second per address.
+        MusicMatch? other = null;
         var backupsUnanswered = true;
 
-        // A release picked by hand is MusicBrainz's; otherwise the other
-        // sources are asked when it has nothing that fits the whole folder.
         if (chosenId is null && match is not { FitsWholeFolder: true })
         {
             foreach (var backup in backups)
@@ -215,17 +215,53 @@ public partial class MetadataFixerService
 
                 backupsUnanswered &= backupAnswer.Unanswered;
 
-                if (found is { FitsWholeFolder: true } || found is not null && match is null)
+                if (found is { FitsWholeFolder: true } || found is not null && other is null)
                 {
-                    match = found;
+                    other = found;
                 }
 
-                if (match is { FitsWholeFolder: true })
+                if (other is { FitsWholeFolder: true })
                 {
                     break;
                 }
             }
         }
+
+        // MusicBrainz last, for what the others can't give: its ids, or an
+        // album none of them has whole. By barcode first, a lookup rather
+        // than a search; its release, when it fits, is used over theirs.
+        var wantsIds = needed.Contains(MetadataFields.Ids);
+
+        if (!skipMusicBrainz && chosenId is null && match is null && (wantsIds || other is not { FitsWholeFolder: true }))
+        {
+            askedMusicBrainz = true;
+
+            if (other?.Release.Barcode is { } barcode)
+            {
+                await foreach (var release in musicBrainz.FindByBarcodeAsync(barcode, album.Tracks.Count, answer, cancellationToken))
+                {
+                    if (MusicBrainzMatcher.Match(album.Tracks, release) is { FitsWholeFolder: true } byBarcode)
+                    {
+                        match = byBarcode;
+                        break;
+                    }
+                }
+            }
+
+            if (match is null && !answer.Unanswered)
+            {
+                var found = (await MusicAlbumLookup.FindAsync(musicBrainz, album.Tracks, album.Folder, max: 3, answer, firstFit: true, cancellationToken)).FirstOrDefault();
+
+                match = found is { FitsWholeFolder: true } || other is not { FitsWholeFolder: true } ? found : null;
+            }
+        }
+
+        if (match is not { FitsWholeFolder: true } && other is not null && (match is null || other.FitsWholeFolder))
+        {
+            match = other;
+        }
+
+        var musicBrainzUnanswered = skipMusicBrainz || answer.Unanswered;
 
         if (match is null && musicBrainzUnanswered)
         {
@@ -252,6 +288,12 @@ public partial class MetadataFixerService
         // and are only worth asking for when a track lacks them.
         var genres = match?.Release.Genres ?? [];
 
+        // The other source's genres, when it found the same album, save asking MusicBrainz for them.
+        if (genres.Count == 0 && match is not null && match != other && other is { FitsWholeFolder: true })
+        {
+            genres = other.Release.Genres;
+        }
+
         if (match is not null && genres.Count == 0 && needed.Contains(MetadataFields.Genres) && match.Release.ReleaseGroupId is { } group)
         {
             genres = await musicBrainz.GetReleaseGroupGenresAsync(group);
@@ -264,9 +306,11 @@ public partial class MetadataFixerService
 
         var review = MusicAlbumPlanner.Plan(item, album.Tracks, unwritable, match, genres, rules, byId, note);
 
+        bool? musicBrainzAnswer = askedMusicBrainz ? musicBrainzUnanswered : null;
+
         return review.Changes.Count == 0 && review.Match != MetadataMatch.None && review.Problem is null
-            ? new MusicLookup(null, MusicOutcome.Complete, musicBrainzUnanswered)
-            : new MusicLookup(review, MusicOutcome.Listed, musicBrainzUnanswered);
+            ? new MusicLookup(null, MusicOutcome.Complete, musicBrainzAnswer)
+            : new MusicLookup(review, MusicOutcome.Listed, musicBrainzAnswer);
     }
 
     /// <summary>Every album folder in these music libraries, with its tracks' tags.</summary>

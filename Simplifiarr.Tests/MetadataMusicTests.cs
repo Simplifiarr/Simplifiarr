@@ -242,6 +242,8 @@ public class MetadataMusicServiceTests : TempFolderTest
         }
 
         protected MbRelease? ById(string id) => releases.FirstOrDefault(release => release.Id == id);
+
+        protected IEnumerable<MbRelease> ByBarcode(string barcode) => releases.Where(release => release.Barcode == barcode);
     }
 
     internal sealed class FakeMusicBrainz(params MbRelease[] releases) : FakeAlbumSource(MusicAlbumSources.MusicBrainz, releases), IMusicBrainzClient
@@ -256,8 +258,37 @@ public class MetadataMusicServiceTests : TempFolderTest
             return Task.FromResult(Reachable ? ById(id) : null);
         }
 
-        public Task<IReadOnlyList<string>> GetReleaseGroupGenresAsync(string id) =>
-            Task.FromResult<IReadOnlyList<string>>(["Folk"]);
+        public Task<IReadOnlyList<string>> GetReleaseGroupGenresAsync(string id)
+        {
+            GenreLookups++;
+
+            return Task.FromResult<IReadOnlyList<string>>(["Folk"]);
+        }
+
+        public int GenreLookups { get; private set; }
+
+        public int BarcodeLookups { get; private set; }
+
+        public async IAsyncEnumerable<MbRelease> FindByBarcodeAsync(
+            string barcode,
+            int trackCount,
+            MusicLookupAnswer? answer = null,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            BarcodeLookups++;
+            await Task.Yield();
+
+            if (!Reachable)
+            {
+                answer?.Unanswered = true;
+                yield break;
+            }
+
+            foreach (var release in ByBarcode(barcode))
+            {
+                yield return release;
+            }
+        }
     }
 
     private static MbRelease AppleAlbum(string title) =>
@@ -536,6 +567,74 @@ public class MetadataMusicServiceTests : TempFolderTest
     }
 
     [TestMethod]
+    [DataRow(".mp3")]
+    [DataRow(".flac")]
+    public async Task A_title_with_curly_quotes_and_accents_is_written_and_reads_back(string extension)
+    {
+        var track = await MakeTrack(Path.Combine(Folder, "music", "Low Tide", "Harbour Lights"), "01 Pier" + extension, "Pier", 1);
+        var tags = MusicTagReader.Read(track).Copy();
+        tags.Title = "Pier’s “Night” Café";
+
+        Assert.IsNull(await MusicTagWriter.WriteAsync(track, tags, null, MusicTagParts.Title), "The check reads the new file as what it is, not by its partial name.");
+        Assert.AreEqual(tags.Title, MusicTagReader.Read(track).Title);
+    }
+
+    [TestMethod]
+    public async Task MusicBrainz_is_asked_last_by_barcode_for_its_ids_and_its_release_is_used()
+    {
+        var library = Path.Combine(Folder, "music");
+        await MakeTrack(Path.Combine(library, "Low Tide", "Harbour Lights"), "01 Pier.flac", "Pier", 1);
+        await MakeTrack(Path.Combine(library, "Low Tide", "Harbour Lights"), "02 Gulls.flac", "Gulls", 2);
+
+        var settings = new JellyfinSettings();
+        settings.Settings.DriveProfiles = [new DriveProfile { Name = "M", Enabled = true, MusicLibraryPath = library }];
+
+        // The release is renamed so a search by name can't find it: only the barcode can.
+        var release =
+            new MbRelease(ReleaseId, "Harbour Lights (Deluxe)", "Low Tide", "2019", null, null,
+                [new MbMedium(1, "Digital Media", [new MbTrack(1, "Pier", "Low Tide") { RecordingId = "rec-1" }, new MbTrack(2, "Gulls", "Low Tide") { RecordingId = "rec-2" }])])
+            {
+                ReleaseGroupId = "group-1",
+                Barcode = "0123456789012"
+            };
+
+        var musicBrainz = new FakeMusicBrainz(release);
+        var deezer = new FakeAlbumSource(MusicAlbumSources.Deezer, AppleAlbum("Harbour Lights") with { Id = "deezer:7", Source = MusicAlbumSources.Deezer, Barcode = "0123456789012" });
+        var fixer = Fixer(settings, musicBrainz, deezer);
+
+        await fixer.ScanAsync(MetadataKind.Music);
+
+        var review = fixer.State(MetadataKind.Music).Reviews.Single();
+
+        Assert.AreEqual(1, deezer.Searches, "Deezer is asked first.");
+        Assert.AreEqual(1, musicBrainz.BarcodeLookups);
+        Assert.AreEqual(0, musicBrainz.Searches, "The barcode found it: no search by name.");
+        Assert.AreEqual(0, musicBrainz.GenreLookups, "Deezer's genres for the same album save asking.");
+        Assert.AreEqual(MusicAlbumSources.MusicBrainz, review.MatchSource);
+        Assert.IsTrue(review.Changes.Any(change => change.Field == MetadataFields.Ids), "MusicBrainz's release carries its ids.");
+        Assert.AreEqual(ReleaseId, review.Album!.Tracks[0].New.MbAlbumId);
+    }
+
+    [TestMethod]
+    public async Task MusicBrainz_is_not_asked_when_another_source_has_the_whole_album_and_no_ids_are_wanted()
+    {
+        var library = Path.Combine(Folder, "music");
+        await MakeTrack(Path.Combine(library, "Low Tide", "Harbour Lights"), "01 Pier.flac", "Pier", 1);
+        await MakeTrack(Path.Combine(library, "Low Tide", "Harbour Lights"), "02 Gulls.flac", "Gulls", 2);
+
+        var settings = new JellyfinSettings();
+        settings.Settings.DriveProfiles = [new DriveProfile { Name = "M", Enabled = true, MusicLibraryPath = library }];
+        settings.Settings.MetadataRules.Kinds[MetadataKind.Music] = new MetadataKindRules { Off = [.. MetadataFields.OffByDefault, MetadataFields.Ids] };
+
+        var musicBrainz = new FakeMusicBrainz();
+        var deezer = new FakeAlbumSource(MusicAlbumSources.Deezer, AppleAlbum("Harbour Lights") with { Id = "deezer:7", Source = MusicAlbumSources.Deezer, Barcode = "0123456789012" });
+
+        await Fixer(settings, musicBrainz, deezer).ScanAsync(MetadataKind.Music);
+
+        Assert.AreEqual(0, musicBrainz.Searches + musicBrainz.BarcodeLookups);
+    }
+
+    [TestMethod]
     public async Task A_release_picked_by_hand_is_used_as_it_is()
     {
         var library = Path.Combine(Folder, "music");
@@ -685,7 +784,7 @@ public class MusicAlbumSourceTests
     public void A_Deezer_album_and_its_tracks_become_a_release()
     {
         using var album = JsonDocument.Parse("""
-            {"id":42,"title":"Harbour Lights","link":"https://music.example/album/42","release_date":"2020-03-06",
+            {"id":42,"title":"Harbour Lights","link":"https://music.example/album/42","release_date":"2020-03-06","upc":"0123456789012",
              "artist":{"name":"Low Tide"},"genres":{"data":[{"name":"Folk"},{"name":"Pop"}]}}
             """);
         using var tracks = JsonDocument.Parse("""
@@ -703,6 +802,7 @@ public class MusicAlbumSourceTests
         Assert.AreEqual("Low Tide", release.Artist);
         Assert.AreEqual("2020", release.Year);
         Assert.AreEqual(MusicAlbumSources.Deezer, release.Source);
+        Assert.AreEqual("0123456789012", release.Barcode, "Its barcode finds it on MusicBrainz.");
         Assert.AreEqual("https://music.example/album/42", release.Url);
         CollectionAssert.AreEqual(new[] { "Folk", "Pop" }, release.Genres.ToList());
         Assert.HasCount(2, release.Media);
