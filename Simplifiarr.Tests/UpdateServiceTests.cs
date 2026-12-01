@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Simplifiarr.Core.Models;
 using Simplifiarr.Core.Services;
 
 namespace Simplifiarr.Tests;
@@ -23,6 +24,43 @@ public class UpdateServiceTests
         Assert.IsTrue(UpdateService.IsNewer("1.2.0", "1.2.0-beta.1"));
         Assert.IsFalse(UpdateService.IsNewer("1.2.0-beta.1", "1.2.0"));
         Assert.AreEqual("1.2.0-beta.1", UpdateService.NormalizeVersion("v1.2-beta.1"));
+    }
+
+    [TestMethod]
+    public void Nightly_builds_are_ordered_by_their_build_number_and_come_before_their_release()
+    {
+        Assert.IsTrue(UpdateService.IsNewer("1.4.0-nightly.42", "1.4.0-nightly.41"));
+        Assert.IsTrue(UpdateService.IsNewer("1.4.0-nightly.100", "1.4.0-nightly.99"), "Numbers, not text.");
+        Assert.IsFalse(UpdateService.IsNewer("1.4.0-nightly.41", "1.4.0-nightly.41"));
+        Assert.IsTrue(UpdateService.IsNewer("1.4.0-nightly.41", "1.3.1"), "The next minor version: newer than the release it came after.");
+        Assert.IsTrue(UpdateService.IsNewer("1.4.0", "1.4.0-nightly.41"), "Its own release is newer still.");
+        Assert.IsTrue(UpdateService.IsPreRelease("1.4.0-nightly.41"));
+        Assert.IsFalse(UpdateService.IsPreRelease("v1.3.1"));
+    }
+
+    [TestMethod]
+    public void Back_on_Stable_a_nightly_install_is_offered_the_release_even_though_it_is_older()
+    {
+        Assert.IsTrue(UpdateService.Offers("1.3.1", "1.4.0-nightly.41", UpdateChannels.Stable));
+        Assert.IsFalse(UpdateService.Offers("1.3.1", "1.4.0-nightly.41", UpdateChannels.Nightly), "On Nightly it waits for a newer build.");
+        Assert.IsTrue(UpdateService.Offers("1.4.0-nightly.42", "1.4.0-nightly.41", UpdateChannels.Nightly));
+        Assert.IsFalse(UpdateService.Offers("1.3.0", "1.3.1", UpdateChannels.Stable), "A release is never swapped for an older one.");
+        Assert.IsFalse(UpdateService.Offers("1.3.1", "1.3.1", UpdateChannels.Stable));
+    }
+
+    [TestMethod]
+    public void The_nightly_release_takes_its_version_from_its_title()
+    {
+        using var json = JsonDocument.Parse("""
+            {"tag_name":"nightly","name":"Simplifiarr 1.4.0-nightly.41","body":"A nightly build.","prerelease":true,
+             "assets":[{"name":"Simplifiarr-Setup-1.4.0-nightly.41.exe","browser_download_url":"https://example.test/setup.exe","size":10},
+                       {"name":"SHA256SUMS.txt","browser_download_url":"https://example.test/sums.txt"}]}
+            """);
+
+        var release = UpdateService.ParseRelease(json.RootElement);
+
+        Assert.AreEqual("1.4.0-nightly.41", release.Version);
+        Assert.AreEqual("Simplifiarr-Setup-1.4.0-nightly.41.exe", release.SetupName);
     }
 
     [TestMethod]

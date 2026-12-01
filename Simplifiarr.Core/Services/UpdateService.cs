@@ -41,6 +41,12 @@ public interface IUpdateService
 
     void SavePreferences(bool checkAutomatically, bool installAutomatically, string installTime);
 
+    /// <summary>Switches between published releases and nightly builds, then checks again.</summary>
+    Task SetChannelAsync(string channel);
+
+    /// <summary>The running version is a nightly build.</summary>
+    bool OnNightly { get; }
+
     Task CheckAsync();
 
     /// <summary>Downloads, checks and starts the installer. Returns a problem, or null once it has started.</summary>
@@ -80,8 +86,20 @@ public class UpdateService : IUpdateService
 
     public InstallInfo Install { get; }
 
+    /// <summary>
+    /// What can be installed: a newer version, or, for a nightly build
+    /// whose channel is back on Stable, the newest release even though
+    /// it's older.
+    /// </summary>
     public ReleaseInfo? Available =>
-        State.Latest is { } latest && IsNewer(latest.Version, CurrentVersion) ? latest : null;
+        State.Latest is { } latest && Offers(latest.Version, CurrentVersion, State.Channel) ? latest : null;
+
+    /// <summary>Whether <paramref name="latest"/> is offered to <paramref name="current"/> on this channel.</summary>
+    public static bool Offers(string latest, string current, string channel) =>
+        IsNewer(latest, current) ||
+        channel == UpdateChannels.Stable && IsPreRelease(current) && !IsPreRelease(latest) && NormalizeVersion(latest) != NormalizeVersion(current);
+
+    public bool OnNightly => IsPreRelease(CurrentVersion);
 
     public bool IsChecking { get; private set; }
 
@@ -95,6 +113,16 @@ public class UpdateService : IUpdateService
         State.InstallAutomatically = installAutomatically;
         State.InstallTime = TimeOnly.TryParse(installTime, out var time) ? time.ToString("HH:mm") : State.InstallTime;
         Save();
+    }
+
+    public async Task SetChannelAsync(string channel)
+    {
+        State.Channel = channel == UpdateChannels.Nightly ? UpdateChannels.Nightly : UpdateChannels.Stable;
+        State.Latest = null;
+        Save();
+        Changed?.Invoke();
+
+        await CheckAsync();
     }
 
     public async Task CheckAsync()
@@ -127,6 +155,13 @@ public class UpdateService : IUpdateService
                 using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
                 State.Latest = ParseRelease(json.RootElement);
                 State.LastError = null;
+
+                // Nightly: the newest build when it's newer than the newest release.
+                if (State.Channel == UpdateChannels.Nightly && await NightlyAsync() is { } nightly &&
+                    (State.Latest is not { } stable || IsNewer(nightly.Version, stable.Version)))
+                {
+                    State.Latest = nightly;
+                }
 
                 await LoadHistoryAsync();
             }
@@ -261,6 +296,30 @@ public class UpdateService : IUpdateService
         }
     }
 
+    /// <summary>The nightly build, or null when there isn't one (or it has no version in its name).</summary>
+    private async Task<ReleaseInfo?> NightlyAsync()
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"https://api.github.com/repos/{Repository}/releases/tags/{NightlyTag}");
+        request.Headers.Accept.ParseAdd("application/vnd.github+json");
+
+        using var response = await _http.SendAsync(request);
+
+        if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            return null;
+        }
+
+        response.EnsureSuccessStatusCode();
+
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var nightly = ParseRelease(json.RootElement);
+
+        return IsPreRelease(nightly.Version) ? nightly : null;
+    }
+
+    /// <summary>The tag the nightly build is published under, replaced with each build.</summary>
+    public const string NightlyTag = "nightly";
+
     /// <summary>The notes of recent releases, for the update log. A failure here only leaves the old log.</summary>
     private async Task LoadHistoryAsync()
     {
@@ -353,13 +412,13 @@ public class UpdateService : IUpdateService
     /// <summary>True when <paramref name="latest"/> is a later version than <paramref name="current"/>.</summary>
     public static bool IsNewer(string latest, string current)
     {
-        static (Version Core, bool PreRelease)? Parse(string text)
+        static (Version Core, string? PreRelease)? Parse(string text)
         {
             var normal = NormalizeVersion(text);
             var dash = normal.IndexOf('-');
 
             return Version.TryParse(dash < 0 ? normal : normal[..dash], out var version)
-                ? (version, dash >= 0)
+                ? (version, dash >= 0 ? normal[(dash + 1)..] : null)
                 : null;
         }
 
@@ -370,8 +429,51 @@ public class UpdateService : IUpdateService
 
         var compared = a.Core.CompareTo(b.Core);
 
-        // 1.2.0 is newer than 1.2.0-beta.
-        return compared > 0 || (compared == 0 && b.PreRelease && !a.PreRelease);
+        if (compared != 0)
+        {
+            return compared > 0;
+        }
+
+        // 1.2.0 is newer than 1.2.0-beta; nightly.42 is newer than nightly.41.
+        return (a.PreRelease, b.PreRelease) switch
+        {
+            (null, null) => false,
+            (null, _) => true,
+            (_, null) => false,
+            _ => ComparePreRelease(a.PreRelease, b.PreRelease) > 0
+        };
+    }
+
+    /// <summary>A version with something after a "-": a nightly build or beta, not a release.</summary>
+    public static bool IsPreRelease(string version) => NormalizeVersion(version).Contains('-');
+
+    // As semantic versioning orders them: part by part, numbers as numbers and below words.
+    private static int ComparePreRelease(string one, string other)
+    {
+        var left = one.Split('.');
+        var right = other.Split('.');
+
+        for (var index = 0; index < Math.Min(left.Length, right.Length); index++)
+        {
+            var leftNumber = long.TryParse(left[index], out var l);
+            var rightNumber = long.TryParse(right[index], out var r);
+
+            var compared =
+                (leftNumber, rightNumber) switch
+                {
+                    (true, true) => l.CompareTo(r),
+                    (true, false) => -1,
+                    (false, true) => 1,
+                    _ => string.CompareOrdinal(left[index], right[index])
+                };
+
+            if (compared != 0)
+            {
+                return compared;
+            }
+        }
+
+        return left.Length.CompareTo(right.Length);
     }
 
     public const int HistoryCount = 20;
@@ -485,8 +587,12 @@ public class UpdateService : IUpdateService
         var tag = Text(release, "tag_name");
         var title = Text(release, "name");
 
+        // The nightly build's tag is just "nightly": its version is in its
+        // title, "Simplifiarr 1.4.0-nightly.42".
+        var version = char.IsAsciiDigit(tag.TrimStart('v', 'V').FirstOrDefault()) ? tag : title.Split(' ', StringSplitOptions.RemoveEmptyEntries).LastOrDefault() ?? tag;
+
         return new ReleaseInfo(
-            NormalizeVersion(tag),
+            NormalizeVersion(version),
             title.Length > 0 ? title : tag,
             Text(release, "body").Trim(),
             Text(release, "html_url"),

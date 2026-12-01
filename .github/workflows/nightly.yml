@@ -1,0 +1,106 @@
+# Builds every push to main as the "nightly" pre-release, for anyone who
+# picks Nightly on the Updates page. It's one release, replaced each time:
+# the tag "nightly" always points at the newest build.
+#
+# Its version is the next minor version after the newest release, plus the
+# run number: after v1.3.1 come 1.4.0-nightly.41, 1.4.0-nightly.42, ...
+# Each is newer than the one before and older than 1.4.0 itself, so when
+# 1.4.0 is released, nightly installs are offered it too.
+
+name: Nightly
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# Only the newest push matters.
+concurrency:
+  group: nightly
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Work out the version
+        id: version
+        shell: pwsh
+        run: |
+          $stable = git tag -l 'v*' --sort=-v:refname | Where-Object { $_ -match '^v\d+\.\d+\.\d+$' } | Select-Object -First 1
+          $parts = if ($stable) { $stable.TrimStart('v').Split('.') } else { @('0', '0', '0') }
+          $version = "$($parts[0]).$([int]$parts[1] + 1).0-nightly.$env:GITHUB_RUN_NUMBER"
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "number=$($version.Split('-')[0])" >> $env:GITHUB_OUTPUT
+          "stable=$stable" >> $env:GITHUB_OUTPUT
+
+      - name: Test
+        run: dotnet test Simplifiarr.Tests --configuration Release --nologo
+
+      - name: Publish
+        shell: pwsh
+        run: >
+          dotnet publish Simplifiarr.Web
+          --configuration Release
+          --runtime win-x64
+          --self-contained true
+          -p:Version=${{ steps.version.outputs.version }}
+          --output publish
+          --nologo
+
+      - name: Zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path publish\* -DestinationPath "dist\Simplifiarr-${{ steps.version.outputs.version }}-win-x64.zip"
+
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y | Out-Null }
+          & $iscc "/DAppVersion=${{ steps.version.outputs.version }}" "/DFileVersion=${{ steps.version.outputs.number }}" "/DPublishDir=..\publish" installer\Simplifiarr.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed." }
+
+      - name: Checksums
+        shell: pwsh
+        run: |
+          Get-ChildItem dist -File |
+            ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)" } |
+            Set-Content dist\SHA256SUMS.txt -Encoding ascii
+          Get-Content dist\SHA256SUMS.txt
+
+      - name: Replace the nightly release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $stable = '${{ steps.version.outputs.stable }}'
+          $short = $env:GITHUB_SHA.Substring(0, 7)
+
+          # What's in it: every change since the newest release.
+          $notes = @("A nightly build of $short, made from every change since $(if ($stable) { $stable } else { 'the start' }). It may have bugs; switch back to Stable on the Updates page at any time.", '')
+          $range = if ($stable) { "$stable..HEAD" } else { 'HEAD' }
+          $notes += git log $range --no-merges --pretty='format:- %s'
+          $notes | Set-Content notes.md -Encoding utf8
+
+          gh release delete nightly --cleanup-tag --yes 2>$null
+          $global:LASTEXITCODE = 0
+
+          gh release create nightly (Get-ChildItem dist -File).FullName `
+            --target $env:GITHUB_SHA `
+            --title "Simplifiarr ${{ steps.version.outputs.version }}" `
+            --notes-file notes.md `
+            --prerelease

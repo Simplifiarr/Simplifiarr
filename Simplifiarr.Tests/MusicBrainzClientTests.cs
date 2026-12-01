@@ -22,6 +22,8 @@ public class MusicBrainzClientTests
         public void SavePreferences(bool checkAutomatically, bool installAutomatically, string installTime) { }
         public Task CheckAsync() => Task.CompletedTask;
         public Task<string?> InstallAsync() => Task.FromResult<string?>(null);
+        public Task SetChannelAsync(string channel) => Task.CompletedTask;
+        public bool OnNightly => false;
     }
 
     /// <summary>Always busy: 503, and counts what it was sent.</summary>

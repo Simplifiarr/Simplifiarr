@@ -12,6 +12,16 @@ public record ReleaseInfo(
     long SetupBytes,
     string? ChecksumsUrl);
 
+/// <summary>Which versions the Updates page offers.</summary>
+public static class UpdateChannels
+{
+    /// <summary>Published releases only.</summary>
+    public const string Stable = "stable";
+
+    /// <summary>A build of every change as it's made: the "nightly" pre-release, when it's newer.</summary>
+    public const string Nightly = "nightly";
+}
+
 /// <summary>What Updates remembers between restarts (updates.json).</summary>
 public class UpdateState
 {
@@ -26,6 +36,10 @@ public class UpdateState
 
     public DateTime? LastCheckedUtc { get; set; }
 
+    /// <summary>Which versions are offered: one of <see cref="UpdateChannels"/>.</summary>
+    public string Channel { get; set; } = UpdateChannels.Stable;
+
+    /// <summary>The version on offer: the newest release, or on Nightly the nightly build when that's newer.</summary>
     public ReleaseInfo? Latest { get; set; }
 
     public string? LastError { get; set; }
