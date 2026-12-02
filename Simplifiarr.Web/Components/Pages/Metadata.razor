@@ -303,7 +303,14 @@ else if (_settings is not null)
                     {
                         <div class="group-card-header">
                             <span class="group-card-title">@group.Name</span>
+                            <button type="button" class="btn btn-link btn-sm" title="The episodes were matched to another show (the original instead of a remake...): say which it is." @onclick="() => ToggleChoose(group.Key)">
+                                Wrong show...
+                            </button>
                         </div>
+                        @if (_choosing == group.Key)
+                        {
+                            @ChooseForm(group.Key, group.Name, null)
+                        }
                     }
 
                     @if (group.Episodes.Count > 0)
@@ -657,11 +664,15 @@ else if (_settings is not null)
             {
                 MetadataKind.Music => System.Text.RegularExpressions.Regex.Match(_chosenId ?? string.Empty, @"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}").Value,
                 MetadataKind.Books => (_chosenId ?? string.Empty).Trim(),
-                _ => System.Text.RegularExpressions.Regex.Match(_chosenId ?? string.Empty, @"(\d+)").Groups[1].Value
+                _ => MetadataIds.Parse(_chosenId, FirstMatcher.ToLowerInvariant()) ?? string.Empty
             };
 
         if (id.Length == 0)
         {
+            _messageOk = false;
+            _message = "That isn't an id or a page's address this can use. Paste a TVDB, TMDB or IMDb page's address, or the number from it.";
+            _problems = [];
+
             return;
         }
 
@@ -986,7 +997,7 @@ else if (_settings is not null)
                 @if (!episode)
                 {
                     <button type="button" class="btn btn-link btn-sm" @onclick="() => ToggleChoose(item.Id)">
-                        @(review.Match == MetadataMatch.None ? "Find it..." : "Not this one...")
+                        @(review.Match == MetadataMatch.None ? "Find it..." : item.Level == MetadataLevel.Series ? "Wrong show..." : "Not this one...")
                     </button>
                 }
                 <button type="button" class="btn btn-link btn-sm" title="@(item.Level == MetadataLevel.Series ? "It's right as it is: never suggest changes to this show or its episodes. Undo it under Left as is." : "It's right as it is: never suggest changes to it. Undo it under Left as is.")" @onclick="() => LockItem(item)">
@@ -996,20 +1007,35 @@ else if (_settings is not null)
         </div>
     };
 
+    /// <summary>The box to say which title it really is, by an id or a page's address.</summary>
+    private RenderFragment ChooseForm(string itemId, string name, int? year) => __builder =>
+    {
+        <form class="d-flex flex-wrap gap-2 align-items-center metadata-choose" @onsubmit="() => ChooseAsync(itemId)">
+            <label class="cell-note" for="@($"choose-{itemId}")">@ChooseLabel</label>
+            <input id="@($"choose-{itemId}")" class="form-control form-control-sm" style="max-width: 22rem" @bind="_chosenId" placeholder="@ChoosePlaceholder" />
+            <button type="submit" class="btn btn-secondary btn-sm" disabled="@(string.IsNullOrWhiteSpace(_chosenId) || _rechecking)">
+                @(_rechecking ? "Looking..." : "Use this")
+            </button>
+            <a class="cell-note" target="_blank" rel="noreferrer noopener" href="@SearchLink(name, year)">Search on @(_kind == MetadataKind.Books ? "Open Library" : FirstMatcher)</a>
+        </form>
+    };
+
+    private string ChooseLabel =>
+        _kind switch
+        {
+            MetadataKind.Books => "Its ISBN, or its Open Library or Google Books page's address:",
+            MetadataKind.Music => $"{FirstMatcher} release id, or its page's address:",
+            MetadataKind.Tv => "Its TVDB, TMDB or IMDb id, or its page's address:",
+            _ => "Its TMDB or IMDb id, or its page's address:"
+        };
+
     private RenderFragment Body(MetadataReview review) => __builder =>
     {
         var item = review.Item;
 
         @if (_choosing == item.Id)
         {
-            <form class="d-flex flex-wrap gap-2 align-items-center metadata-choose" @onsubmit="() => ChooseAsync(item.Id)">
-                <label class="cell-note" for="@($"choose-{item.Id}")">@(_kind == MetadataKind.Books ? "Its ISBN, or its Open Library or Google Books page's address:" : $"{FirstMatcher} {(_kind == MetadataKind.Music ? "release id" : "id")}, or its page's address:")</label>
-                <input id="@($"choose-{item.Id}")" class="form-control form-control-sm" style="max-width: 22rem" @bind="_chosenId" placeholder="@ChoosePlaceholder" />
-                <button type="submit" class="btn btn-secondary btn-sm" disabled="@(string.IsNullOrWhiteSpace(_chosenId) || _rechecking)">
-                    @(_rechecking ? "Looking..." : "Use this")
-                </button>
-                <a class="cell-note" target="_blank" rel="noreferrer noopener" href="@SearchLink(item)">Search on @(_kind == MetadataKind.Books ? "Open Library" : FirstMatcher)</a>
-            </form>
+            @ChooseForm(item.Id, item.Name, item.Year)
         }
 
         @if (review.Problem is not null)
@@ -1087,7 +1113,7 @@ else if (_settings is not null)
         {
             _ when _kind == MetadataKind.Books => "9780306406157 or https://openlibrary.org/works/...",
             _ when _kind == MetadataKind.Music => "https://musicbrainz.org/release/...",
-            "TVDB" => "81189",
+            "TVDB" => "81189, tt0417299 or https://thetvdb.com/series/...",
             _ when _kind == MetadataKind.Tv => "1396 or https://www.themoviedb.org/tv/1396",
             _ => "603 or https://www.themoviedb.org/movie/603"
         };
@@ -1152,14 +1178,14 @@ else if (_settings is not null)
            .Replace("assets.fanart.tv/fanart/", "assets.fanart.tv/preview/", StringComparison.OrdinalIgnoreCase)
            .Replace("-L.jpg", url.Contains("covers.openlibrary.org", StringComparison.OrdinalIgnoreCase) ? "-M.jpg" : "-L.jpg", StringComparison.Ordinal);
 
-    private string SearchLink(MetadataItem item) =>
+    private string SearchLink(string name, int? year) =>
         (_kind, FirstMatcher) switch
         {
-            (MetadataKind.Music, _) => $"https://musicbrainz.org/search?type=release&query={Uri.EscapeDataString(item.Name.Replace(" - ", " "))}",
-            (MetadataKind.Books, _) => $"https://openlibrary.org/search?q={Uri.EscapeDataString(item.Name.Replace(" - ", " "))}",
-            (MetadataKind.Tv, "TVDB") => $"https://thetvdb.com/search?query={Uri.EscapeDataString(item.Name)}",
-            (MetadataKind.Tv, _) => $"https://www.themoviedb.org/search/tv?query={Uri.EscapeDataString(item.Name + (item.Year is { } year ? $" y:{year}" : string.Empty))}",
-            _ => $"https://www.themoviedb.org/search/movie?query={Uri.EscapeDataString(item.Name + (item.Year is { } year ? $" y:{year}" : string.Empty))}"
+            (MetadataKind.Music, _) => $"https://musicbrainz.org/search?type=release&query={Uri.EscapeDataString(name.Replace(" - ", " "))}",
+            (MetadataKind.Books, _) => $"https://openlibrary.org/search?q={Uri.EscapeDataString(name.Replace(" - ", " "))}",
+            (MetadataKind.Tv, "TVDB") => $"https://thetvdb.com/search?query={Uri.EscapeDataString(name)}",
+            (MetadataKind.Tv, _) => $"https://www.themoviedb.org/search/tv?query={Uri.EscapeDataString(name + (year is { } y ? $" y:{y}" : string.Empty))}",
+            _ => $"https://www.themoviedb.org/search/movie?query={Uri.EscapeDataString(name + (year is { } y ? $" y:{y}" : string.Empty))}"
         };
 
     private static string TabLabel(MetadataKind kind) => Tabs.First(tab => tab.Kind == kind).Label;

@@ -303,6 +303,40 @@ public static class MetadataIds
     }
 
     public static string Make(string source, string id) => $"{source}{MetadataFields.IdSeparator}{id}";
+
+    /// <summary>
+    /// What someone typed to say which title it is, as an id ("tvdb:12345",
+    /// "tmdb:603", "imdb:tt0133093", "tvdbslug:the-show-2024"), or null when
+    /// it isn't one. A bare number is <paramref name="bareSource"/>'s.
+    /// </summary>
+    public static string? Parse(string? typed, string bareSource)
+    {
+        var text = typed?.Trim() ?? string.Empty;
+
+        if (System.Text.RegularExpressions.Regex.Match(text, @"\btt\d{5,}\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase) is { Success: true } imdb)
+        {
+            return Make("imdb", imdb.Value.ToLowerInvariant());
+        }
+
+        if (System.Text.RegularExpressions.Regex.Match(text, @"themoviedb\.org/(?:tv|movie)/(\d+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase) is { Success: true } tmdb)
+        {
+            return Make("tmdb", tmdb.Groups[1].Value);
+        }
+
+        if (System.Text.RegularExpressions.Regex.Match(text, @"thetvdb\.com/(?:dereferrer/)?series/([^/?#\s]+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase) is { Success: true } tvdb)
+        {
+            var id = tvdb.Groups[1].Value;
+
+            return id.All(char.IsAsciiDigit) ? Make("tvdb", id) : Make("tvdbslug", id.ToLowerInvariant());
+        }
+
+        if (System.Text.RegularExpressions.Regex.Match(text, @"^(tvdb|tmdb|imdb)\s*[:#]?\s*(\d+)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase) is { Success: true } named)
+        {
+            return Make(named.Groups[1].Value.ToLowerInvariant(), named.Groups[2].Value);
+        }
+
+        return text.Length > 0 && text.All(char.IsAsciiDigit) ? Make(bareSource, text) : null;
+    }
 }
 
 /// <summary>How sure the fixer is that it found the right title.</summary>
@@ -332,6 +366,9 @@ public sealed class MetadataFound
     public string Link { get; init; } = string.Empty;
 
     public Dictionary<string, List<string>> Values { get; init; } = [];
+
+    /// <summary>Found by an id someone picked by hand: its ids replace the ones there.</summary>
+    public bool Chosen { get; set; }
 }
 
 /// <summary>One field the fixer would change.</summary>

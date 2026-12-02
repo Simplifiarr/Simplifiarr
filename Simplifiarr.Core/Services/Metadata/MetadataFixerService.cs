@@ -319,15 +319,16 @@ public partial class MetadataFixerService : IMetadataFixerService
             await EachAsync(state, parents, cancellationToken, async (item, token) =>
             {
                 var fields = MetadataFields.For(kind, item.Level);
+                var picked = ChosenFor(kind, item.Path);
 
-                if (MetadataPlanner.Needed(item, rules, fields).Count == 0)
+                if (picked is null && MetadataPlanner.Needed(item, rules, fields).Count == 0)
                 {
                     Complete();
 
                     return;
                 }
 
-                var (review, ids) = await ReviewAsync(item, rules, fields, sources, settings, null, token);
+                var (review, ids) = await ReviewAsync(item, rules, fields, sources, settings, picked, token);
 
                 if (item.Level == MetadataLevel.Series)
                 {
@@ -377,7 +378,7 @@ public partial class MetadataFixerService : IMetadataFixerService
                     return;
                 }
 
-                var context = await contexts.GetOrAdd(show.Id, _ => ContextAsync(show, rules, sources, settings, token));
+                var context = await contexts.GetOrAdd(show.Id, _ => ContextAsync(show, rules, sources, settings, ChosenFor(kind, show.Path), token));
 
                 if (context.Match == MetadataMatch.None)
                 {
@@ -463,16 +464,17 @@ public partial class MetadataFixerService : IMetadataFixerService
         MetadataKindRules rules,
         IReadOnlyList<IMetadataSource> sources,
         SimplifiarrSettings settings,
+        string? chosenId,
         CancellationToken cancellationToken)
     {
         var ids = show.Get(MetadataFields.Ids).ToList();
 
-        if (MetadataIds.Get(ids, "tvdb").Length > 0 || MetadataIds.Get(ids, "tmdb").Length > 0)
+        if (chosenId is null && (MetadataIds.Get(ids, "tvdb").Length > 0 || MetadataIds.Get(ids, "tmdb").Length > 0))
         {
             return new SeriesContext(ids, MetadataMatch.Exact);
         }
 
-        var (review, found) = await ReviewAsync(show, rules, MetadataFields.Series, sources, settings, null, cancellationToken);
+        var (review, found) = await ReviewAsync(show, rules, MetadataFields.Series, sources, settings, chosenId, cancellationToken);
 
         return new SeriesContext(found, review.Match);
     }
@@ -753,6 +755,34 @@ public partial class MetadataFixerService : IMetadataFixerService
         }
     }
 
+    private string ChosenFile => Path.Combine(_resultsFolder, "metadata-chosen.json");
+
+    private readonly object _chosenSync = new();
+
+    /// <summary>The id picked by hand for a film or show ("tvdb:12345"), or null.</summary>
+    private string? ChosenFor(MetadataKind kind, string path)
+    {
+        if (kind is not (MetadataKind.Tv or MetadataKind.Movies) || path.Length == 0)
+        {
+            return null;
+        }
+
+        lock (_chosenSync)
+        {
+            return (JsonFileStore.Load<Dictionary<string, string>>(ChosenFile) ?? []).GetValueOrDefault($"{kind}|{path.ToLowerInvariant()}");
+        }
+    }
+
+    private void Choose(MetadataKind kind, string path, string id)
+    {
+        lock (_chosenSync)
+        {
+            var chosen = JsonFileStore.Load<Dictionary<string, string>>(ChosenFile) ?? [];
+            chosen[$"{kind}|{path.ToLowerInvariant()}"] = id;
+            JsonFileStore.Save(ChosenFile, chosen, indented: true);
+        }
+    }
+
     private string NotFilmsFile => Path.Combine(_resultsFolder, "metadata-not-films.json");
 
     private readonly object _notFilmsSync = new();
@@ -816,13 +846,21 @@ public partial class MetadataFixerService : IMetadataFixerService
         if (item.Level == MetadataLevel.Episode)
         {
             var show = await ItemAsync(item.SeriesId, kind) ?? throw new InvalidOperationException("Jellyfin doesn't have this episode's show any more.");
-            var context = await ContextAsync(show, rules, sources, settings, CancellationToken.None);
+            var context = await ContextAsync(show, rules, sources, settings, ChosenFor(kind, show.Path), CancellationToken.None);
 
             item.SeriesIds = context.Ids;
             review = (await ReviewAsync(item, rules, MetadataFields.Episode, sources, settings, null, CancellationToken.None)).Review;
         }
         else
         {
+            // An id picked by hand is remembered: later checks use it too.
+            if (chosenId?.Contains(MetadataFields.IdSeparator) == true)
+            {
+                Choose(kind, item.Path, chosenId);
+            }
+
+            chosenId ??= ChosenFor(kind, item.Path);
+
             (review, var ids) = await ReviewAsync(item, rules, MetadataFields.For(kind, item.Level), sources, settings, chosenId, CancellationToken.None);
 
             // A show matched again: its episodes are looked up again by the new match.
@@ -941,11 +979,23 @@ public partial class MetadataFixerService : IMetadataFixerService
         string? chosenId,
         CancellationToken cancellationToken)
     {
-        var needed = MetadataPlanner.Needed(item, rules, fields).Select(field => field.Key).ToHashSet();
+        // A film's or show's id picked by hand ("tvdb:12345") stands in for
+        // the ids it has, which may be another title's: the site it's from
+        // is asked first, and the others only by the ids that one gives.
+        var byId = item.Kind is MetadataKind.Tv or MetadataKind.Movies && item.Level != MetadataLevel.Episode && chosenId?.Contains(MetadataFields.IdSeparator) == true;
+        var needed = MetadataPlanner.Needed(item, rules, fields, chosen: byId).Select(field => field.Key).ToHashSet();
         var found = new List<MetadataFound>();
-        var ids = item.Get(MetadataFields.Ids).ToList();
+        var ids = byId ? [chosenId!] : item.Get(MetadataFields.Ids).ToList();
         var matched = false;
         var firstMatcher = true;
+
+        if (byId)
+        {
+            var site = chosenId!.Split(MetadataFields.IdSeparator)[0].Replace("slug", string.Empty);
+
+            sources = sources.OrderBy(source => source.IsMatcher && string.Equals(source.Name, site, StringComparison.OrdinalIgnoreCase) ? 0 : 1).ToList();
+            chosenId = null;
+        }
 
         try
         {
@@ -954,6 +1004,15 @@ public partial class MetadataFixerService : IMetadataFixerService
                 // Other sources look the title up by the ids a matcher found,
                 // and a picture-only one only when a picture is wanted.
                 if (!source.IsMatcher && (!matched || !source.Provides.Any(needed.Contains)))
+                {
+                    continue;
+                }
+
+                // With an id picked by hand, a later matcher only looks it up
+                // by an id of its own (or IMDb's), never by name.
+                if (byId && source.IsMatcher && !firstMatcher &&
+                    MetadataIds.Get(ids, source.Name.ToLowerInvariant()).Length == 0 &&
+                    MetadataIds.Get(ids, "imdb").Length == 0)
                 {
                     continue;
                 }
@@ -979,6 +1038,7 @@ public partial class MetadataFixerService : IMetadataFixerService
                 if (result.Match != MetadataMatch.None)
                 {
                     matched = true;
+                    result.Chosen = byId;
 
                     // Later sources look the title up by the ids found so far.
                     ids.AddRange(result.Values.GetValueOrDefault(MetadataFields.Ids) ?? []);

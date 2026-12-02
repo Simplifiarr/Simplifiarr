@@ -805,4 +805,53 @@ public class MetadataFixerTvTests : TempFolderTest
 
         Assert.AreEqual("The Other Night", episode.Changes.Single(change => change.Field == MetadataFields.Title).New.Single());
     }
+
+    [TestMethod]
+    public void A_typed_id_or_page_address_says_which_site_it_is_from()
+    {
+        Assert.AreEqual("tvdb:81189", MetadataIds.Parse("81189", "tvdb"));
+        Assert.AreEqual("tmdb:1396", MetadataIds.Parse(" 1396 ", "tmdb"));
+        Assert.AreEqual("imdb:tt0417299", MetadataIds.Parse("https://www.imdb.com/title/tt0417299/?ref_=fn", "tvdb"));
+        Assert.AreEqual("imdb:tt0417299", MetadataIds.Parse("TT0417299", "tvdb"));
+        Assert.AreEqual("tmdb:1396", MetadataIds.Parse("https://www.themoviedb.org/tv/1396-breaking-bad", "tvdb"));
+        Assert.AreEqual("tmdb:603", MetadataIds.Parse("https://www.themoviedb.org/movie/603-the-matrix", "tmdb"));
+        Assert.AreEqual("tvdbslug:harbour-lights-2024", MetadataIds.Parse("https://thetvdb.com/series/Harbour-Lights-2024#seasons", "tvdb"));
+        Assert.AreEqual("tvdb:81189", MetadataIds.Parse("https://thetvdb.com/dereferrer/series/81189", "tmdb"));
+        Assert.AreEqual("tmdb:1396", MetadataIds.Parse("tmdb 1396", "tvdb"));
+        Assert.IsNull(MetadataIds.Parse("Harbour Lights", "tvdb"));
+        Assert.IsNull(MetadataIds.Parse("", "tvdb"));
+    }
+
+    [TestMethod]
+    public void A_show_picked_by_hand_replaces_its_ids_and_offers_every_field()
+    {
+        var show = new MetadataItem
+        {
+            Id = "1", Kind = MetadataKind.Tv, Name = "Harbour Lights", Path = @"X:\TV\Harbour Lights", Level = MetadataLevel.Series,
+            Current = new()
+            {
+                [MetadataFields.Year] = ["2005"],
+                [MetadataFields.Studios] = ["Old Network"],
+                [MetadataFields.Ids] = ["tvdb:100", "tmdb:200", "imdb:tt0000100", "sonarr:7"]
+            }
+        };
+
+        var review =
+            MetadataPlanner.Plan(
+                show,
+                new MetadataKindRules(),
+                MetadataFields.Series,
+                ["TVDB", "TMDB"],
+                [
+                    new MetadataFound { Source = "TVDB", Chosen = true, Values = new() { [MetadataFields.Year] = ["2024"], [MetadataFields.Studios] = ["New Network"], [MetadataFields.Ids] = ["tvdb:900", "imdb:tt0000900"] } },
+                    new MetadataFound { Source = "TMDB", Chosen = true, Values = new() { [MetadataFields.Ids] = ["tmdb:800", "tvdb:900"] } }
+                ]);
+
+        // Not blank, but replaced all the same: it was another show's.
+        Assert.AreEqual("2024", review.Changes.Single(change => change.Field == MetadataFields.Year).New.Single());
+        CollectionAssert.AreEqual(new[] { "New Network" }, review.Changes.Single(change => change.Field == MetadataFields.Studios).New.ToArray());
+        CollectionAssert.AreEquivalent(
+            new[] { "tvdb:900", "imdb:tt0000900", "tmdb:800", "sonarr:7" },
+            review.Changes.Single(change => change.Field == MetadataFields.Ids).New.ToArray());
+    }
 }

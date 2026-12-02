@@ -139,6 +139,22 @@ public class TvdbSource : IMetadataSource
             return (tvdb, MetadataMatch.Exact);
         }
 
+        // A show's page address names it ("thetvdb.com/series/the-show-2024").
+        if (MetadataIds.Get(ids, "tvdbslug") is { Length: > 0 } slug)
+        {
+            if (await GetAsync($"/series/slug/{Uri.EscapeDataString(slug)}", settings, cancellationToken) is { } bySlug)
+            {
+                using var document = JsonDocument.Parse(bySlug);
+
+                if (Number(Data(document.RootElement), "id") is { Length: > 0 } found)
+                {
+                    return (found, MetadataMatch.Exact);
+                }
+            }
+
+            return (string.Empty, MetadataMatch.None);
+        }
+
         if (MetadataIds.Get(ids, "imdb") is { Length: > 0 } imdb &&
             await GetAsync($"/search/remoteid/{Uri.EscapeDataString(imdb)}", settings, cancellationToken) is { } remote)
         {

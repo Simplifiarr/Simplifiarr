@@ -15,11 +15,14 @@ public static partial class MetadataPlanner
     /// <summary>
     /// The fields worth looking up for an item: on, not locked, and empty
     /// (or any of them, when the tab overwrites). None: nothing to ask.
+    /// <paramref name="chosen"/>: it's being looked up by an id picked by
+    /// hand, so what it has may be another title's: every field is.
     /// </summary>
     public static IReadOnlyList<MetadataField> Needed(
         MetadataItem item,
         MetadataKindRules rules,
-        IReadOnlyList<MetadataField> fields)
+        IReadOnlyList<MetadataField> fields,
+        bool chosen = false)
     {
         if (item.LockedInServer)
         {
@@ -28,7 +31,7 @@ public static partial class MetadataPlanner
 
         return fields
             .Where(field => rules.IsOn(field.Key) && !item.LockedFields.Contains(field.Key))
-            .Where(field => Blank(item, field.Key) || (rules.Overwrite && !field.IsArtwork) || field.Key == MetadataFields.Ids && MissingIds(item))
+            .Where(field => chosen || Blank(item, field.Key) || (rules.Overwrite && !field.IsArtwork) || field.Key == MetadataFields.Ids && MissingIds(item))
             .ToList();
     }
 
@@ -47,10 +50,11 @@ public static partial class MetadataPlanner
                 .FirstOrDefault(result => result is not null && result.Match != MetadataMatch.None)
             ?? found.FirstOrDefault(result => result.Source == sourceOrder.FirstOrDefault());
         var changes = new List<MetadataChange>();
+        var byHand = matcher?.Chosen == true;
 
         if (matcher is not null && matcher.Match != MetadataMatch.None)
         {
-            foreach (var field in Needed(item, rules, fields))
+            foreach (var field in Needed(item, rules, fields, byHand))
             {
                 var order =
                     rules.SourceOrder.TryGetValue(field.Key, out var chosen) && chosen.Count > 0
@@ -71,11 +75,19 @@ public static partial class MetadataPlanner
                     continue;
                 }
 
-                if (field.Key == MetadataFields.Ids)
+                if (field.Key == MetadataFields.Ids && byHand)
+                {
+                    // The ids of the title picked, from every source that
+                    // found it, in place of the old ones; others kept (Sonarr's...).
+                    var picked = found.Where(result => result.Chosen).SelectMany(result => Clean(result.Values.GetValueOrDefault(field.Key))).ToList();
+                    value = MergeIds([], picked, overwrite: false);
+                    value.AddRange(Clean(now).Where(id => !value.Any(kept => SameSource(kept, id)) && !ReplacedSources.Contains(id.Split(MetadataFields.IdSeparator)[0])));
+                }
+                else if (field.Key == MetadataFields.Ids)
                 {
                     value = MergeIds(now, value, rules.Overwrite);
                 }
-                else if (field.Key == MetadataFields.Studios)
+                else if (field.Key == MetadataFields.Studios && !byHand)
                 {
                     // The server keeps networks and production companies in
                     // one list, and a source gives only some of them (TVDB
@@ -252,6 +264,11 @@ public static partial class MetadataPlanner
 
         return merged;
     }
+
+    private static readonly HashSet<string> ReplacedSources = new(StringComparer.OrdinalIgnoreCase) { "tvdb", "tmdb", "imdb", "tvrage", "tvmaze", "anidb" };
+
+    private static bool SameSource(string a, string b) =>
+        string.Equals(a.Split(MetadataFields.IdSeparator)[0], b.Split(MetadataFields.IdSeparator)[0], StringComparison.OrdinalIgnoreCase);
 
     private static List<string> Clean(IReadOnlyList<string>? values) =>
         values?.Select(value => value?.Trim() ?? string.Empty).Where(value => value.Length > 0).ToList() ?? [];
