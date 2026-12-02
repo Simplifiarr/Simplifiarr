@@ -227,8 +227,9 @@
         <h3 class="detail-label mt-4">Shows on more than one drive</h3>
         <p class="cell-note">
             The same show in the TV library of two drives. Pick where to keep it: the other folder's files are copied there, checked
-            byte for byte, then removed from the other drive. Files the kept folder already has aren't copied twice; a file a torrent may
-            be seeding, or a different file with the same name, stays where it is. Sonarr is pointed at the kept folder.
+            byte for byte, then removed from the other drive, so one folder is left. A file the kept folder already has isn't copied twice;
+            where it has its own version (its own poster or .nfo), the other copy goes to Quarantine, where it can be put back from. Only a
+            file a torrent may be seeding stays where it is. Sonarr is pointed at the kept folder.
         </p>
     }
 

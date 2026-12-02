@@ -7,12 +7,14 @@ public partial class StorageMoveService
 {
     /// <summary>
     /// Moves a title's folder into a folder it already has on another drive
-    /// (one show in two places): each file the kept folder hasn't got is
-    /// copied, checked byte for byte, and only then removed here. A file it
-    /// has with the same bytes is simply removed here; one that differs, or
-    /// one with another name (a torrent may be seeding it), stays where it is
-    /// and is listed. If anything fails, only what was copied is taken away
-    /// again: the kept folder is never touched otherwise.
+    /// (one show in two places), so one folder is left: each file the kept
+    /// folder hasn't got is copied, checked byte for byte, and only then
+    /// removed here. A file it has with the same bytes is simply removed
+    /// here; one it has a different version of (its own poster, its own
+    /// .nfo, another copy of an episode) goes to Quarantine, where it can be
+    /// put back from. Only a file with another name (a torrent may be
+    /// seeding it) stays where it is. If anything fails, only what was copied
+    /// is taken away again: the kept folder is never touched otherwise.
     /// </summary>
     private async Task<StorageMoveResult> MergeIntoAsync(StorageMoveRequest request)
     {
@@ -40,6 +42,7 @@ public partial class StorageMoveService
         var files = Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories).Select(path => new FileInfo(path)).ToList();
         var toCopy = new List<FileInfo>();
         var same = new List<FileInfo>();
+        var differ = new List<FileInfo>();
         var left = new List<string>();
 
         foreach (var file in files)
@@ -57,6 +60,10 @@ public partial class StorageMoveService
                 if (await SameBytesAsync(file.FullName, destination, _ => { }))
                 {
                     same.Add(file);
+                }
+                else if (_quarantine is not null)
+                {
+                    differ.Add(file);
                 }
                 else
                 {
@@ -176,6 +183,21 @@ public partial class StorageMoveService
             }
         }
 
+        // The kept folder's own version wins; this one can be put back from Quarantine.
+        var quarantined = 0;
+
+        foreach (var file in differ)
+        {
+            if (await _quarantine!.QuarantineFileAsync(file.FullName) is not null)
+            {
+                quarantined++;
+            }
+            else
+            {
+                left.Add($"{Path.GetRelativePath(source, file.FullName)}: it couldn't be put in Quarantine");
+            }
+        }
+
         RemoveEmptyFolders(source);
 
         if ((atTarget ?? atSource) is { } item)
@@ -194,6 +216,13 @@ public partial class StorageMoveService
         var message = $"Moved {toCopy.Count} file(s) from {source} into {target}";
 
         message += same.Count > 0 ? $"; {same.Count} it already had were removed from the old folder." : ".";
+
+        if (quarantined > 0)
+        {
+            message += $" {quarantined} the kept folder has its own version of (a poster, an .nfo...) went to Quarantine.";
+        }
+
+        message += Directory.Exists(source) ? string.Empty : " The old folder is gone.";
 
         if (atSource is not null && atTarget is null)
         {

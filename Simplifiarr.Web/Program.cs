@@ -122,7 +122,8 @@ builder.Services.AddSingleton<IStorageMoveService>(services => new StorageMoveSe
     services.GetRequiredService<IJellyfinClient>(),
     services.GetRequiredService<ISettingsService>(),
     services.GetRequiredService<ITorrentClient>(),
-    services.GetRequiredService<IStackSetupService>()));
+    services.GetRequiredService<IStackSetupService>(),
+    services.GetRequiredService<IQuarantineService>()));
 builder.Services.AddSingleton<IArrNamingService, ArrNamingService>();
 builder.Services.AddSingleton<ITorrentPieceVerificationService, TorrentPieceVerificationService>();
 builder.Services.AddSingleton<ITorrentReconstructionService, TorrentReconstructionService>();

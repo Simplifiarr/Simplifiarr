@@ -52,6 +52,7 @@ public class SplitShowMoveTests : TempFolderTest
     private string _kept = default!;
     private string _other = default!;
     private FakeArrPaths _arr = default!;
+    private FakeQuarantine _quarantine = default!;
     private StorageMoveService _mover = default!;
 
     [TestInitialize]
@@ -76,12 +77,14 @@ public class SplitShowMoveTests : TempFolderTest
                 });
 
         _arr = new FakeArrPaths();
+        _quarantine = new FakeQuarantine();
         _mover =
             new StorageMoveService(
                 _arr,
                 new StorageService(settings, new FileInventoryCacheService(new FileScannerService())),
                 new HistoryService(settings),
-                new IdleScans())
+                new IdleScans(),
+                quarantine: _quarantine)
             {
                 PauseBetweenTitles = TimeSpan.Zero
             };
@@ -112,19 +115,21 @@ public class SplitShowMoveTests : TempFolderTest
     }
 
     [TestMethod]
-    public async Task A_different_file_of_the_same_name_stays_where_it_is()
+    public async Task The_kept_folders_own_version_wins_and_the_other_goes_to_Quarantine_so_one_folder_is_left()
     {
-        await File.WriteAllTextAsync(Path.Combine(_kept, "Season 01", "Pier S01E01.mkv"), "the kept one");
-        await File.WriteAllTextAsync(Path.Combine(_other, "Season 01", "Pier S01E01.mkv"), "another copy");
+        await File.WriteAllTextAsync(Path.Combine(_kept, "tvshow.nfo"), "the kept one");
+        await File.WriteAllTextAsync(Path.Combine(_other, "tvshow.nfo"), "another one");
         await File.WriteAllTextAsync(Path.Combine(_other, "Season 02", "Pier S02E01.mkv"), "three");
 
         var result = await _mover.MoveAsync(Request());
 
-        Assert.IsFalse(result.Succeeded, "Not all of it could move.");
-        StringAssert.Contains(result.Message, "different file of that name");
-        Assert.AreEqual("the kept one", await File.ReadAllTextAsync(Path.Combine(_kept, "Season 01", "Pier S01E01.mkv")), "The kept folder's file is never replaced.");
-        Assert.AreEqual("another copy", await File.ReadAllTextAsync(Path.Combine(_other, "Season 01", "Pier S01E01.mkv")), "Left for Duplicates to sort out.");
+        Assert.IsTrue(result.Succeeded, result.Message);
+        StringAssert.Contains(result.Message, "1 the kept folder has its own version of");
+        StringAssert.Contains(result.Message, "The old folder is gone.");
+        Assert.AreEqual("the kept one", await File.ReadAllTextAsync(Path.Combine(_kept, "tvshow.nfo")), "The kept folder's file is never replaced.");
+        Assert.AreEqual(Path.Combine(_other, "tvshow.nfo"), _quarantine.Files.Single(), "The other version can be put back from Quarantine.");
         Assert.IsTrue(File.Exists(Path.Combine(_kept, "Season 02", "Pier S02E01.mkv")), "The rest moved.");
+        Assert.IsFalse(Directory.Exists(_other), "One folder is left.");
         Assert.IsEmpty(_arr.Moves, "Sonarr wasn't using either folder here.");
     }
 

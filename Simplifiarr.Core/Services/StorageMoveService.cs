@@ -85,6 +85,7 @@ public partial class StorageMoveService : IStorageMoveService
     private readonly IScanCoordinator _scans;
     private readonly ISeerrClient? _seerr;
     private readonly IJellyfinClient? _jellyfin;
+    private readonly IQuarantineService? _quarantine;
 
     private readonly object _sync = new();
     private readonly List<StorageMoveRequest> _queue = [];
@@ -102,8 +103,10 @@ public partial class StorageMoveService : IStorageMoveService
         IJellyfinClient? jellyfin = null,
         ISettingsService? settings = null,
         ITorrentClient? client = null,
-        IStackSetupService? setup = null)
+        IStackSetupService? setup = null,
+        IQuarantineService? quarantine = null)
     {
+        _quarantine = quarantine;
         _setup = setup;
         _settings = settings;
         _client = client;
