@@ -105,6 +105,7 @@ public partial class MetadataFixerService : IMetadataFixerService
     private readonly ITorrentClient? _torrents;
     private readonly IMusicBrainzClient? _musicBrainz;
     private readonly IReadOnlyList<IMusicAlbumSource> _musicBackups;
+    private readonly ICalibre _calibre;
     private readonly string _musicTagCache;
     private readonly string _lockedFile;
     private readonly string _undoFile;
@@ -125,8 +126,10 @@ public partial class MetadataFixerService : IMetadataFixerService
         string? dataFolder = null,
         ITorrentClient? torrents = null,
         IMusicBrainzClient? musicBrainz = null,
-        IEnumerable<IMusicAlbumSource>? musicBackups = null)
+        IEnumerable<IMusicAlbumSource>? musicBackups = null,
+        ICalibre? calibre = null)
     {
+        _calibre = calibre ?? new Calibre();
         _torrents = torrents;
         _musicBrainz = musicBrainz;
         _musicBackups = musicBackups?.ToList() ?? [];
@@ -212,6 +215,14 @@ public partial class MetadataFixerService : IMetadataFixerService
 
                 // MusicBrainz is asked again for what it didn't answer, after the check, so its results can be used meanwhile.
                 _ = CatchUpMusicAsync(later, rules);
+
+                return;
+            }
+
+            if (kind == MetadataKind.Books)
+            {
+                state.Reviews = await ScanBooksAsync(state, settings, rules, locked, sources, cancellationToken);
+                state.FinishedUtc = DateTime.UtcNow;
 
                 return;
             }
@@ -683,6 +694,11 @@ public partial class MetadataFixerService : IMetadataFixerService
             return await RecheckMusicAsync(itemId, chosenId);
         }
 
+        if (kind == MetadataKind.Books)
+        {
+            return await RecheckBookAsync(itemId, chosenId);
+        }
+
         var settings = await _settings.GetSettingsAsync();
         var item = await ItemAsync(itemId, kind) ?? throw new InvalidOperationException("Jellyfin doesn't have this item any more.");
         var rules = settings.MetadataRules.For(kind);
@@ -837,7 +853,8 @@ public partial class MetadataFixerService : IMetadataFixerService
                 }
 
                 // An id picked by hand is the first matcher's.
-                var chosen = source.IsMatcher && firstMatcher ? chosenId : null;
+                // A book's sources each take the ids that are theirs (an ISBN is everyone's).
+                var chosen = source.IsMatcher && (firstMatcher || item.Kind == MetadataKind.Books) ? chosenId : null;
 
                 if (source.IsMatcher)
                 {
@@ -893,11 +910,14 @@ public partial class MetadataFixerService : IMetadataFixerService
             }
 
             var (undo, itemProblems) =
-                kind == MetadataKind.Music
-                    ? await ApplyMusicAsync(review, changes)
-                    : await ApplyOneAsync(kind, review.Item, changes);
+                kind switch
+                {
+                    MetadataKind.Music => await ApplyMusicAsync(review, changes),
+                    MetadataKind.Books => await ApplyBookAsync(review, changes),
+                    _ => await ApplyOneAsync(kind, review.Item, changes)
+                };
 
-            if (undo.Files.Count > 0 || undo.ServerItemJson is not null || undo.ServerImages.Count > 0 || undo.Tags.Count > 0)
+            if (undo.Files.Count > 0 || undo.ServerItemJson is not null || undo.ServerImages.Count > 0 || undo.Tags.Count > 0 || undo.CalibreId is not null)
             {
                 await SaveUndoAsync(undo);
             }
@@ -1128,6 +1148,7 @@ public partial class MetadataFixerService : IMetadataFixerService
         var problems = new List<string>();
 
         await UndoTagsAsync(undo, problems);
+        await UndoBookAsync(undo, problems);
 
         // A film moved to Movies goes back into the show's folder.
         foreach (var move in undo.Moves)

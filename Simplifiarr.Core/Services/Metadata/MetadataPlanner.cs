@@ -197,7 +197,9 @@ public static partial class MetadataPlanner
     /// An episode isn't looked up for ids alone.
     /// </summary>
     private static bool MissingIds(MetadataItem item) =>
-        item.Level switch
+        item.Kind == MetadataKind.Books
+            ? Missing(item, "isbn")
+            : item.Level switch
         {
             MetadataLevel.Episode => false,
             MetadataLevel.Series => Missing(item, "tvdb") || Missing(item, "tmdb"),

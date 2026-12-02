@@ -175,7 +175,11 @@ builder.Services.AddSingleton<IMetadataFixerService>(services =>
             new TmdbTvSource(tmdb),
             new FanartTvSource(http),
             new AniDbSource(http),
-            new MusicBrainzSource()
+            new MusicBrainzSource(),
+
+            // Books: Google Books' blurbs and editions first, then Open Library.
+            new GoogleBooksSource(http),
+            new OpenLibrarySource(http)
         ],
         torrents: services.GetRequiredService<ITorrentClient>(),
         musicBrainz: services.GetRequiredService<IMusicBrainzClient>(),

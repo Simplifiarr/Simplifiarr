@@ -97,6 +97,14 @@ else if (_settings is not null)
                 {
                     <div class="cell-note">Tags are written into the tracks themselves. Seeding tracks are never changed: the torrent would break. MusicBrainz IDs can't be written to M4A files. Albums are looked up on Deezer and Apple first; MusicBrainz is asked last, for its IDs (by barcode when it can) or an album neither has whole.</div>
                 }
+                else if (_kind == MetadataKind.Books)
+                {
+                    <div class="cell-note">
+                        Books in a Calibre library are changed through Calibre, so Calibre's own list stays right: close Calibre before
+                        applying. Other books get an .opf file beside them, which Jellyfin reads; the book files are never rewritten.
+                        A cover is only added where there's none.
+                    </div>
+                }
                 else
                 {
                     <div class="cell-note">Pictures are only added where there's none. To swap one, use <a href="posters">Posters</a>.</div>
@@ -366,7 +374,7 @@ else if (_settings is not null)
     {
         <section class="section">
             <h2 class="section-title">Recent changes</h2>
-            <p class="cell-note">@(_kind == MetadataKind.Music ? "Undo puts the tracks' tags back as they were before." : "Undo puts the .nfo, the pictures and Jellyfin back as they were before.")</p>
+            <p class="cell-note">@(_kind switch { MetadataKind.Music => "Undo puts the tracks' tags back as they were before.", MetadataKind.Books => "Undo puts the book's details back as they were before, through Calibre for a Calibre book (close Calibre first).", _ => "Undo puts the .nfo, the pictures and Jellyfin back as they were before." })</p>
             <div class="table-scroll">
                 <table class="table">
                     <tbody>
@@ -621,10 +629,14 @@ else if (_settings is not null)
     private async Task ChooseAsync(string itemId)
     {
         // A pasted address works as well as the bare id. MusicBrainz's ids are long ones (GUIDs).
+        // A book's: an ISBN, or an Open Library or Google Books page; its sources tell them apart.
         var id =
-            _kind == MetadataKind.Music
-                ? System.Text.RegularExpressions.Regex.Match(_chosenId ?? string.Empty, @"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}").Value
-                : System.Text.RegularExpressions.Regex.Match(_chosenId ?? string.Empty, @"(\d+)").Groups[1].Value;
+            _kind switch
+            {
+                MetadataKind.Music => System.Text.RegularExpressions.Regex.Match(_chosenId ?? string.Empty, @"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}").Value,
+                MetadataKind.Books => (_chosenId ?? string.Empty).Trim(),
+                _ => System.Text.RegularExpressions.Regex.Match(_chosenId ?? string.Empty, @"(\d+)").Groups[1].Value
+            };
 
         if (id.Length == 0)
         {
@@ -921,12 +933,12 @@ else if (_settings is not null)
         @if (_choosing == item.Id)
         {
             <form class="d-flex flex-wrap gap-2 align-items-center metadata-choose" @onsubmit="() => ChooseAsync(item.Id)">
-                <label class="cell-note" for="@($"choose-{item.Id}")">@FirstMatcher @(_kind == MetadataKind.Music ? "release id" : "id"), or its page's address:</label>
+                <label class="cell-note" for="@($"choose-{item.Id}")">@(_kind == MetadataKind.Books ? "Its ISBN, or its Open Library or Google Books page's address:" : $"{FirstMatcher} {(_kind == MetadataKind.Music ? "release id" : "id")}, or its page's address:")</label>
                 <input id="@($"choose-{item.Id}")" class="form-control form-control-sm" style="max-width: 22rem" @bind="_chosenId" placeholder="@ChoosePlaceholder" />
                 <button type="submit" class="btn btn-secondary btn-sm" disabled="@(string.IsNullOrWhiteSpace(_chosenId) || _rechecking)">
                     @(_rechecking ? "Looking..." : "Use this")
                 </button>
-                <a class="cell-note" target="_blank" rel="noreferrer noopener" href="@SearchLink(item)">Search on @FirstMatcher</a>
+                <a class="cell-note" target="_blank" rel="noreferrer noopener" href="@SearchLink(item)">Search on @(_kind == MetadataKind.Books ? "Open Library" : FirstMatcher)</a>
             </form>
         }
 
@@ -1003,6 +1015,7 @@ else if (_settings is not null)
     private string ChoosePlaceholder =>
         FirstMatcher switch
         {
+            _ when _kind == MetadataKind.Books => "9780306406157 or https://openlibrary.org/works/...",
             _ when _kind == MetadataKind.Music => "https://musicbrainz.org/release/...",
             "TVDB" => "81189",
             _ when _kind == MetadataKind.Tv => "1396 or https://www.themoviedb.org/tv/1396",
@@ -1066,12 +1079,14 @@ else if (_settings is not null)
     /// <summary>A small copy of a picture for the list: TMDB and fanart.tv both make them.</summary>
     private static string Thumbnail(string url) =>
         url.Replace("image.tmdb.org/t/p/original/", "image.tmdb.org/t/p/w300/", StringComparison.OrdinalIgnoreCase)
-           .Replace("assets.fanart.tv/fanart/", "assets.fanart.tv/preview/", StringComparison.OrdinalIgnoreCase);
+           .Replace("assets.fanart.tv/fanart/", "assets.fanart.tv/preview/", StringComparison.OrdinalIgnoreCase)
+           .Replace("-L.jpg", url.Contains("covers.openlibrary.org", StringComparison.OrdinalIgnoreCase) ? "-M.jpg" : "-L.jpg", StringComparison.Ordinal);
 
     private string SearchLink(MetadataItem item) =>
         (_kind, FirstMatcher) switch
         {
             (MetadataKind.Music, _) => $"https://musicbrainz.org/search?type=release&query={Uri.EscapeDataString(item.Name.Replace(" - ", " "))}",
+            (MetadataKind.Books, _) => $"https://openlibrary.org/search?q={Uri.EscapeDataString(item.Name.Replace(" - ", " "))}",
             (MetadataKind.Tv, "TVDB") => $"https://thetvdb.com/search?query={Uri.EscapeDataString(item.Name)}",
             (MetadataKind.Tv, _) => $"https://www.themoviedb.org/search/tv?query={Uri.EscapeDataString(item.Name + (item.Year is { } year ? $" y:{year}" : string.Empty))}",
             _ => $"https://www.themoviedb.org/search/movie?query={Uri.EscapeDataString(item.Name + (item.Year is { } year ? $" y:{year}" : string.Empty))}"
@@ -1092,7 +1107,7 @@ else if (_settings is not null)
             : $"Add a {string.Join(" or ", names)} API key in Settings, under Connections.";
     }
 
-    private string Noun => _kind switch { MetadataKind.Tv => "show or episode", MetadataKind.Music => "album", _ => "title" };
+    private string Noun => _kind switch { MetadataKind.Tv => "show or episode", MetadataKind.Music => "album", MetadataKind.Books => "book", _ => "title" };
 
     private string? Nouns => _kind == MetadataKind.Tv ? "shows and episodes" : null;
 
@@ -1102,7 +1117,9 @@ else if (_settings is not null)
     private string ApplyNote(int count) =>
         _kind == MetadataKind.Music
             ? $"Writes the tags into the tracks of {Count(count, "album")} (seeding tracks are left alone) and tells Jellyfin."
-            : $"Writes .nfo files and pictures beside {Count(count, Noun, Nouns)} and updates Jellyfin.";
+            : _kind == MetadataKind.Books
+                ? $"Saves the details of {Count(count, "book")} (through Calibre for Calibre books: close it first) and tells Jellyfin."
+                : $"Writes .nfo files and pictures beside {Count(count, Noun, Nouns)} and updates Jellyfin.";
 
     private static string Count(int count, string noun, string? plural = null) =>
         count == 1 ? $"{count} {noun}" : $"{count} {plural ?? noun + "s"}";

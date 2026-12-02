@@ -730,6 +730,26 @@ else
 
         <div class="group-card">
             <div class="group-card-header">
+                <div class="group-card-title">Google Books</div>
+                <div class="group-card-meta" style="white-space: normal">For the Metadata Fixer's Books: publishers' descriptions, an edition's ISBN and publisher</div>
+            </div>
+
+            <div style="padding: 0 1.1rem 1.1rem">
+                <label class="form-label" for="google-books-key">API key (optional)</label>
+                <input id="google-books-key"
+                       class="form-control"
+                       type="password"
+                       autocomplete="off"
+                       @bind="_settings.GoogleBooksApiKey" />
+                <div class="cell-note mt-1">
+                    Free from the Google Cloud console: turn on the Books API and make an API key. Without one, Google Books
+                    shares a small daily allowance with everyone and is often unavailable; Books then uses Open Library alone.
+                </div>
+            </div>
+        </div>
+
+        <div class="group-card">
+            <div class="group-card-header">
                 <div class="group-card-title">AniDB</div>
                 <div class="group-card-meta" style="white-space: normal">For anime in the Metadata Fixer's TV: plots, ratings, voice cast and pictures</div>
             </div>

@@ -1,0 +1,355 @@
+using System.Text.Json;
+using System.Xml.Linq;
+using Simplifiarr.Core.Models;
+using Simplifiarr.Core.Services;
+using Simplifiarr.Core.Services.Metadata;
+
+namespace Simplifiarr.Tests;
+
+[TestClass]
+public class BookPartsTests
+{
+    [TestMethod]
+    public void Calibres_list_is_read_past_its_plugins_chatter_and_an_unknown_author_is_none()
+    {
+        var output = """
+            Integration status: True
+            [
+              {"authors": "Low Tide & Shore", "comments": "A quiet book.", "cover": "M:\\Books\\Low Tide\\Harbour Lights (7)\\cover.jpg",
+               "formats": ["M:\\Books\\Low Tide\\Harbour Lights (7)\\Harbour Lights - Low Tide.epub"], "id": 7,
+               "identifiers": {"isbn": "9780306406157"}, "pubdate": "2019-05-01T12:00:00+00:00", "publisher": "Night Pier Press",
+               "series": "Harbour", "series_index": 2.0, "tags": ["Fiction", "Sea"], "title": "Harbour Lights"},
+              {"authors": "Unknown", "id": 8, "title": "Gulls", "pubdate": "0101-01-01T00:00:00+00:00", "tags": []}
+            ]Integration status: True
+            """;
+
+        var books = Calibre.ParseList(output);
+
+        Assert.HasCount(2, books);
+        CollectionAssert.AreEqual(new[] { "Low Tide", "Shore" }, books[0].Authors.ToList());
+        Assert.AreEqual("9780306406157", books[0].Identifiers["isbn"]);
+        Assert.AreEqual(2.0, books[0].SeriesIndex);
+        Assert.IsEmpty(books[1].Authors, "Calibre's \"Unknown\" means no author.");
+        Assert.IsNull(BookShelf.YearOf(books[1].PubDate), "The year 101 is Calibre's \"no date\".");
+        Assert.AreEqual("2019", BookShelf.YearOf(books[0].PubDate));
+    }
+
+    [TestMethod]
+    public void Fields_go_to_calibredb_as_it_takes_them()
+    {
+        Assert.AreEqual("authors:Low Tide & Shore", MetadataFixerService.CalibreField(MetadataFields.Authors, ["Low Tide", "Shore"]));
+        Assert.AreEqual("tags:Fiction,Sea  Shore", MetadataFixerService.CalibreField(MetadataFields.Genres, ["Fiction", "Sea, Shore"]), "A comma would split a genre in two.");
+        Assert.AreEqual("pubdate:2019-01-01T12:00:00+00:00", MetadataFixerService.CalibreField(MetadataFields.Year, ["2019"]), "Midday with a time zone, or Calibre moves it a day.");
+        Assert.AreEqual("pubdate:0101-01-01T00:00:00+00:00", MetadataFixerService.CalibreField(MetadataFields.Year, []), "No year puts Calibre's \"no date\" back.");
+        Assert.AreEqual("identifiers:isbn:9780306406157,google:abc", MetadataFixerService.CalibreField(MetadataFields.Ids, ["isbn:9780306406157", "google:abc"]));
+        Assert.AreEqual("comments:", MetadataFixerService.CalibreField(MetadataFields.Plot, []), "Nothing clears it.");
+    }
+
+    [TestMethod]
+    public void An_opf_is_read_and_written_as_Calibre_does()
+    {
+        var book = new OpfBook
+        {
+            Title = "Harbour Lights",
+            Authors = ["Low Tide"],
+            Description = "A quiet book.",
+            Genres = ["Fiction"],
+            Year = "2019",
+            Publisher = "Night Pier Press",
+            Series = "Harbour",
+            SeriesIndex = 2,
+            Identifiers = new(StringComparer.OrdinalIgnoreCase) { ["isbn"] = "9780306406157" }
+        };
+
+        var read = Opf.Parse(XDocument.Parse(Opf.Write(book)));
+
+        Assert.AreEqual("Harbour Lights", read.Title);
+        CollectionAssert.AreEqual(new[] { "Low Tide" }, read.Authors);
+        Assert.AreEqual("A quiet book.", read.Description);
+        Assert.AreEqual("2019", read.Year);
+        Assert.AreEqual("Night Pier Press", read.Publisher);
+        Assert.AreEqual("Harbour", read.Series);
+        Assert.AreEqual(2.0, read.SeriesIndex);
+        Assert.AreEqual("9780306406157", read.Identifiers["isbn"]);
+
+        // EPUB 3 writes an ISBN as a URN; Calibre keeps its own id among them.
+        var epub = Opf.Parse(XDocument.Parse("""
+            <package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+              <dc:title>Gulls</dc:title><dc:creator>Unknown</dc:creator>
+              <dc:identifier>urn:isbn:9780306406157</dc:identifier>
+              <dc:identifier xmlns:opf="http://www.idpf.org/2007/opf" opf:scheme="calibre">12</dc:identifier>
+            </metadata></package>
+            """));
+
+        Assert.AreEqual("9780306406157", epub.Identifiers["isbn"]);
+        Assert.AreEqual(12, epub.CalibreId);
+        Assert.IsEmpty(epub.Authors);
+    }
+
+    [TestMethod]
+    public void A_books_name_and_folder_say_what_they_can()
+    {
+        Assert.AreEqual(("Harbour Lights", "Low Tide"), BookShelf.FromName("Harbour Lights - Low Tide"));
+        Assert.AreEqual(("Harbour Lights", (string?)null), BookShelf.FromName("Harbour Lights"));
+        Assert.AreEqual(289, BookShelf.CalibreIdOf(@"M:\Books\Low Tide\Harbour Lights (289)"));
+        Assert.IsNull(BookShelf.CalibreIdOf(@"M:\Books\Low Tide\Harbour Lights"));
+    }
+
+    [TestMethod]
+    public void Only_real_genres_are_kept_from_what_the_sites_say()
+    {
+        var subjects = new[] { "Fantasy fiction", "Dragons", "Thrushes", "nyt:hardcover-fiction=2019-01-01", "Accessible book", "Juvenile fiction", "Fiction" };
+
+        CollectionAssert.AreEqual(new[] { "Fantasy", "Children's" }, BookGenres.From(subjects, keepOthers: false), "Not what happens in it, not library notes; Fiction goes when there's more.");
+        CollectionAssert.AreEqual(new[] { "Science fiction" }, BookGenres.From(["Science fiction"], keepOthers: false), "Not Science as well.");
+        CollectionAssert.AreEqual(new[] { "Fantasy", "Epic" }, BookGenres.From(["Fiction / Fantasy / Epic"], keepOthers: true), "A store's category path; General says nothing.");
+        CollectionAssert.AreEqual(new[] { "Fiction" }, BookGenres.From(["Fiction / General"], keepOthers: true));
+    }
+
+    [TestMethod]
+    public void Titles_and_authors_match_however_they_are_written()
+    {
+        Assert.IsTrue(BookSource.SameTitle("Harbour Lights: A Novel", "Harbour Lights"), "Without its subtitle.");
+        Assert.IsTrue(BookSource.SameTitle("Night Pier: Harbour: Gulls Return", "Harbour: Gulls Return"), "Without the series in front.");
+        Assert.IsTrue(BookSource.SameTitle("Night Pier - 030 - Homecoming", "Homecoming"), "A numbered series in front.");
+        Assert.IsTrue(BookSource.SameTitle("The Low Tide (Night Pier)", "The Low Tide"), "Without brackets.");
+        Assert.IsFalse(BookSource.SameTitle("Night Pier: Gulls", "Night Pier: Shore"), "Only a series in common.");
+        CollectionAssert.AreEqual(new[] { "Night Pier: Gulls", "Gulls", "Night Pier" }, BookSource.TitleForms("Night Pier: Gulls (Book 2)"), "Likeliest first: a series in front, then a subtitle.");
+        Assert.IsTrue(BookSource.SameTitle("Harbour Lights", "Harbour Lights: A Novel"));
+        Assert.IsTrue(BookSource.SameTitle("Harbour Lights (Harbour Book 2)", "Harbour lights"));
+        Assert.IsFalse(BookSource.SameTitle("Harbour Lights", "Harbour Nights"));
+        Assert.IsTrue(BookSource.SamePerson("J. R. Tide", "J.R. Tide"));
+        Assert.IsTrue(BookSource.SamePerson("Tide, Low", "Low Tide"));
+        Assert.IsFalse(BookSource.SamePerson("Low Tide", "Low Shore"));
+
+        var item = new MetadataItem { Id = "x", Kind = MetadataKind.Books, Name = "x", Path = "x", Current = new() { [MetadataFields.Title] = ["Harbour Lights"], [MetadataFields.Authors] = ["Low Tide"] } };
+
+        Assert.AreEqual(MetadataMatch.Exact, BookSource.Fit(item, "Harbour Lights", ["Low Tide"]));
+        Assert.AreEqual(MetadataMatch.Unsure, BookSource.Fit(item, "Harbour Lights", ["Someone Else"]));
+        Assert.AreEqual(MetadataMatch.None, BookSource.Fit(item, "Gulls", ["Low Tide"]));
+    }
+
+    [TestMethod]
+    public void Picked_ids_are_told_apart()
+    {
+        Assert.AreEqual("9780306406157", BookSource.Isbn("978-0-306-40615-7"));
+        Assert.AreEqual("030640615X", BookSource.Isbn("0-306-40615-x"));
+        Assert.IsNull(BookSource.Isbn("https://openlibrary.org/works/OL27482W"));
+        Assert.AreEqual("OL27482W", OpenLibrarySource.WorkId("https://openlibrary.org/works/OL27482W/The_Book"));
+        Assert.AreEqual("abcDEF123456", GoogleBooksSource.VolumeId("https://books.google.com/books?id=abcDEF123456&hl=en"));
+        Assert.IsNull(GoogleBooksSource.VolumeId("OL123456789W"), "An Open Library id isn't a volume.");
+    }
+
+    [TestMethod]
+    public void An_Open_Library_description_loses_the_lists_editors_add()
+    {
+        using var json = JsonDocument.Parse("""{"description":{"type":"/type/text","value":"A quiet book.\n----------\nAlso contained in:\n[Box set](/works/OL1W)"}}""");
+
+        Assert.AreEqual("A quiet book.", OpenLibrarySource.Description(json.RootElement));
+    }
+}
+
+[TestClass]
+public class BookFixerTests : TempFolderTest
+{
+    /// <summary>A Calibre that keeps its books in memory and remembers what it was told.</summary>
+    private sealed class FakeCalibre : ICalibre
+    {
+        public string? Program => "calibredb";
+
+        public bool IsOpen { get; set; }
+
+        public Dictionary<int, CalibreBook> Books { get; } = [];
+
+        public List<(int Id, List<string> Fields)> Sets { get; } = [];
+
+        public List<int> OpfWrites { get; } = [];
+
+        public Task<IReadOnlyList<CalibreBook>?> ListAsync(string library, int? id = null, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<CalibreBook>?>(Books.Values.Where(book => id is null || book.Id == id).ToList());
+
+        public Task<string?> SetAsync(string library, int id, IReadOnlyList<string> fields, CancellationToken cancellationToken = default)
+        {
+            Sets.Add((id, [.. fields]));
+
+            var book = Books[id];
+
+            foreach (var field in fields)
+            {
+                var (name, value) = (field.Split(':', 2)[0], field.Split(':', 2)[1]);
+
+                book = name switch
+                {
+                    "comments" => book with { Comments = value.Length == 0 ? null : value },
+                    "tags" => book with { Tags = value.Split(',', StringSplitOptions.RemoveEmptyEntries) },
+                    "publisher" => book with { Publisher = value.Length == 0 ? null : value },
+                    _ => book
+                };
+            }
+
+            Books[id] = book;
+
+            return Task.FromResult<string?>(null);
+        }
+
+        public Task<string?> WriteOpfAsync(string library, IReadOnlyList<int> ids, CancellationToken cancellationToken = default)
+        {
+            OpfWrites.AddRange(ids);
+
+            return Task.FromResult<string?>(null);
+        }
+    }
+
+    /// <summary>A book site that has one book, found by its title.</summary>
+    private sealed class FakeBookSite(string name, string title, Dictionary<string, List<string>> values) : IMetadataSource
+    {
+        public string Name => name;
+
+        public MetadataKind Kind => MetadataKind.Books;
+
+        public bool IsMatcher => true;
+
+        public IReadOnlyCollection<string> Provides { get; } = MetadataFields.Book.Select(field => field.Key).ToList();
+
+        public string? NotReady(SimplifiarrSettings settings) => null;
+
+        public Task<MetadataFound?> LookupAsync(MetadataItem item, IReadOnlyList<string> ids, SimplifiarrSettings settings, string? chosenId, CancellationToken cancellationToken) =>
+            Task.FromResult(
+                BookSource.SameTitle(item.Get(MetadataFields.Title).FirstOrDefault() ?? string.Empty, title)
+                    ? new MetadataFound { Source = name, Match = MetadataMatch.Exact, FoundAs = title, Link = "https://books.example/1", Values = values }
+                    : null);
+    }
+
+    private static readonly Dictionary<string, List<string>> Found =
+        new()
+        {
+            [MetadataFields.Title] = ["Harbour Lights"],
+            [MetadataFields.Authors] = ["Low Tide"],
+            [MetadataFields.Plot] = ["A quiet book about a pier."],
+            [MetadataFields.Genres] = ["Fiction", "Sea"],
+            [MetadataFields.Publisher] = ["Night Pier Press"],
+            [MetadataFields.Ids] = ["isbn:9780306406157"]
+        };
+
+    private (MetadataFixerService Fixer, JellyfinSettings Settings) Fixer(string library, ICalibre calibre)
+    {
+        var settings = new JellyfinSettings();
+        settings.Settings.DriveProfiles = [new DriveProfile { Name = "M", Enabled = true, BookLibraryPath = library }];
+
+        var http = new HttpClient(new FakeMetadataWeb());
+
+        return (
+            new MetadataFixerService(
+                new JellyfinClient(http, settings),
+                settings,
+                new HistoryService(settings),
+                http,
+                [new FakeBookSite("Book Site", "Harbour Lights", Found)],
+                Path.Combine(Folder, "data"),
+                calibre: calibre),
+            settings);
+    }
+
+    private (string Library, FakeCalibre Calibre) CalibreLibrary()
+    {
+        var library = Path.Combine(Folder, "books");
+        var bookFolder = Path.Combine(library, "Low Tide", "Harbour Lights (7)");
+
+        Directory.CreateDirectory(bookFolder);
+        File.WriteAllText(Path.Combine(library, "metadata.db"), string.Empty);
+
+        var calibre = new FakeCalibre();
+        calibre.Books[7] =
+            new CalibreBook(7, "Harbour Lights", ["Low Tide"], null, [], new Dictionary<string, string>(), null, null, null, null, null, [Path.Combine(bookFolder, "Harbour Lights - Low Tide.epub")]);
+
+        return (library, calibre);
+    }
+
+    [TestMethod]
+    public async Task A_Calibre_books_missing_details_are_found_applied_through_Calibre_and_undone()
+    {
+        var (library, calibre) = CalibreLibrary();
+        var (fixer, _) = Fixer(library, calibre);
+
+        await fixer.ScanAsync(MetadataKind.Books);
+
+        var state = fixer.State(MetadataKind.Books);
+        Assert.IsNull(state.Error, state.Error);
+
+        var review = state.Reviews.Single();
+
+        Assert.AreEqual(MetadataMatch.Exact, review.Match);
+        CollectionAssert.IsSubsetOf(new[] { MetadataFields.Plot, MetadataFields.Genres, MetadataFields.Publisher, MetadataFields.Ids }, review.Changes.Select(change => change.Field).ToList());
+        Assert.IsFalse(review.Changes.Any(change => change.Field is MetadataFields.Title or MetadataFields.Authors), "What it has stays.");
+
+        var result = await fixer.ApplyAsync(MetadataKind.Books, [new MetadataApply(review, review.Changes.Select(change => change.Field).ToList())]);
+
+        Assert.AreEqual(1, result.Fixed, string.Join(" ", result.Problems));
+        CollectionAssert.Contains(calibre.Sets.Single().Fields, "comments:A quiet book about a pier.");
+        CollectionAssert.Contains(calibre.Sets.Single().Fields, "tags:Fiction,Sea");
+        CollectionAssert.Contains(calibre.OpfWrites, 7, "metadata.opf is rewritten for Jellyfin.");
+        Assert.AreEqual("Night Pier Press", calibre.Books[7].Publisher);
+
+        var (done, message) = await fixer.UndoAsync(fixer.Undos(MetadataKind.Books).Single().Id);
+
+        Assert.IsTrue(done, message);
+        CollectionAssert.Contains(calibre.Sets[^1].Fields, "comments:", "The description it didn't have is taken off again.");
+        Assert.IsNull(calibre.Books[7].Publisher);
+        Assert.IsEmpty(calibre.Books[7].Tags);
+    }
+
+    [TestMethod]
+    public async Task Nothing_is_changed_while_Calibre_is_open()
+    {
+        var (library, calibre) = CalibreLibrary();
+        var (fixer, _) = Fixer(library, calibre);
+
+        await fixer.ScanAsync(MetadataKind.Books);
+
+        var review = fixer.State(MetadataKind.Books).Reviews.Single();
+        calibre.IsOpen = true;
+
+        var result = await fixer.ApplyAsync(MetadataKind.Books, [new MetadataApply(review, review.Changes.Select(change => change.Field).ToList())]);
+
+        Assert.AreEqual(0, result.Fixed);
+        StringAssert.Contains(result.Problems.Single(), "Calibre is open");
+        Assert.IsEmpty(calibre.Sets);
+        Assert.IsEmpty(fixer.Undos(MetadataKind.Books), "Nothing to undo.");
+    }
+
+    [TestMethod]
+    public async Task A_loose_book_gets_an_opf_beside_it_and_undo_takes_it_away()
+    {
+        var library = Path.Combine(Folder, "books");
+        var book = Path.Combine(library, "Harbour Lights - Low Tide.pdf");
+
+        Directory.CreateDirectory(library);
+        await File.WriteAllBytesAsync(book, [1, 2, 3]);
+
+        var (fixer, _) = Fixer(library, new FakeCalibre());
+
+        await fixer.ScanAsync(MetadataKind.Books);
+
+        var review = fixer.State(MetadataKind.Books).Reviews.Single();
+
+        Assert.AreEqual(book, review.Item.Path);
+        Assert.AreEqual("Low Tide - Harbour Lights", review.Item.Name, "Its name says its title and author.");
+
+        var result = await fixer.ApplyAsync(MetadataKind.Books, [new MetadataApply(review, review.Changes.Select(change => change.Field).ToList())]);
+
+        Assert.AreEqual(1, result.Fixed, string.Join(" ", result.Problems));
+
+        var sidecar = Path.ChangeExtension(book, ".opf");
+        var written = Opf.Read(sidecar)!;
+
+        Assert.AreEqual("Harbour Lights", written.Title);
+        CollectionAssert.AreEqual(new[] { "Low Tide" }, written.Authors, "What it had goes into the .opf too.");
+        Assert.AreEqual("Night Pier Press", written.Publisher);
+        CollectionAssert.AreEqual(new byte[] { 1, 2, 3 }, await File.ReadAllBytesAsync(book), "The book itself is never rewritten.");
+
+        var (done, message) = await fixer.UndoAsync(fixer.Undos(MetadataKind.Books).Single().Id);
+
+        Assert.IsTrue(done, message);
+        Assert.IsFalse(File.Exists(sidecar));
+    }
+}

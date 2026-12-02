@@ -2360,3 +2360,10 @@ tr.is-left-out > td {
         grid-template-columns: minmax(0, 1fr);
     }
 }
+
+/* On a phone the top bar has no room for the version: just "Update". */
+@media (max-width: 860px) {
+    .update-pill-version {
+        display: none;
+    }
+}

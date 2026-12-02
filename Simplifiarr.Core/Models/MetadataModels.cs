@@ -122,6 +122,26 @@ public static class MetadataFields
         new(Ids, "MusicBrainz IDs", IsList: true)
     ];
 
+    public const string Authors = "authors";
+    public const string Publisher = "publisher";
+
+    /// <summary>A book's series and its place in it: "Name #2".</summary>
+    public const string BookSeries = "series";
+
+    /// <summary>A book: its details as Calibre (or the .opf beside it) keeps them.</summary>
+    public static readonly IReadOnlyList<MetadataField> Book =
+    [
+        new(Title, "Title"),
+        new(Authors, "Authors", IsList: true),
+        new(Plot, "Description"),
+        new(Genres, "Genres", IsList: true),
+        new(Year, "Published"),
+        new(Publisher, "Publisher"),
+        new(BookSeries, "Series"),
+        new(Ids, "ISBN and IDs", IsList: true),
+        new(Poster, "Cover", IsArtwork: true)
+    ];
+
     /// <summary>Every field a tab has, for its rules.</summary>
     public static IReadOnlyList<MetadataField> For(MetadataKind kind) =>
         kind switch
@@ -129,6 +149,7 @@ public static class MetadataFields
             MetadataKind.Movies => Movie,
             MetadataKind.Tv => [.. Series, .. Episode.Where(field => Series.All(other => other.Key != field.Key))],
             MetadataKind.Music => Album,
+            MetadataKind.Books => Book,
             _ => []
         };
 
@@ -183,6 +204,14 @@ public sealed class MetadataRules
         if (!Kinds.TryGetValue(kind, out var rules))
         {
             rules = new MetadataKindRules();
+
+            // Google Books has publishers' blurbs and an edition's ISBN;
+            // Open Library has the large covers.
+            if (kind == MetadataKind.Books)
+            {
+                rules.SourceOrder[MetadataFields.Poster] = ["Open Library"];
+            }
+
             Kinds[kind] = rules;
         }
 
@@ -407,6 +436,16 @@ public sealed class MetadataUndo
 
     /// <summary>Tracks whose tags were written, with the tags they had.</summary>
     public List<MetadataUndoTags> Tags { get; set; } = [];
+
+    /// <summary>A Calibre book's library and id, and its fields as they were (by field key).</summary>
+    public string? CalibreLibrary { get; set; }
+
+    public int? CalibreId { get; set; }
+
+    public Dictionary<string, List<string>> Old { get; set; } = [];
+
+    /// <summary>A copy of the Calibre book's cover from before.</summary>
+    public string? CoverBackup { get; set; }
 }
 
 public sealed class MetadataUndoTags

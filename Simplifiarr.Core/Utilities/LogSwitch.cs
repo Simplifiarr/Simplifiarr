@@ -41,6 +41,7 @@ public static class LogSwitch
         settings.FanartApiKey,
         settings.TmdbApiKey,
         settings.TvdbApiKey,
-        settings.TvdbPin
+        settings.TvdbPin,
+        settings.GoogleBooksApiKey
     ];
 }

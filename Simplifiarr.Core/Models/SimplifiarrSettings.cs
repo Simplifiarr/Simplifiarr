@@ -94,6 +94,14 @@ public class SimplifiarrSettings
     public string TvdbApiKey { get; set; } =
         string.Empty;
 
+    /// <summary>
+    /// A Google Books API key (free), for the Metadata Fixer's Books.
+    /// Without one, Google Books shares a small daily allowance with
+    /// everyone else and is often unavailable.
+    /// </summary>
+    public string GoogleBooksApiKey { get; set; } =
+        string.Empty;
+
     public string TvdbPin { get; set; } =
         string.Empty;
 
