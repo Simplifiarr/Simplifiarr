@@ -42,6 +42,7 @@ public static class LogSwitch
         settings.TmdbApiKey,
         settings.TvdbApiKey,
         settings.TvdbPin,
-        settings.GoogleBooksApiKey
+        settings.GoogleBooksApiKey,
+        settings.LidarrApiKey
     ];
 }

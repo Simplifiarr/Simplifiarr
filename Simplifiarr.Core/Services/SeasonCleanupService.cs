@@ -34,29 +34,40 @@ public sealed record SplitSeason(
 }
 
 /// <summary>One of the folders a show on more than one drive is in.</summary>
-public sealed record ShowFolderInfo(
+public sealed record TitleFolderInfo(
     string Path,
     string Drive,
-    int Episodes,
+    int MediaFiles,
     long SizeBytes,
-    bool SonarrUses);
+    bool AppUses);
 
 /// <summary>
-/// One show with a folder on more than one drive ("M:\TV\Pier" and
-/// "N:\TV\Pier"). Its episodes are split between drives, and Sonarr
-/// only knows one of the folders.
+/// One title with a folder on more than one drive's library ("M:\TV\Pier"
+/// and "N:\TV\Pier"; an artist's, an author's, a film's): what's in it is
+/// split between drives, and Sonarr, Radarr or Lidarr only knows one of
+/// the folders.
 /// </summary>
-public sealed record SplitShow(
-    string Show,
-    IReadOnlyList<ShowFolderInfo> Folders,
-    ArrItem? SonarrShow)
+public sealed record SplitTitle(
+    string Kind,
+    string Name,
+    IReadOnlyList<TitleFolderInfo> Folders,
+    ArrItem? AppItem)
 {
     public string Key => string.Join("|", Folders.Select(folder => folder.Path));
 
-    /// <summary>Kept unless someone picks another: the one Sonarr uses, or the one with the most episodes.</summary>
-    public ShowFolderInfo Suggested =>
-        Folders.FirstOrDefault(folder => folder.SonarrUses) ?? Folders.OrderByDescending(folder => folder.Episodes).ThenByDescending(folder => folder.SizeBytes).First();
+    /// <summary>Kept unless someone picks another: the one the app uses, or the one with the most in it.</summary>
+    public TitleFolderInfo Suggested =>
+        Folders.FirstOrDefault(folder => folder.AppUses) ?? Folders.OrderByDescending(folder => folder.MediaFiles).ThenByDescending(folder => folder.SizeBytes).First();
 }
+
+/// <summary>
+/// A title's folder with nothing to play or read in it, only pictures,
+/// .nfo files and the like, which no app is waiting to fill.
+/// </summary>
+public sealed record LeftoverFolder(string Kind, string Path, int Files, long SizeBytes);
+
+/// <summary>What Folder Fixer found across the libraries of every drive.</summary>
+public sealed record AcrossDrives(IReadOnlyList<SplitTitle> Split, IReadOnlyList<LeftoverFolder> Leftovers);
 
 /// <summary>How a merge went.</summary>
 public sealed record SeasonMergeResult(
@@ -80,8 +91,15 @@ public interface ISeasonCleanupService
     /// </summary>
     Task<SeasonMergeResult> MergeAsync(SplitSeason split);
 
-    /// <summary>Every show with a folder on more than one drive's TV library.</summary>
-    Task<List<SplitShow>> FindAcrossDrivesAsync();
+    /// <summary>
+    /// Every title (show, film, artist, author, comic series) with a folder
+    /// on more than one drive's library, and title folders with nothing in
+    /// them but pictures and .nfo files.
+    /// </summary>
+    Task<AcrossDrives> FindAcrossDrivesAsync();
+
+    /// <summary>Sends a leftover folder's files to Quarantine and removes the folder. Null when done; otherwise why not.</summary>
+    Task<string?> QuarantineFolderAsync(LeftoverFolder folder);
 }
 
 public class SeasonCleanupService : ISeasonCleanupService
@@ -157,46 +175,121 @@ public class SeasonCleanupService : ISeasonCleanupService
         return found;
     }
 
-    public async Task<List<SplitShow>> FindAcrossDrivesAsync()
-    {
-        var shows = await _arrPaths.GetAllAsync(StorageKinds.Tv);
-        var sonarrFolders =
-            shows.Where(show => !string.IsNullOrWhiteSpace(show.Path))
-                .GroupBy(show => Path.TrimEndingDirectorySeparator(show.Path.Replace('/', Path.DirectorySeparatorChar)), StringComparer.OrdinalIgnoreCase)
-                .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
+    /// <summary>The libraries looked across, the app that keeps each kind's folders, and what counts as its media.</summary>
+    private static readonly (string Kind, Func<DriveProfile, string> Library)[] Libraries =
+    [
+        (StorageKinds.Movies, profile => profile.MovieLibraryPath),
+        (StorageKinds.Tv, profile => profile.TvLibraryPath),
+        (StorageKinds.Music, profile => profile.MusicLibraryPath),
+        (StorageKinds.Books, profile => profile.BookLibraryPath),
+        (StorageKinds.Audiobooks, profile => profile.AudiobookLibraryPath),
+        (StorageKinds.Comics, profile => profile.ComicLibraryPath)
+    ];
 
-        var folders = new List<string>();
+    private static readonly HashSet<string> ComicExtensions = new(StringComparer.OrdinalIgnoreCase) { ".cbz", ".cbr", ".cb7", ".cbt", ".pdf", ".epub" };
 
-        foreach (var profile in (await _settings.GetSettingsAsync()).ProfilesFor(null))
+    /// <summary>What a folder left behind holds: pictures and info files, never anything else.</summary>
+    private static readonly HashSet<string> MetadataExtensions =
+        new(StringComparer.OrdinalIgnoreCase) { ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tbn", ".nfo", ".opf" };
+
+    private static readonly HashSet<string> AudiobookExtensions = new(StringComparer.OrdinalIgnoreCase) { ".m4b", ".m4a", ".mp3", ".flac", ".ogg", ".opus", ".aac", ".wma" };
+
+    /// <summary>A file that is what the library is for: a video, a track, a book, an issue.</summary>
+    public static bool IsMedia(string kind, string extension) =>
+        kind switch
         {
-            if (!string.IsNullOrWhiteSpace(profile.TvLibraryPath) && Directory.Exists(profile.TvLibraryPath))
+            StorageKinds.Movies or StorageKinds.Tv => VideoExtensions.Contains(extension),
+            StorageKinds.Music => MusicFormats.IsAudio(extension),
+            StorageKinds.Books => Metadata.BookShelf.Extensions.Contains(extension) || ComicExtensions.Contains(extension),
+            StorageKinds.Audiobooks => AudiobookExtensions.Contains(extension),
+            StorageKinds.Comics => ComicExtensions.Contains(extension),
+            _ => false
+        };
+
+    public async Task<AcrossDrives> FindAcrossDrivesAsync()
+    {
+        var settings = await _settings.GetSettingsAsync();
+        var split = new List<SplitTitle>();
+        var leftovers = new List<LeftoverFolder>();
+
+        foreach (var (kind, library) in Libraries)
+        {
+            // Only folders that are titles: a Calibre library keeps its own folders, which mustn't be moved by hand.
+            var roots =
+                settings.ProfilesFor(null)
+                    .Select(library)
+                    .Where(root => !string.IsNullOrWhiteSpace(root) && Directory.Exists(root) && !Metadata.Calibre.IsLibrary(root))
+                    .Select(Path.TrimEndingDirectorySeparator)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+            var folders = new List<string>();
+
+            foreach (var root in roots)
             {
                 try
                 {
-                    folders.AddRange(Directory.EnumerateDirectories(profile.TvLibraryPath).Select(Path.TrimEndingDirectorySeparator));
+                    folders.AddRange(Directory.EnumerateDirectories(root).Select(Path.TrimEndingDirectorySeparator));
                 }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
                 {
-                    AppLog.Warn($"Couldn't read {profile.TvLibraryPath}: {exception.Message}");
+                    AppLog.Warn($"Couldn't read {root}: {exception.Message}");
+                }
+            }
+
+            if (folders.Count == 0)
+            {
+                continue;
+            }
+
+            IReadOnlyList<ArrItem> items = [];
+
+            try
+            {
+                items = await _arrPaths.GetAllAsync(kind);
+            }
+            catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
+            {
+                AppLog.Warn($"Couldn't read the {kind} app's folders: {exception.Message}");
+            }
+
+            var appFolders =
+                items.Where(item => !string.IsNullOrWhiteSpace(item.Path))
+                    .GroupBy(item => Path.TrimEndingDirectorySeparator(item.Path.Replace('/', Path.DirectorySeparatorChar)), StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
+
+            var found = FindAcrossDrives(kind, folders, appFolders, folder => Describe(kind, folder));
+            split.AddRange(found);
+
+            // A folder with nothing to play or read, not part of a split title, which no app is waiting to fill.
+            var inSplit = found.SelectMany(title => title.Folders).Select(folder => folder.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var folder in folders.Where(folder => !inSplit.Contains(folder) && !appFolders.ContainsKey(folder)))
+            {
+                // Only pictures and info files in it, and nothing else at all: anything else (a comic, a PDF, a file of another kind) means it isn't left over.
+                if (OnlyMetadata(folder) is { } files)
+                {
+                    leftovers.Add(new LeftoverFolder(kind, folder, files.Count, files.Sum(file => file.Length)));
                 }
             }
         }
 
-        return FindAcrossDrives(folders.Distinct(StringComparer.OrdinalIgnoreCase).ToList(), sonarrFolders, DescribeShow);
+        return new AcrossDrives(split, leftovers.OrderBy(folder => folder.Kind).ThenBy(folder => folder.Path, StringComparer.OrdinalIgnoreCase).ToList());
     }
 
     /// <summary>
-    /// Show folders with the same name on more than one drive. "Pier" and
-    /// "Pier (2019)" are one show; "Pier (2019)" and "Pier (1975)" aren't.
+    /// Title folders with the same name on more than one drive. "Pier" and
+    /// "Pier (2019)" are one title; "Pier (2019)" and "Pier (1975)" aren't.
     /// </summary>
-    public static List<SplitShow> FindAcrossDrives(
-        IReadOnlyList<string> showFolders,
-        IReadOnlyDictionary<string, ArrItem> sonarrFolders,
-        Func<string, ShowFolderInfo> describe)
+    public static List<SplitTitle> FindAcrossDrives(
+        string kind,
+        IReadOnlyList<string> folders,
+        IReadOnlyDictionary<string, ArrItem> appFolders,
+        Func<string, TitleFolderInfo> describe)
     {
-        var found = new List<SplitShow>();
+        var found = new List<SplitTitle>();
 
-        foreach (var group in showFolders.GroupBy(folder => MusicAnalyzer.Key(SeasonFolders.WithoutYear(Path.GetFileName(folder)))).Where(group => group.Key.Length > 0))
+        foreach (var group in folders.GroupBy(folder => MusicAnalyzer.Key(SeasonFolders.WithoutYear(Path.GetFileName(folder)))).Where(group => group.Key.Length > 0))
         {
             var years = group.Select(folder => SeasonFolders.YearOf(Path.GetFileName(folder))).OfType<int>().Distinct().ToList();
 
@@ -206,34 +299,100 @@ public class SeasonCleanupService : ISeasonCleanupService
             }
 
             var infos =
-                group.Select(folder => describe(folder) with { SonarrUses = sonarrFolders.ContainsKey(folder) })
+                group.Select(folder => describe(folder) with { AppUses = appFolders.ContainsKey(folder) })
                     .OrderBy(info => info.Drive, StringComparer.OrdinalIgnoreCase)
                     .ToList();
 
-            var sonarr = group.Select(folder => sonarrFolders.GetValueOrDefault(folder)).FirstOrDefault(item => item is not null);
+            var item = group.Select(folder => appFolders.GetValueOrDefault(folder)).FirstOrDefault(entry => entry is not null);
 
-            found.Add(new SplitShow(sonarr?.Title ?? Path.GetFileName(group.First()), infos, sonarr));
+            found.Add(new SplitTitle(kind, item?.Title is { Length: > 0 } title ? title : Path.GetFileName(group.First()), infos, item));
         }
 
-        return found.OrderBy(show => show.Show, StringComparer.OrdinalIgnoreCase).ToList();
+        return found.OrderBy(title => title.Name, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
-    private static ShowFolderInfo DescribeShow(string folder)
+    public async Task<string?> QuarantineFolderAsync(LeftoverFolder folder)
+    {
+        if (!Directory.Exists(folder.Path))
+        {
+            return null;
+        }
+
+        // Looked at again: something other than pictures and info files may have arrived since.
+        if (OnlyMetadata(folder.Path)?.Select(file => file.FullName).ToList() is not { } files)
+        {
+            return "Something other than pictures and info files is in it now, so it was left.";
+        }
+
+        var failed = 0;
+
+        foreach (var file in files)
+        {
+            if (await _quarantine.QuarantineFileAsync(file) is null)
+            {
+                failed++;
+            }
+        }
+
+        try
+        {
+            foreach (var empty in Directory.EnumerateDirectories(folder.Path, "*", SearchOption.AllDirectories).OrderByDescending(path => path.Length).Append(folder.Path))
+            {
+                if (Directory.Exists(empty) && !Directory.EnumerateFileSystemEntries(empty).Any())
+                {
+                    Directory.Delete(empty);
+                }
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return $"Its files went to Quarantine, but the folder couldn't be removed: {exception.Message}";
+        }
+
+        await _history.AddRecordAsync(
+            new HistoryRecord
+            {
+                ActionType = HistoryActionType.JunkFileQuarantined,
+                FileName = Path.GetFileName(folder.Path),
+                LibraryPath = folder.Path,
+                Success = failed == 0,
+                Message = $"{Path.GetFileName(folder.Path)}: a folder with only pictures and .nfo files; {files.Count - failed} file(s) went to Quarantine."
+            });
+
+        return failed == 0 ? null : $"{failed} file(s) couldn't be put in Quarantine, so the folder stays.";
+    }
+
+    /// <summary>The folder's files when every one is a picture or an info file (and there's at least one); otherwise null.</summary>
+    public static List<FileInfo>? OnlyMetadata(string folder)
     {
         try
         {
             var files = Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Select(path => new FileInfo(path)).ToList();
 
-            return new ShowFolderInfo(
+            return files.Count > 0 && files.All(file => MetadataExtensions.Contains(file.Extension)) ? files : null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    private static TitleFolderInfo Describe(string kind, string folder)
+    {
+        try
+        {
+            var files = Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Select(path => new FileInfo(path)).ToList();
+
+            return new TitleFolderInfo(
                 folder,
                 StoragePlanner.RootOf(folder),
-                files.Count(file => VideoExtensions.Contains(file.Extension) && !file.Name.Contains("sample", StringComparison.OrdinalIgnoreCase)),
+                files.Count(file => IsMedia(kind, file.Extension) && !file.Name.Contains("sample", StringComparison.OrdinalIgnoreCase)),
                 files.Sum(file => file.Length),
                 false);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            return new ShowFolderInfo(folder, StoragePlanner.RootOf(folder), 0, 0, false);
+            return new TitleFolderInfo(folder, StoragePlanner.RootOf(folder), 0, 0, false);
         }
     }
 

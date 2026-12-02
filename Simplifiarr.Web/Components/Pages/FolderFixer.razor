@@ -14,7 +14,7 @@
 <PageTitle>Folder Fixer - Simplifiarr</PageTitle>
 
 <PageHeader Title="Folder Fixer"
-            Subtitle="Folders that are out of step with Radarr and Sonarr: entries pointing at a folder that's gone, shows with one season split across two folders, and shows split across drives." />
+            Subtitle="Folders that are out of step: Radarr and Sonarr entries pointing at a folder that's gone, seasons split across two folders, titles split across drives, and folders with nothing in them but pictures." />
 
 <h2 class="section-title">Radarr and Sonarr folders</h2>
 <p class="cell-note">
@@ -116,18 +116,19 @@
 }
 
 <section class="section">
-    <h2 class="section-title">Split seasons</h2>
+    <h2 class="section-title">Split seasons and titles</h2>
     <p class="cell-note">
         Shows with one season in two folders, such as <code>Season 06</code> and <code>Season 6</code>, which Jellyfin lists as two seasons.
         Merging moves everything into the folder Sonarr uses, so its next episode lands in the same place.
-        Also shows with a folder on more than one drive: you pick which drive keeps the show.
+        Also anything with a folder on more than one drive - a show, a film, a band, an author, a comic series - so you can keep it
+        all on one drive, and folders with nothing in them but pictures and .nfo files.
     </p>
 
     <div class="toolbar">
         <div class="toolbar-summary">Season merges stay on one drive, so they're instant. A show moved between drives is copied, checked, then removed from the other drive.</div>
         <div class="toolbar-actions">
             <button type="button" class="btn btn-secondary btn-sm" disabled="@_checkingSeasons" @onclick="FindSplitSeasonsAsync">
-                @(_checkingSeasons ? "Looking..." : "Look for split seasons and shows")
+                @(_checkingSeasons ? "Looking..." : "Look for split seasons and titles")
             </button>
         </div>
     </div>
@@ -224,24 +225,29 @@
 
     @if (_splitShows.Count > 0)
     {
-        <h3 class="detail-label mt-4">Shows on more than one drive</h3>
+        <h3 class="detail-label mt-4">On more than one drive</h3>
         <p class="cell-note">
-            The same show in the TV library of two drives. Pick where to keep it: the other folder's files are copied there, checked
+            The same title in the library of two drives. Pick where to keep it: the other folder's files are copied there, checked
             byte for byte, then removed from the other drive, so one folder is left. A file the kept folder already has isn't copied twice;
             where it has its own version (its own poster or .nfo), the other copy goes to Quarantine, where it can be put back from. Only a
-            file a torrent may be seeding stays where it is. Sonarr is pointed at the kept folder.
+            file a torrent may be seeding stays where it is. Radarr, Sonarr or Lidarr is pointed at the kept folder.
         </p>
     }
 
-    @foreach (var show in _splitShows)
+    @foreach (var show in _splitShows.OrderBy(title => KindOrder(title.Kind)).ThenBy(title => title.Name, StringComparer.OrdinalIgnoreCase))
     {
         var keep = KeepOf(show);
+
+        @if (_splitShows.OrderBy(title => KindOrder(title.Kind)).ThenBy(title => title.Name, StringComparer.OrdinalIgnoreCase).First(title => title.Kind == show.Kind) == show)
+        {
+            <div class="cell-note mt-3"><strong>@KindLabel(show.Kind)</strong></div>
+        }
 
         <div class="group-card" @key="show.Key">
             <div class="group-card-header">
                 <div class="min-w-0">
-                    <div class="group-card-title">@show.Show</div>
-                    <div class="cell-note">@show.Folders.Sum(folder => folder.Episodes) episode(s) on @show.Folders.Count drives</div>
+                    <div class="group-card-title">@show.Name</div>
+                    <div class="cell-note">@MediaCount(show.Kind, show.Folders.Sum(folder => folder.MediaFiles)) on @show.Folders.Count drives</div>
                 </div>
 
                 <div class="d-flex flex-wrap align-items-center gap-2">
@@ -268,10 +274,10 @@
                                    disabled="@IsMoving(show)" @onchange="() => { _keep[show.Key] = folder.Path; _confirmShow = null; }" />
                             <strong>@folder.Drive</strong>
                             <code class="text-truncate">@folder.Path</code>
-                            <span class="cell-note">@folder.Episodes episode(s) · @SizeFormatter.FormatBytes(folder.SizeBytes)</span>
-                            @if (folder.SonarrUses)
+                            <span class="cell-note">@MediaCount(show.Kind, folder.MediaFiles) · @SizeFormatter.FormatBytes(folder.SizeBytes)</span>
+                            @if (folder.AppUses)
                             {
-                                <span class="pill" title="Sonarr puts new episodes here">Sonarr uses this</span>
+                                <span class="pill" title="@($"{show.AppItem?.Source ?? "Its app"} puts new downloads here")">@(show.AppItem?.Source ?? "Its app") uses this</span>
                             }
                             @if (folder.Path == keep.Path)
                             {
@@ -288,10 +294,52 @@
 
                 <div class="cell-note mt-1">
                     Copies up to @SizeFormatter.FormatBytes(going.Sum(folder => folder.SizeBytes)) to @keep.Drive, in the background (see the progress above).
-                    @(keep.SonarrUses || show.SonarrShow is null ? string.Empty : "Sonarr is pointed at the kept folder, and its drive tag follows, so new episodes land there.")
+                    @(keep.AppUses || show.AppItem is null ? string.Empty : $"{show.AppItem.Source} is pointed at the kept folder, so new downloads land there.")
                 </div>
             }
         </div>
+    }
+
+    @if (_leftovers.Count > 0 || _leftoverMessage is not null)
+    {
+        <h3 class="detail-label mt-4">Folders with only pictures and .nfo files</h3>
+        <p class="cell-note">
+            A title's folder with nothing to play or read: what's left after its media moved or was deleted. Its files go to Quarantine,
+            where they can be put back from, and the folder is removed. Folders Radarr, Sonarr or Lidarr still use are never listed.
+        </p>
+
+        @if (_leftoverMessage is not null)
+        {
+            <div class="alert alert-info">@_leftoverMessage</div>
+        }
+
+        @if (_leftovers.Count > 0)
+        {
+            <div class="toolbar">
+                <div class="toolbar-summary">@_leftovers.Count folder(s), @SizeFormatter.FormatBytes(_leftovers.Sum(folder => folder.SizeBytes))</div>
+                <div class="toolbar-actions">
+                    <button type="button" class="btn btn-secondary btn-sm" disabled="@_clearing" @onclick="() => QuarantineLeftoversAsync(_leftovers.ToList())">
+                        @(_clearing ? "Clearing..." : "Send all to Quarantine")
+                    </button>
+                </div>
+            </div>
+
+            <div class="table-scroll">
+                <table class="table">
+                    <tbody>
+                        @foreach (var folder in _leftovers)
+                        {
+                            <tr @key="folder.Path">
+                                <td><code>@folder.Path</code> <span class="cell-note">@KindLabel(folder.Kind) · @folder.Files file(s) · @SizeFormatter.FormatBytes(folder.SizeBytes)</span></td>
+                                <td class="text-nowrap">
+                                    <button type="button" class="btn btn-link btn-sm" disabled="@_clearing" @onclick="() => QuarantineLeftoversAsync([folder])">Quarantine</button>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
     }
 </section>
 
@@ -304,21 +352,85 @@
     private bool _seasonOk;
     private SplitSeason? _confirmMerge;
 
-    private List<SplitShow> _splitShows = [];
+    private List<SplitTitle> _splitShows = [];
+    private List<LeftoverFolder> _leftovers = [];
+    private string? _leftoverMessage;
+    private bool _clearing;
+
+    private static int KindOrder(string kind) => Array.IndexOf(new[] { StorageKinds.Tv, StorageKinds.Movies, StorageKinds.Music, StorageKinds.Books, StorageKinds.Audiobooks, StorageKinds.Comics }, kind);
+
+    private static string KindLabel(string kind) =>
+        kind switch
+        {
+            StorageKinds.Tv => "Shows",
+            StorageKinds.Movies => "Films",
+            StorageKinds.Music => "Artists",
+            StorageKinds.Books => "Book authors",
+            StorageKinds.Audiobooks => "Audiobook authors",
+            StorageKinds.Comics => "Comic series",
+            _ => kind
+        };
+
+    private static string MediaCount(string kind, int count)
+    {
+        var noun =
+            kind switch
+            {
+                StorageKinds.Tv => "episode",
+                StorageKinds.Movies => "video",
+                StorageKinds.Music => "track",
+                StorageKinds.Books => "book",
+                StorageKinds.Audiobooks => "audio file",
+                StorageKinds.Comics => "issue",
+                _ => "file"
+            };
+
+        return count == 1 ? $"1 {noun}" : $"{count} {noun}s";
+    }
+
+    private async Task QuarantineLeftoversAsync(IReadOnlyList<LeftoverFolder> folders)
+    {
+        _clearing = true;
+        var problems = new List<string>();
+
+        try
+        {
+            foreach (var folder in folders)
+            {
+                if (await SeasonCleanup.QuarantineFolderAsync(folder) is { } problem)
+                {
+                    problems.Add($"{Path.GetFileName(folder.Path)}: {problem}");
+                }
+                else
+                {
+                    _leftovers.Remove(folder);
+                }
+            }
+
+            _leftoverMessage =
+                problems.Count == 0
+                    ? $"{(folders.Count == 1 ? "The folder's" : $"{folders.Count} folders'")} files went to Quarantine, and the folder{(folders.Count == 1 ? " is" : "s are")} gone."
+                    : string.Join(" ", problems.Take(5));
+        }
+        finally
+        {
+            _clearing = false;
+        }
+    }
     private readonly Dictionary<string, string> _keep = [];
     private readonly HashSet<string> _movedKeys = new(StringComparer.OrdinalIgnoreCase);
-    private SplitShow? _confirmShow;
+    private SplitTitle? _confirmShow;
 
-    private ShowFolderInfo KeepOf(SplitShow show) =>
+    private TitleFolderInfo KeepOf(SplitTitle show) =>
         _keep.TryGetValue(show.Key, out var path) && show.Folders.FirstOrDefault(folder => folder.Path == path) is { } chosen ? chosen : show.Suggested;
 
     // A show is moving while one of its folders is queued or being moved.
-    private bool IsMoving(SplitShow show) =>
+    private bool IsMoving(SplitTitle show) =>
         show.Folders.Any(folder =>
             Moves.Queue.Any(request => string.Equals(request.Title.FolderPath, folder.Path, StringComparison.OrdinalIgnoreCase)) ||
             string.Equals(Moves.Current?.Request.Title.FolderPath, folder.Path, StringComparison.OrdinalIgnoreCase));
 
-    private void MoveShow(SplitShow show)
+    private void MoveShow(SplitTitle show)
     {
         var keep = KeepOf(show);
 
@@ -328,8 +440,8 @@
                 .Select(folder => new StorageMoveRequest(
                     new StorageTitle
                     {
-                        Kind = StorageKinds.Tv,
-                        Name = show.Show,
+                        Kind = show.Kind,
+                        Name = show.Name,
                         FolderPath = folder.Path,
                         LibraryPath = Path.GetDirectoryName(folder.Path) ?? string.Empty,
                         SizeBytes = folder.SizeBytes
@@ -371,11 +483,16 @@
         try
         {
             _splits = await SeasonCleanup.FindAsync();
-            _splitShows = await SeasonCleanup.FindAcrossDrivesAsync();
+            var across = await SeasonCleanup.FindAcrossDrivesAsync();
+
+            _splitShows = [.. across.Split];
+            _leftovers = [.. across.Leftovers];
+            _leftoverMessage = null;
             _seasonOk = true;
             _seasonMessage =
                 (_splits.Count == 0 ? "No split seasons: every season is in one folder." : $"{_splits.Count} season(s) are split across folders.") +
-                (_splitShows.Count == 0 ? " No show is on more than one drive." : $" {_splitShows.Count} show(s) are on more than one drive.");
+                (_splitShows.Count == 0 ? " Nothing is on more than one drive." : $" {_splitShows.Count} title(s) are on more than one drive.") +
+                (_leftovers.Count == 0 ? string.Empty : $" {_leftovers.Count} folder(s) have nothing in them but pictures and the like.");
         }
         catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException or IOException or UnauthorizedAccessException)
         {

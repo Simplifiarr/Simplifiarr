@@ -62,7 +62,8 @@ public class ArrPathService : IArrPathService
         _settings = settings;
     }
 
-    private sealed record App(string Name, string Url, string Key, string Resource, string RefreshCommand, string IdField);
+    /// <summary>One app's API: Lidarr's is version 1 and calls its title "artistName".</summary>
+    private sealed record App(string Name, string Url, string Key, string Resource, string RefreshCommand, string IdField, string Api = "v3", string TitleField = "title");
 
     private async Task<App?> AppForAsync(string kind)
     {
@@ -73,6 +74,7 @@ public class ArrPathService : IArrPathService
             {
                 StorageKinds.Movies => new App("Radarr", settings.RadarrUrl, settings.RadarrApiKey, "movie", "RefreshMovie", "movieIds"),
                 StorageKinds.Tv => new App("Sonarr", settings.SonarrUrl, settings.SonarrApiKey, "series", "RefreshSeries", "seriesId"),
+                StorageKinds.Music => new App("Lidarr", settings.LidarrUrl, settings.LidarrApiKey, "artist", "RefreshArtist", "artistId", "v1", "artistName"),
                 _ => null
             };
 
@@ -119,7 +121,7 @@ public class ArrPathService : IArrPathService
             return [];
         }
 
-        using var response = await SendAsync(app, HttpMethod.Get, "/api/v3/rootfolder");
+        using var response = await SendAsync(app, HttpMethod.Get, $"/api/{app.Api}/rootfolder");
 
         if (!response.IsSuccessStatusCode)
         {
@@ -141,7 +143,7 @@ public class ArrPathService : IArrPathService
             return [];
         }
 
-        using var response = await SendAsync(app, HttpMethod.Get, $"/api/v3/{app.Resource}");
+        using var response = await SendAsync(app, HttpMethod.Get, $"/api/{app.Api}/{app.Resource}");
 
         if (!response.IsSuccessStatusCode)
         {
@@ -165,7 +167,7 @@ public class ArrPathService : IArrPathService
                 new ArrItem(
                     app.Name,
                     entry.GetProperty("id").GetInt32(),
-                    entry.TryGetProperty("title", out var title) ? title.GetString() ?? string.Empty : string.Empty,
+                    entry.TryGetProperty(app.TitleField, out var title) ? title.GetString() ?? string.Empty : string.Empty,
                     path,
                     entry.TryGetProperty("year", out var year) && year.ValueKind == JsonValueKind.Number && year.GetInt32() > 0
                         ? year.GetInt32()
@@ -192,7 +194,7 @@ public class ArrPathService : IArrPathService
             return "It isn't set up in Settings.";
         }
 
-        using var current = await SendAsync(app, HttpMethod.Get, $"/api/v3/{app.Resource}/{item.Id}");
+        using var current = await SendAsync(app, HttpMethod.Get, $"/api/{app.Api}/{app.Resource}/{item.Id}");
 
         if (!current.IsSuccessStatusCode)
         {
@@ -209,7 +211,7 @@ public class ArrPathService : IArrPathService
             await SendAsync(
                 app,
                 HttpMethod.Put,
-                $"/api/v3/{app.Resource}/{item.Id}?moveFiles=false",
+                $"/api/{app.Api}/{app.Resource}/{item.Id}?moveFiles=false",
                 body.ToJsonString());
 
         if (!update.IsSuccessStatusCode)
@@ -236,7 +238,7 @@ public class ArrPathService : IArrPathService
             await SendAsync(
                 app,
                 HttpMethod.Delete,
-                $"/api/v3/{app.Resource}/{item.Id}?deleteFiles=false&addImportExclusion=false");
+                $"/api/{app.Api}/{app.Resource}/{item.Id}?deleteFiles=false&addImportExclusion=false");
 
         return response.IsSuccessStatusCode
             ? null
@@ -259,7 +261,7 @@ public class ArrPathService : IArrPathService
                     [app.IdField] = app.IdField.EndsWith('s') ? new JsonArray(item.Id) : item.Id
                 };
 
-            using var _ = await SendAsync(app, HttpMethod.Post, "/api/v3/command", command.ToJsonString());
+            using var _ = await SendAsync(app, HttpMethod.Post, $"/api/{app.Api}/command", command.ToJsonString());
         }
         catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException)
         {

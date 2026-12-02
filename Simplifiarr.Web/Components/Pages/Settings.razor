@@ -630,6 +630,13 @@ else
             <div class="alert alert-info">@_sonarrSyncMessage <a href="arr">See what matched</a></div>
         }
 
+        <ConnectionFields Name="Lidarr"
+                          Purpose="Optional. When Folder Fixer moves an artist's folder to another drive, Lidarr is told where it went"
+                          UrlPlaceholder="http://localhost:8686"
+                          @bind-Url="_settings.LidarrUrl"
+                          @bind-ApiKey="_settings.LidarrApiKey"
+                          Test="@(() => TestArrAsync(_settings.LidarrUrl, _settings.LidarrApiKey, "/api/v1/system/status"))" />
+
         <ConnectionFields Name="Prowlarr"
                           Purpose="Optional. Searches your indexers for Cross-Seed and Size Reduction"
                           UrlPlaceholder="http://localhost:9696"

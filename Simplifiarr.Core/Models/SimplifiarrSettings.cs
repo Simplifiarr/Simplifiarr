@@ -102,6 +102,13 @@ public class SimplifiarrSettings
     public string GoogleBooksApiKey { get; set; } =
         string.Empty;
 
+    /// <summary>Lidarr, so moving an artist's folder tells Lidarr where it went.</summary>
+    public string LidarrUrl { get; set; } =
+        string.Empty;
+
+    public string LidarrApiKey { get; set; } =
+        string.Empty;
+
     public string TvdbPin { get; set; } =
         string.Empty;
 
