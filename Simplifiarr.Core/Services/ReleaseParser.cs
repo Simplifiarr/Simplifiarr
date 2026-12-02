@@ -162,6 +162,24 @@ public class ReleaseParser
                         0,
                         separatorEpisodeMatch.Index);
             }
+            // A daily show names its episodes by the day they aired:
+            // "Show.2026.11.30" or "Show 2026-11-30".
+            else if (Regex.Match(normalized, @"\b(?<year>(?:19|20)\d{2}) (?<month>0[1-9]|1[0-2]) (?<day>0[1-9]|[12]\d|3[01])\b") is { Success: true } dateMatch &&
+                     DateOnly.TryParseExact(
+                         $"{dateMatch.Groups["year"].Value}-{dateMatch.Groups["month"].Value}-{dateMatch.Groups["day"].Value}",
+                         "yyyy-MM-dd",
+                         System.Globalization.CultureInfo.InvariantCulture,
+                         System.Globalization.DateTimeStyles.None,
+                         out var aired))
+            {
+                result.IsTv = true;
+                result.AirDate = aired;
+
+                normalized =
+                    normalized.Substring(
+                        0,
+                        dateMatch.Index);
+            }
             else
             {
                 var seasonMatch =

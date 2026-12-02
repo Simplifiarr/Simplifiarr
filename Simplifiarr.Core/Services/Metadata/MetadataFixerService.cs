@@ -89,6 +89,13 @@ public interface IMetadataFixerService
     /// named after it) into the Movies library on the same drive.
     /// </summary>
     Task<(bool Done, string Message)> MoveToMoviesAsync(MetadataReview review);
+
+    /// <summary>
+    /// An "episode" taken for a film is an episode after all: it's never
+    /// taken for a film again, and it's looked up as an episode straight
+    /// away, so it can be tagged like the rest of its show.
+    /// </summary>
+    Task<MetadataReview> NotAFilmAsync(MetadataReview review);
 }
 
 public partial class MetadataFixerService : IMetadataFixerService
@@ -549,7 +556,7 @@ public partial class MetadataFixerService : IMetadataFixerService
     /// </summary>
     private async Task<MetadataReview?> FilmReviewAsync(MetadataItem episode, SimplifiarrSettings settings, CancellationToken cancellationToken)
     {
-        if (MetadataPlanner.FileNameHasEpisode(episode))
+        if (MetadataPlanner.FileNameHasEpisode(episode) || IsNotAFilm(episode.Path))
         {
             return null;
         }
@@ -744,6 +751,34 @@ public partial class MetadataFixerService : IMetadataFixerService
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
         }
+    }
+
+    private string NotFilmsFile => Path.Combine(_resultsFolder, "metadata-not-films.json");
+
+    private readonly object _notFilmsSync = new();
+
+    private bool IsNotAFilm(string path)
+    {
+        lock (_notFilmsSync)
+        {
+            return (JsonFileStore.Load<List<string>>(NotFilmsFile) ?? []).Contains(path, StringComparer.OrdinalIgnoreCase);
+        }
+    }
+
+    public async Task<MetadataReview> NotAFilmAsync(MetadataReview review)
+    {
+        lock (_notFilmsSync)
+        {
+            var list = JsonFileStore.Load<List<string>>(NotFilmsFile) ?? [];
+
+            if (!list.Contains(review.Item.Path, StringComparer.OrdinalIgnoreCase))
+            {
+                list.Add(review.Item.Path);
+                JsonFileStore.Save(NotFilmsFile, list, indented: true);
+            }
+        }
+
+        return await RecheckAsync(MetadataKind.Tv, review.Item.Id, null);
     }
 
     public async Task<MetadataReview> RecheckAsync(MetadataKind kind, string itemId, string? chosenId)

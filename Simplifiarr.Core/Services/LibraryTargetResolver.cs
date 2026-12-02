@@ -111,6 +111,8 @@ public class LibraryTargetResolver
         var targetFileName =
             profile.PreserveOriginalFileName
                 ? Path.GetFileName(sourcePath)
+                : release.IsTv && release.AirDate is { } aired && release.Episode is null
+                    ? $"{release.NormalizedTitle} - {aired:yyyy-MM-dd}{sourceExtension}"
                 : release.IsTv
                     ? $"{release.NormalizedTitle} - S{release.Season ?? 1:00}E{release.Episode ?? 1:00}{sourceExtension}"
                     : release.Year.HasValue

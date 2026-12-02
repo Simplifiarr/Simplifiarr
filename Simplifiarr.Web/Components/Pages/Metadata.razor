@@ -720,6 +720,33 @@ else if (_settings is not null)
         }
     }
 
+    private async Task NotAFilmAsync(MetadataReview review)
+    {
+        _rechecking = true;
+
+        try
+        {
+            var updated = await Fixer.NotAFilmAsync(review);
+
+            _seen.Add(review.Item.Id);
+
+            if (updated.Changes.Count > 0 && updated.Match == MetadataMatch.Exact)
+            {
+                _picked.Add(review.Item.Id);
+            }
+        }
+        catch (InvalidOperationException exception)
+        {
+            _messageOk = false;
+            _message = exception.Message;
+            _problems = [];
+        }
+        finally
+        {
+            _rechecking = false;
+        }
+    }
+
     private void LockItem(MetadataItem item)
     {
         Fixer.Lock(_kind, item.Path);
@@ -887,7 +914,7 @@ else if (_settings is not null)
                 else
                 {
                     <button type="button" class="btn btn-secondary btn-sm" disabled="@(film.Target is null || _applying)" @onclick="() => _movingFilm = item.Id">Move to Movies...</button>
-                    <button type="button" class="btn btn-link btn-sm" title="It belongs with the show: never suggest moving it" @onclick="() => LockItem(item)">Not a film</button>
+                    <button type="button" class="btn btn-link btn-sm" disabled="@_rechecking" title="It's an episode of the show: look it up as one, and never take it for a film again" @onclick="() => NotAFilmAsync(review)">Not a film</button>
                 }
             </div>
         </div>

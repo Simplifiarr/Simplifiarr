@@ -99,9 +99,13 @@ public class DownloadCleanupService
 
         if (parsed.IsTv)
         {
-            return parsed.Season is { } season && parsed.Episode is { } episode && Title(parsed).Length > 0
-                ? $"tv|{Title(parsed)}|{season}|{episode}"
-                : null;
+            return Title(parsed).Length == 0
+                ? null
+                : parsed.Season is { } season && parsed.Episode is { } episode
+                    ? $"tv|{Title(parsed)}|{season}|{episode}"
+                    : parsed.AirDate is { } aired
+                        ? $"tv|{Title(parsed)}|{aired:yyyy-MM-dd}"
+                        : null;
         }
 
         var title = Title(parsed);

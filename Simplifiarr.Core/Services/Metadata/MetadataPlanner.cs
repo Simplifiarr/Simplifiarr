@@ -106,12 +106,19 @@ public static partial class MetadataPlanner
     /// </summary>
     public static bool FileNameHasEpisode(MetadataItem item)
     {
+        var name = Path.GetFileNameWithoutExtension(item.Path);
+
+        // A daily show's episode is named by its air date: that says which one it is.
+        if (AirDateIn(name) is not null)
+        {
+            return true;
+        }
+
         if (item.Season is not { } season || item.Episode is not { } episode)
         {
             return false;
         }
 
-        var name = Path.GetFileNameWithoutExtension(item.Path);
         var s = $"0*{season}";
         var e = $"0*{episode}";
 
@@ -120,6 +127,13 @@ public static partial class MetadataPlanner
                Regex.IsMatch(name, $@"(?<![A-Za-z])E(p|pisode)?[\s.]*{e}(?!\d)", RegexOptions.IgnoreCase) ||
                Regex.IsMatch(name, $@"\s-\s*{e}(?=$|[\s\[\(_v])", RegexOptions.IgnoreCase);
     }
+
+    /// <summary>The air date in a daily show's file name ("Show.2026.11.30", "Show 2026-11-30"), or null.</summary>
+    public static DateOnly? AirDateIn(string name) =>
+        Regex.Match(name, @"(?<!\d)((?:19|20)\d{2})[.\-_ ](0[1-9]|1[0-2])[.\-_ ](0[1-9]|[12]\d|3[01])(?!\d)") is { Success: true } match &&
+        DateOnly.TryParseExact($"{match.Groups[1].Value}-{match.Groups[2].Value}-{match.Groups[3].Value}", "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var aired)
+            ? aired
+            : null;
 
     /// <summary>
     /// Why the episode found may not be this one: when both air dates are

@@ -907,9 +907,13 @@ public sealed class CopiesService : ICopiesService
                 show = ShowKey(parser.Parse(fromFolder).NormalizedTitle is { Length: > 0 } parsedFolder ? parsedFolder : fromFolder);
             }
 
-            return parsed.Season is { } season && parsed.Episode is { } episode && show.Length > 0
-                ? $"tv|{show}|{season}|{episode}"
-                : null;
+            return show.Length == 0
+                ? null
+                : parsed.Season is { } season && parsed.Episode is { } episode
+                    ? $"tv|{show}|{season}|{episode}"
+                    : parsed.AirDate is { } aired
+                        ? $"tv|{show}|{aired:yyyy-MM-dd}"
+                        : null;
         }
 
         var title = MusicAnalyzer.Key(parsed.NormalizedTitle);

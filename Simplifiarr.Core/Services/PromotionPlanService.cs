@@ -27,7 +27,10 @@ public class PromotionPlanService
         string sourcePath)
     {
         var existingAsset =
-            release.IsTv
+            // A daily show's episode has no season and number to look it up by.
+            release.IsTv && release.AirDate is not null && release.Episode is null
+                ? null
+            : release.IsTv
                 ? _mediaCatalogService.FindTvEpisodeAsset(
                     release.NormalizedTitle,
                     release.Season,

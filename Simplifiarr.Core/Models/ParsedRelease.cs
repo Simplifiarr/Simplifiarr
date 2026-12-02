@@ -16,6 +16,9 @@ public class ParsedRelease
 
     public int? Episode { get; set; }
 
+    /// <summary>A daily show's episode, named by the day it aired ("Show.2026.11.30") instead of a season and number.</summary>
+    public DateOnly? AirDate { get; set; }
+
     public string Resolution { get; set; } =
         string.Empty;
 
