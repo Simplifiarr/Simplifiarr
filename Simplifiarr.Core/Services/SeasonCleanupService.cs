@@ -33,6 +33,31 @@ public sealed record SplitSeason(
     public IEnumerable<SeasonFolderInfo> Strays => Folders.Where(folder => !folder.Keep);
 }
 
+/// <summary>One of the folders a show on more than one drive is in.</summary>
+public sealed record ShowFolderInfo(
+    string Path,
+    string Drive,
+    int Episodes,
+    long SizeBytes,
+    bool SonarrUses);
+
+/// <summary>
+/// One show with a folder on more than one drive ("M:\TV\Pier" and
+/// "N:\TV\Pier"). Its episodes are split between drives, and Sonarr
+/// only knows one of the folders.
+/// </summary>
+public sealed record SplitShow(
+    string Show,
+    IReadOnlyList<ShowFolderInfo> Folders,
+    ArrItem? SonarrShow)
+{
+    public string Key => string.Join("|", Folders.Select(folder => folder.Path));
+
+    /// <summary>Kept unless someone picks another: the one Sonarr uses, or the one with the most episodes.</summary>
+    public ShowFolderInfo Suggested =>
+        Folders.FirstOrDefault(folder => folder.SonarrUses) ?? Folders.OrderByDescending(folder => folder.Episodes).ThenByDescending(folder => folder.SizeBytes).First();
+}
+
 /// <summary>How a merge went.</summary>
 public sealed record SeasonMergeResult(
     bool Merged,
@@ -54,6 +79,9 @@ public interface ISeasonCleanupService
     /// it is.
     /// </summary>
     Task<SeasonMergeResult> MergeAsync(SplitSeason split);
+
+    /// <summary>Every show with a folder on more than one drive's TV library.</summary>
+    Task<List<SplitShow>> FindAcrossDrivesAsync();
 }
 
 public class SeasonCleanupService : ISeasonCleanupService
@@ -127,6 +155,86 @@ public class SeasonCleanupService : ISeasonCleanupService
         }
 
         return found;
+    }
+
+    public async Task<List<SplitShow>> FindAcrossDrivesAsync()
+    {
+        var shows = await _arrPaths.GetAllAsync(StorageKinds.Tv);
+        var sonarrFolders =
+            shows.Where(show => !string.IsNullOrWhiteSpace(show.Path))
+                .GroupBy(show => Path.TrimEndingDirectorySeparator(show.Path.Replace('/', Path.DirectorySeparatorChar)), StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
+
+        var folders = new List<string>();
+
+        foreach (var profile in (await _settings.GetSettingsAsync()).ProfilesFor(null))
+        {
+            if (!string.IsNullOrWhiteSpace(profile.TvLibraryPath) && Directory.Exists(profile.TvLibraryPath))
+            {
+                try
+                {
+                    folders.AddRange(Directory.EnumerateDirectories(profile.TvLibraryPath).Select(Path.TrimEndingDirectorySeparator));
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    AppLog.Warn($"Couldn't read {profile.TvLibraryPath}: {exception.Message}");
+                }
+            }
+        }
+
+        return FindAcrossDrives(folders.Distinct(StringComparer.OrdinalIgnoreCase).ToList(), sonarrFolders, DescribeShow);
+    }
+
+    /// <summary>
+    /// Show folders with the same name on more than one drive. "Pier" and
+    /// "Pier (2019)" are one show; "Pier (2019)" and "Pier (1975)" aren't.
+    /// </summary>
+    public static List<SplitShow> FindAcrossDrives(
+        IReadOnlyList<string> showFolders,
+        IReadOnlyDictionary<string, ArrItem> sonarrFolders,
+        Func<string, ShowFolderInfo> describe)
+    {
+        var found = new List<SplitShow>();
+
+        foreach (var group in showFolders.GroupBy(folder => MusicAnalyzer.Key(SeasonFolders.WithoutYear(Path.GetFileName(folder)))).Where(group => group.Key.Length > 0))
+        {
+            var years = group.Select(folder => SeasonFolders.YearOf(Path.GetFileName(folder))).OfType<int>().Distinct().ToList();
+
+            if (years.Count > 1 || group.Select(StoragePlanner.RootOf).Distinct(StringComparer.OrdinalIgnoreCase).Count() < 2)
+            {
+                continue;
+            }
+
+            var infos =
+                group.Select(folder => describe(folder) with { SonarrUses = sonarrFolders.ContainsKey(folder) })
+                    .OrderBy(info => info.Drive, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+            var sonarr = group.Select(folder => sonarrFolders.GetValueOrDefault(folder)).FirstOrDefault(item => item is not null);
+
+            found.Add(new SplitShow(sonarr?.Title ?? Path.GetFileName(group.First()), infos, sonarr));
+        }
+
+        return found.OrderBy(show => show.Show, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    private static ShowFolderInfo DescribeShow(string folder)
+    {
+        try
+        {
+            var files = Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Select(path => new FileInfo(path)).ToList();
+
+            return new ShowFolderInfo(
+                folder,
+                StoragePlanner.RootOf(folder),
+                files.Count(file => VideoExtensions.Contains(file.Extension) && !file.Name.Contains("sample", StringComparison.OrdinalIgnoreCase)),
+                files.Sum(file => file.Length),
+                false);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return new ShowFolderInfo(folder, StoragePlanner.RootOf(folder), 0, 0, false);
+        }
     }
 
     /// <summary>The split seasons in one show's folder.</summary>

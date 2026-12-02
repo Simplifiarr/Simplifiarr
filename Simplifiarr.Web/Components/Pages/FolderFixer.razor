@@ -3,15 +3,18 @@
 
 @using Simplifiarr.Core.Models
 @using Simplifiarr.Core.Services
+@using Simplifiarr.Core.Utilities
+@implements IDisposable
 
 @inject IStorageService StorageService
+@inject IStorageMoveService Moves
 @inject IArrPathService ArrPaths
 @inject ISeasonCleanupService SeasonCleanup
 
 <PageTitle>Folder Fixer - Simplifiarr</PageTitle>
 
 <PageHeader Title="Folder Fixer"
-            Subtitle="Folders that are out of step with Radarr and Sonarr: entries pointing at a folder that's gone, and shows with one season split across two folders." />
+            Subtitle="Folders that are out of step with Radarr and Sonarr: entries pointing at a folder that's gone, shows with one season split across two folders, and shows split across drives." />
 
 <h2 class="section-title">Radarr and Sonarr folders</h2>
 <p class="cell-note">
@@ -117,13 +120,14 @@
     <p class="cell-note">
         Shows with one season in two folders, such as <code>Season 06</code> and <code>Season 6</code>, which Jellyfin lists as two seasons.
         Merging moves everything into the folder Sonarr uses, so its next episode lands in the same place.
+        Also shows with a folder on more than one drive: you pick which drive keeps the show.
     </p>
 
     <div class="toolbar">
-        <div class="toolbar-summary">Moves stay on the same drive, so they're instant and take no extra space.</div>
+        <div class="toolbar-summary">Season merges stay on one drive, so they're instant. A show moved between drives is copied, checked, then removed from the other drive.</div>
         <div class="toolbar-actions">
             <button type="button" class="btn btn-secondary btn-sm" disabled="@_checkingSeasons" @onclick="FindSplitSeasonsAsync">
-                @(_checkingSeasons ? "Looking..." : "Look for split seasons")
+                @(_checkingSeasons ? "Looking..." : "Look for split seasons and shows")
             </button>
         </div>
     </div>
@@ -200,6 +204,94 @@
             }
         </div>
     }
+
+    @if (Moves.Current is { Request.MergeInto: not null } moving)
+    {
+        <div class="alert alert-info" role="status">
+            <span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>
+            @moving.Request.Title.Name: @moving.Step
+            @if (moving.BytesTotal > 0)
+            {
+                <text> · @SizeFormatter.FormatBytes(moving.BytesDone) of @SizeFormatter.FormatBytes(moving.BytesTotal)</text>
+            }
+        </div>
+    }
+
+    @foreach (var result in Moves.Results.Where(result => result.Request.MergeInto is not null && _movedKeys.Contains(result.Request.Title.FolderPath)).TakeLast(5))
+    {
+        <div class="alert @(result.Succeeded ? "alert-success" : "alert-warning")">@result.Request.Title.Name: @result.Message</div>
+    }
+
+    @if (_splitShows.Count > 0)
+    {
+        <h3 class="detail-label mt-4">Shows on more than one drive</h3>
+        <p class="cell-note">
+            The same show in the TV library of two drives. Pick where to keep it: the other folder's files are copied there, checked
+            byte for byte, then removed from the other drive. Files the kept folder already has aren't copied twice; a file a torrent may
+            be seeding, or a different file with the same name, stays where it is. Sonarr is pointed at the kept folder.
+        </p>
+    }
+
+    @foreach (var show in _splitShows)
+    {
+        var keep = KeepOf(show);
+
+        <div class="group-card" @key="show.Key">
+            <div class="group-card-header">
+                <div class="min-w-0">
+                    <div class="group-card-title">@show.Show</div>
+                    <div class="cell-note">@show.Folders.Sum(folder => folder.Episodes) episode(s) on @show.Folders.Count drives</div>
+                </div>
+
+                <div class="d-flex flex-wrap align-items-center gap-2">
+                    @if (_confirmShow == show)
+                    {
+                        <button type="button" class="btn btn-primary btn-sm" @onclick="() => MoveShow(show)">Yes, move to @keep.Drive</button>
+                        <button type="button" class="btn btn-secondary btn-sm" @onclick="() => _confirmShow = null">Cancel</button>
+                    }
+                    else
+                    {
+                        <button type="button" class="btn btn-secondary btn-sm" disabled="@IsMoving(show)" @onclick="() => _confirmShow = show">
+                            @(IsMoving(show) ? "Moving..." : $"Keep it on {keep.Drive}...")
+                        </button>
+                    }
+                </div>
+            </div>
+
+            <ul class="season-folders">
+                @foreach (var folder in show.Folders)
+                {
+                    <li>
+                        <label class="d-flex flex-wrap align-items-center gap-2">
+                            <input class="form-check-input" type="radio" name="@($"keep-{show.Key}")" checked="@(folder.Path == keep.Path)"
+                                   disabled="@IsMoving(show)" @onchange="() => { _keep[show.Key] = folder.Path; _confirmShow = null; }" />
+                            <strong>@folder.Drive</strong>
+                            <code class="text-truncate">@folder.Path</code>
+                            <span class="cell-note">@folder.Episodes episode(s) · @SizeFormatter.FormatBytes(folder.SizeBytes)</span>
+                            @if (folder.SonarrUses)
+                            {
+                                <span class="pill" title="Sonarr puts new episodes here">Sonarr uses this</span>
+                            }
+                            @if (folder.Path == keep.Path)
+                            {
+                                <span class="pill">Kept</span>
+                            }
+                        </label>
+                    </li>
+                }
+            </ul>
+
+            @if (_confirmShow == show)
+            {
+                var going = show.Folders.Where(folder => folder.Path != keep.Path).ToList();
+
+                <div class="cell-note mt-1">
+                    Copies up to @SizeFormatter.FormatBytes(going.Sum(folder => folder.SizeBytes)) to @keep.Drive, in the background (see the progress above).
+                    @(keep.SonarrUses || show.SonarrShow is null ? string.Empty : "Sonarr is pointed at the kept folder, and its drive tag follows, so new episodes land there.")
+                </div>
+            }
+        </div>
+    }
 </section>
 
 @code
@@ -211,20 +303,73 @@
     private bool _seasonOk;
     private SplitSeason? _confirmMerge;
 
+    private List<SplitShow> _splitShows = [];
+    private readonly Dictionary<string, string> _keep = [];
+    private readonly HashSet<string> _movedKeys = new(StringComparer.OrdinalIgnoreCase);
+    private SplitShow? _confirmShow;
+
+    private ShowFolderInfo KeepOf(SplitShow show) =>
+        _keep.TryGetValue(show.Key, out var path) && show.Folders.FirstOrDefault(folder => folder.Path == path) is { } chosen ? chosen : show.Suggested;
+
+    // A show is moving while one of its folders is queued or being moved.
+    private bool IsMoving(SplitShow show) =>
+        show.Folders.Any(folder =>
+            Moves.Queue.Any(request => string.Equals(request.Title.FolderPath, folder.Path, StringComparison.OrdinalIgnoreCase)) ||
+            string.Equals(Moves.Current?.Request.Title.FolderPath, folder.Path, StringComparison.OrdinalIgnoreCase));
+
+    private void MoveShow(SplitShow show)
+    {
+        var keep = KeepOf(show);
+
+        var requests =
+            show.Folders
+                .Where(folder => folder.Path != keep.Path)
+                .Select(folder => new StorageMoveRequest(
+                    new StorageTitle
+                    {
+                        Kind = StorageKinds.Tv,
+                        Name = show.Show,
+                        FolderPath = folder.Path,
+                        LibraryPath = Path.GetDirectoryName(folder.Path) ?? string.Empty,
+                        SizeBytes = folder.SizeBytes
+                    },
+                    Path.GetDirectoryName(keep.Path) ?? string.Empty,
+                    MergeInto: keep.Path))
+                .ToList();
+
+        foreach (var request in requests)
+        {
+            _movedKeys.Add(request.Title.FolderPath);
+        }
+
+        Moves.Enqueue(requests);
+        _confirmShow = null;
+    }
+
+    protected override void OnInitialized() =>
+        Moves.Changed += OnMovesChanged;
+
+    private void OnMovesChanged() =>
+        _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose() =>
+        Moves.Changed -= OnMovesChanged;
+
     private async Task FindSplitSeasonsAsync()
     {
         _checkingSeasons = true;
         _seasonMessage = null;
         _confirmMerge = null;
+        _confirmShow = null;
 
         try
         {
             _splits = await SeasonCleanup.FindAsync();
+            _splitShows = await SeasonCleanup.FindAcrossDrivesAsync();
             _seasonOk = true;
             _seasonMessage =
-                _splits.Count == 0
-                    ? "No split seasons: every season is in one folder."
-                    : $"{_splits.Count} season(s) are split across folders.";
+                (_splits.Count == 0 ? "No split seasons: every season is in one folder." : $"{_splits.Count} season(s) are split across folders.") +
+                (_splitShows.Count == 0 ? " No show is on more than one drive." : $" {_splitShows.Count} show(s) are on more than one drive.");
         }
         catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException or IOException or UnauthorizedAccessException)
         {

@@ -8,12 +8,15 @@ namespace Simplifiarr.Core.Services;
 /// One title waiting to move, or moving. <paramref name="LinkTo"/> names,
 /// for some of its files, a file already on the new drive (a torrent's)
 /// that becomes the moved file instead of a copy, when every byte matches.
+/// <paramref name="MergeInto"/>: the folder the title already has on the
+/// other drive (one show in two places), which its files move into.
 /// </summary>
 public sealed record StorageMoveRequest(
     StorageTitle Title,
     string ToLibraryPath,
     bool WithTorrents = false,
-    IReadOnlyDictionary<string, string>? LinkTo = null);
+    IReadOnlyDictionary<string, string>? LinkTo = null,
+    string? MergeInto = null);
 
 public sealed record StorageMoveResult(
     StorageMoveRequest Request,
@@ -460,6 +463,12 @@ public partial class StorageMoveService : IStorageMoveService
         if (request.WithTorrents)
         {
             return await MoveSeedingAsync(request);
+        }
+
+        // One show in two places: into the folder it has on the other drive.
+        if (request.MergeInto is not null)
+        {
+            return await MergeIntoAsync(request);
         }
 
         // Move Seeds' Move library: the title goes to where its torrent seeds.
