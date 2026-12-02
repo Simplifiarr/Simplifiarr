@@ -527,7 +527,19 @@ public static partial class MusicAnalyzer
 
     /// <summary>A track by its title ("[untitled]" and "(Untitled)" are the same), or its file name without the number.</summary>
     public static string TrackKey(MusicTrack track) =>
-        Key(track.Tags.Title ?? LeadingNumber().Replace(Path.GetFileNameWithoutExtension(track.Path), string.Empty));
+        Key(track.Tags.Title ?? TitleFromFileName(track.Path));
+
+    /// <summary>
+    /// A track's title from its file name, for one without tags:
+    /// "01 - Pier", "01. Pier" and "01 - Low Tide - Pier" are all "Pier".
+    /// </summary>
+    public static string TitleFromFileName(string path)
+    {
+        var name = LeadingNumber().Replace(Path.GetFileNameWithoutExtension(path), string.Empty).Trim();
+        var parts = name.Split(" - ", StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+
+        return parts.Length >= 2 ? parts[^1] : name;
+    }
 
     // --------------------------------------------------------- Junk, broken
 

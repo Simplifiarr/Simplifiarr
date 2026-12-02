@@ -56,7 +56,14 @@ public partial class MetadataFixerService
         // The same release again (a MusicBrainz one by its id, kept for a month).
         var chosen = review.MatchSource == MusicAlbumSources.MusicBrainz && Guid.TryParse(review.MatchId, out _) ? review.MatchId : null;
 
-        return await RecheckMusicAsync(review.Item.Path, chosen);
+        try
+        {
+            return await RecheckMusicAsync(review.Item.Path, chosen);
+        }
+        finally
+        {
+            Remember(MetadataKind.Music);
+        }
     }
 
     private async Task<(List<MetadataReview> Reviews, List<string> Later)> ScanMusicAsync(
@@ -291,6 +298,7 @@ public partial class MetadataFixerService
                     }
 
                     Left();
+                    Remember(MetadataKind.Music);
                 }
 
                 quietRounds = answered == 0 ? quietRounds + 1 : 0;
@@ -327,6 +335,7 @@ public partial class MetadataFixerService
             }
 
             Interlocked.CompareExchange(ref _catchUp, null, stop);
+            Remember(MetadataKind.Music);
             stop.Dispose();
             Changed?.Invoke();
         }

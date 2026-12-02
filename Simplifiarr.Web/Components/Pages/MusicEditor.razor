@@ -91,7 +91,7 @@
             </div>
 
             <div class="table-scroll">
-                <table class="table metadata-changes">
+                <table class="table album-tracks">
                     <thead>
                         <tr>
                             <th style="width: 4.5rem">Disc</th>
@@ -108,7 +108,7 @@
                             <tr @key="row.Path" class="@(locked ? "row-disabled" : null)" title="@(row.CantWrite ?? System.IO.Path.GetFileName(row.Path))">
                                 <td data-label="Disc"><input class="form-control form-control-sm" type="number" min="1" disabled="@locked" value="@row.Tags.Disc" @onchange="e => row.Tags.Disc = Number(e.Value)" aria-label="Disc" /></td>
                                 <td data-label="Track"><input class="form-control form-control-sm" type="number" min="1" disabled="@locked" value="@row.Tags.Track" @onchange="e => row.Tags.Track = Number(e.Value)" aria-label="Track number" /></td>
-                                <td data-label="Title">
+                                <td data-label="Title" class="album-track-title">
                                     <input class="form-control form-control-sm" disabled="@locked" value="@row.Tags.Title" @onchange="e => row.Tags.Title = e.Value?.ToString()" aria-label="Title" />
                                     @if (locked)
                                     {
@@ -119,7 +119,7 @@
                                         <span class="cell-note">@System.IO.Path.GetFileName(row.Path)</span>
                                     }
                                 </td>
-                                <td data-label="Artist"><input class="form-control form-control-sm" disabled="@locked" value="@row.Tags.Artist" @onchange="e => row.Tags.Artist = e.Value?.ToString()" aria-label="Artist" /></td>
+                                <td data-label="Artist" class="album-track-artist"><input class="form-control form-control-sm" disabled="@locked" value="@row.Tags.Artist" @onchange="e => row.Tags.Artist = e.Value?.ToString()" aria-label="Artist" /></td>
                             </tr>
                         }
                     </tbody>

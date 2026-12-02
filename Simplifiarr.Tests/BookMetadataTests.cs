@@ -299,6 +299,35 @@ public class BookFixerTests : TempFolderTest
     }
 
     [TestMethod]
+    public async Task A_checks_results_are_still_there_after_a_restart_and_can_be_applied()
+    {
+        var (library, calibre) = CalibreLibrary();
+        var (fixer, _) = Fixer(library, calibre);
+
+        await fixer.ScanAsync(MetadataKind.Books);
+
+        var before = fixer.State(MetadataKind.Books);
+
+        // The app restarts: a new fixer on the same data folder.
+        var (restarted, _) = Fixer(library, calibre);
+        var after = restarted.State(MetadataKind.Books);
+        var review = after.Reviews.Single();
+
+        Assert.AreEqual(before.FinishedUtc, after.FinishedUtc);
+        Assert.HasCount(before.Reviews.Single().Changes.Count, review.Changes);
+        Assert.AreEqual(MetadataMatch.Exact, review.Match);
+        Assert.IsFalse(after.Running);
+
+        var result = await restarted.ApplyAsync(MetadataKind.Books, [new MetadataApply(review, review.Changes.Select(change => change.Field).ToList())]);
+
+        Assert.AreEqual(1, result.Fixed, string.Join(" ", result.Problems));
+
+        var (again, _) = Fixer(library, calibre);
+
+        Assert.IsEmpty(again.State(MetadataKind.Books).Reviews, "What was applied is gone from the kept list too.");
+    }
+
+    [TestMethod]
     public async Task Nothing_is_changed_while_Calibre_is_open()
     {
         var (library, calibre) = CalibreLibrary();

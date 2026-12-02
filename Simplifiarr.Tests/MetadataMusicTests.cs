@@ -1070,3 +1070,79 @@ public class MetadataNightlyTests
         Assert.IsFalse(rules.For(MetadataKind.Movies).CheckNightly, "Each tab is switched on by hand.");
     }
 }
+
+[TestClass]
+public class MetadataResultsTests : TempFolderTest
+{
+    [TestMethod]
+    public void An_albums_review_is_kept_whole_tracks_questions_and_all()
+    {
+        var item = new MetadataItem { Id = "album", Kind = MetadataKind.Music, Name = "Low Tide - Harbour Lights", Path = "album", Current = new() { [MetadataFields.Title] = ["Harbour Lights"] } };
+
+        var state =
+            new MetadataScanState
+            {
+                FinishedUtc = new DateTime(2026, 12, 2, 3, 0, 0, DateTimeKind.Utc),
+                Complete = 4,
+                Reviews =
+                [
+                    new MetadataReview
+                    {
+                        Item = item,
+                        Match = MetadataMatch.Unsure,
+                        MatchSource = MusicAlbumSources.MusicBrainz,
+                        MatchId = "rel-1",
+                        Changes = [new MetadataChange(MetadataFields.TrackTitles, ["01 Pier"], ["01 Pier Lights"], MusicAlbumSources.MusicBrainz)],
+                        Album = new MetadataAlbum([new MetadataAlbumTrack("01.flac", new MusicTags { Title = "Pier" }, new MusicTags { Title = "Pier Lights" }, [MetadataFields.TrackTitles])]),
+                        Questions = [new MetadataTrackQuestion("01.flac", null, 1, "Pier", "Pier Lights")],
+                        WaitingForMusicBrainz = false
+                    }
+                ]
+            };
+
+        var file = Path.Combine(Folder, "results.json");
+
+        Assert.IsTrue(JsonFileStore.Save(file, state));
+
+        var kept = JsonFileStore.Load<MetadataScanState>(file)!;
+        var review = kept.Reviews.Single();
+
+        Assert.AreEqual(4, kept.Complete);
+        Assert.AreEqual(state.FinishedUtc, kept.FinishedUtc);
+        Assert.AreEqual("Pier Lights", review.Album!.Tracks.Single().New.Title);
+        Assert.AreEqual("Pier", review.Questions.Single().Yours);
+        Assert.AreEqual("rel-1", review.MatchId);
+        Assert.AreEqual("Harbour Lights", review.Item.Get(MetadataFields.Title).Single());
+    }
+}
+
+[TestClass]
+public class MusicNameTests
+{
+    [TestMethod]
+    public void An_album_folders_name_gives_its_artist_album_and_year()
+    {
+        Assert.AreEqual(("Low Tide", "Harbour Lights", "2019"), MusicAlbumLookup.FromFolderName("Low Tide - Harbour Lights (2019)"));
+        Assert.AreEqual(((string?)null, "Harbour Lights", "2019"), MusicAlbumLookup.FromFolderName("Harbour Lights [2019]"));
+        Assert.AreEqual(((string?)null, "Harbour Lights", (string?)null), MusicAlbumLookup.FromFolderName("Harbour Lights"));
+        Assert.AreEqual(("Low Tide", "Harbour Lights (Demos 1991)", (string?)null), MusicAlbumLookup.FromFolderName("Low Tide - Harbour Lights (Demos 1991)"), "A year inside other words is part of the name.");
+    }
+
+    [TestMethod]
+    public void Without_tags_the_folders_name_is_used_before_the_folder_above_it()
+    {
+        var folder = Path.Combine(@"M:\Music\NA", "Low Tide - Harbour Lights (2019)");
+        var track = new MusicTrack { Path = Path.Combine(folder, "01 - Pier.flac"), Folder = folder, Extension = ".flac", Tags = new MusicTags() };
+
+        Assert.AreEqual(("Low Tide", "Harbour Lights", "2019"), MusicAlbumLookup.Guess([track], folder), "Not \"NA\", the folder it's kept in.");
+    }
+
+    [TestMethod]
+    public void A_track_without_tags_is_known_by_its_file_names_title()
+    {
+        Assert.AreEqual("Pier", MusicAnalyzer.TitleFromFileName(@"M:\x\01 - Pier.flac"));
+        Assert.AreEqual("Pier", MusicAnalyzer.TitleFromFileName(@"M:\x\01. Pier.mp3"));
+        Assert.AreEqual("Pier", MusicAnalyzer.TitleFromFileName(@"M:\x\01 - Low Tide - Pier.mp3"));
+        Assert.AreEqual("Pier", MusicAnalyzer.TitleFromFileName(@"M:\x\Pier.mp3"));
+    }
+}

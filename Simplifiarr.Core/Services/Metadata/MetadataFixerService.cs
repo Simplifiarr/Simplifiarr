@@ -147,6 +147,9 @@ public partial class MetadataFixerService : IMetadataFixerService
         _musicTagCache = Path.Combine(folder, "music-tags.json");
         _undoFile = Path.Combine(folder, "metadata-undo.json");
         _undoFolder = Path.Combine(folder, "metadata-undo");
+        _resultsFolder = folder;
+
+        LoadResults();
     }
 
     public event Action? Changed;
@@ -159,6 +162,61 @@ public partial class MetadataFixerService : IMetadataFixerService
 
     public MetadataScanState State(MetadataKind kind) =>
         _states.GetOrAdd(kind, _ => new MetadataScanState());
+
+    private readonly object _resultsSync = new();
+    private readonly string _resultsFolder;
+
+    private string ResultsFile(MetadataKind kind) => Path.Combine(_resultsFolder, $"metadata-results-{kind.ToString().ToLowerInvariant()}.json");
+
+    /// <summary>
+    /// Keeps a tab's last check (its review list and counts) on disk, so a
+    /// restart or an update doesn't lose it. Called whenever the list
+    /// changes: a check ends, something is applied, looked at again or locked.
+    /// </summary>
+    private void Remember(MetadataKind kind)
+    {
+        var state = State(kind);
+        MetadataScanState copy;
+
+        lock (state)
+        {
+            if (state.Running || state.FinishedUtc is null)
+            {
+                return;
+            }
+
+            copy = new MetadataScanState
+            {
+                Total = state.Total,
+                Done = state.Done,
+                Complete = state.Complete,
+                Seeding = state.Seeding,
+                Error = state.Error,
+                FinishedUtc = state.FinishedUtc,
+                CatchUpNote = state.CatchUpNote,
+                Reviews = [.. state.Reviews]
+            };
+        }
+
+        lock (_resultsSync)
+        {
+            JsonFileStore.Save(ResultsFile(kind), copy);
+        }
+    }
+
+    /// <summary>The checks kept from before the app last stopped.</summary>
+    private void LoadResults()
+    {
+        foreach (var kind in Enum.GetValues<MetadataKind>())
+        {
+            if (JsonFileStore.Load<MetadataScanState>(ResultsFile(kind)) is { } kept)
+            {
+                kept.Running = false;
+                kept.MusicBrainzLeft = 0;
+                _states[kind] = kept;
+            }
+        }
+    }
 
     public async Task ScanAsync(MetadataKind kind, CancellationToken cancellationToken = default)
     {
@@ -356,6 +414,7 @@ public partial class MetadataFixerService : IMetadataFixerService
         {
             state.Running = false;
             state.Status = null;
+            Remember(kind);
             Changed?.Invoke();
         }
     }
@@ -689,6 +748,18 @@ public partial class MetadataFixerService : IMetadataFixerService
 
     public async Task<MetadataReview> RecheckAsync(MetadataKind kind, string itemId, string? chosenId)
     {
+        try
+        {
+            return await RecheckOneAsync(kind, itemId, chosenId);
+        }
+        finally
+        {
+            Remember(kind);
+        }
+    }
+
+    private async Task<MetadataReview> RecheckOneAsync(MetadataKind kind, string itemId, string? chosenId)
+    {
         if (kind == MetadataKind.Music)
         {
             return await RecheckMusicAsync(itemId, chosenId);
@@ -966,6 +1037,7 @@ public partial class MetadataFixerService : IMetadataFixerService
             }
         }
 
+        Remember(kind);
         Changed?.Invoke();
 
         return new MetadataApplyResult(fixedCount, problems);
@@ -1302,6 +1374,7 @@ public partial class MetadataFixerService : IMetadataFixerService
             state.Reviews.RemoveAll(review => IsLocked(review.Item.Path, [path]));
         }
 
+        Remember(kind);
         Changed?.Invoke();
     }
 

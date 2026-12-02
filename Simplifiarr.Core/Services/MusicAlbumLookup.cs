@@ -15,10 +15,34 @@ public static class MusicAlbumLookup
                 .OrderByDescending(group => group.Count())
                 .FirstOrDefault()?.Key;
 
-        var album = Most(track => track.Tags.Album) ?? Path.GetFileName(albumFolder);
-        var artist = Most(track => track.Tags.AlbumArtist) ?? Most(track => track.Tags.Artist) ?? Path.GetFileName(Path.GetDirectoryName(albumFolder)) ?? string.Empty;
+        // No tags: the folder's name says what it can ("Artist - Album (Year)").
+        var (folderArtist, folderAlbum, folderYear) = FromFolderName(Path.GetFileName(albumFolder));
 
-        return (artist, album, Most(track => track.Tags.Year));
+        var album = Most(track => track.Tags.Album) ?? folderAlbum;
+        var artist =
+            Most(track => track.Tags.AlbumArtist) ??
+            Most(track => track.Tags.Artist) ??
+            folderArtist ??
+            Path.GetFileName(Path.GetDirectoryName(albumFolder)) ??
+            string.Empty;
+
+        return (artist, album, Most(track => track.Tags.Year) ?? folderYear);
+    }
+
+    /// <summary>
+    /// What an album folder's name says: "Low Tide - Harbour Lights (2019)"
+    /// is the artist, the album and the year; "Harbour Lights [2019]" the
+    /// album and year; anything else just the album.
+    /// </summary>
+    public static (string? Artist, string Album, string? Year) FromFolderName(string name)
+    {
+        var year = System.Text.RegularExpressions.Regex.Match(name, @"[\(\[]((?:19|20)\d\d)[\)\]]\s*$");
+        var rest = year.Success ? name[..year.Index].Trim() : name.Trim();
+        var parts = rest.Split(" - ", 2, StringSplitOptions.TrimEntries);
+
+        return parts.Length == 2 && parts[0].Length > 0 && parts[1].Length > 0
+            ? (parts[0], parts[1], year.Success ? year.Groups[1].Value : null)
+            : (null, rest.Length > 0 ? rest : name, year.Success ? year.Groups[1].Value : null);
     }
 
     /// <summary>

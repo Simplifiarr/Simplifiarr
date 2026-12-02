@@ -2367,3 +2367,54 @@ tr.is-left-out > td {
         display: none;
     }
 }
+
+/* Edit an Album's tracks. On a phone each track is a small card with
+   every box named: disc and track side by side, then title, then artist. */
+.album-tracks td {
+    vertical-align: top;
+}
+
+@media (max-width: 860px) {
+    .app-content .table-scroll > .table.album-tracks,
+    .album-tracks tbody {
+        display: block;
+        width: 100%;
+        min-width: 0;
+    }
+
+    .album-tracks thead {
+        display: none;
+    }
+
+    .album-tracks tr {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        gap: .5rem .75rem;
+        padding: .75rem 1.1rem;
+        border-bottom: 1px solid var(--app-border);
+    }
+
+    .album-tracks tr:last-child {
+        border-bottom: 0;
+    }
+
+    .album-tracks td {
+        display: block;
+        padding: 0;
+        border: 0;
+        min-width: 0;
+    }
+
+    .album-tracks td.album-track-title,
+    .album-tracks td.album-track-artist {
+        grid-column: 1 / -1;
+    }
+
+    .album-tracks td::before {
+        content: attr(data-label);
+        display: block;
+        font-size: .8rem;
+        color: var(--app-muted);
+        margin-bottom: .15rem;
+    }
+}
