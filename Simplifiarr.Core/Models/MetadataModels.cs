@@ -193,11 +193,20 @@ public sealed class MetadataKindRules
     public Dictionary<string, List<string>> SourceOrder { get; set; } = [];
 
     public bool IsOn(string field) => !Off.Contains(field);
+
+    /// <summary>Checked every night at <see cref="MetadataRules.NightlyTime"/>.</summary>
+    public bool CheckNightly { get; set; }
 }
 
 public sealed class MetadataRules
 {
     public Dictionary<MetadataKind, MetadataKindRules> Kinds { get; set; } = [];
+
+    /// <summary>Local time, "HH:mm", the tabs set to check every night are checked.</summary>
+    public string NightlyTime { get; set; } = "03:00";
+
+    /// <summary>After a nightly check, apply the exact matches by themselves; the rest wait to be looked at.</summary>
+    public bool ApplyExactNightly { get; set; } = true;
 
     public MetadataKindRules For(MetadataKind kind)
     {

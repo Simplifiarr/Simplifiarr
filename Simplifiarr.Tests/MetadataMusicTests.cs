@@ -1030,3 +1030,43 @@ public class MusicAlbumSourceTests
         Assert.AreEqual("Ep - Live", AppleMusicClient.AlbumName("Ep - Live"));
     }
 }
+
+[TestClass]
+public class MetadataNightlyTests
+{
+    private static MetadataReview Review(string id, MetadataMatch match, bool changes = true, bool question = false) =>
+        new()
+        {
+            Item = new MetadataItem { Id = id, Kind = MetadataKind.Movies, Name = id, Path = id },
+            Match = match,
+            Changes = changes ? [new MetadataChange(MetadataFields.Plot, [], ["A quiet film."], "TMDB")] : [],
+            Questions = question ? [new MetadataTrackQuestion("t", null, 1, "Pier", "Gulls")] : []
+        };
+
+    [TestMethod]
+    public void Only_exact_matches_with_nothing_to_ask_are_applied_by_themselves()
+    {
+        var applied =
+            NightlyApply.Exact(
+            [
+                Review("exact", MetadataMatch.Exact),
+                Review("check", MetadataMatch.Unsure),
+                Review("none", MetadataMatch.None, changes: false),
+                Review("asks", MetadataMatch.Exact, question: true),
+                Review("nothing to change", MetadataMatch.Exact, changes: false)
+            ]);
+
+        Assert.AreEqual("exact", applied.Single().Review.Item.Id);
+        CollectionAssert.AreEqual(new[] { MetadataFields.Plot }, applied.Single().Fields.ToList(), "Every change it has.");
+    }
+
+    [TestMethod]
+    public void Nightly_checks_start_off_at_three_and_apply_exact_matches()
+    {
+        var rules = new MetadataRules();
+
+        Assert.AreEqual("03:00", rules.NightlyTime);
+        Assert.IsTrue(rules.ApplyExactNightly);
+        Assert.IsFalse(rules.For(MetadataKind.Movies).CheckNightly, "Each tab is switched on by hand.");
+    }
+}

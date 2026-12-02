@@ -138,6 +138,7 @@ builder.Services.AddSingleton<IUpdateLauncher, UpdateLauncher>();
 builder.Services.AddSingleton<IUpdateService>(services =>
     new UpdateService(new HttpClient(), services.GetRequiredService<IUpdateLauncher>()));
 builder.Services.AddHostedService<Simplifiarr.Web.UpdateCheckService>();
+builder.Services.AddHostedService<Simplifiarr.Web.MetadataNightlyService>();
 builder.Services.AddSingleton<ISupportBundleService, SupportBundleService>();
 builder.Services.AddSingleton<IMusicCleanupService, MusicCleanupService>();
 builder.Services.AddSingleton<IMusicConvertService, MusicConvertService>();
