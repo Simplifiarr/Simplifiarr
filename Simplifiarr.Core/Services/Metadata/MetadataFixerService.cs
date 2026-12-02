@@ -44,6 +44,12 @@ public sealed record MetadataApplyResult(
     int Fixed,
     IReadOnlyList<string> Problems);
 
+/// <summary>What saving details typed in did, and what looking it up again found.</summary>
+public sealed record MetadataEditResult(
+    bool Saved,
+    string Message,
+    MetadataReview? Again);
+
 public interface IMetadataFixerService
 {
     event Action? Changed;
@@ -73,6 +79,24 @@ public interface IMetadataFixerService
     IReadOnlyList<string> Locked(MetadataKind kind);
 
     void Lock(MetadataKind kind, string path);
+
+    /// <summary>Leaves a show (and its episodes), film or book as it is, by its id.</summary>
+    Task<bool> LockByIdAsync(MetadataKind kind, string itemId);
+
+    /// <summary>Shows, films or books whose name (or a book's author, or the year) has every word typed.</summary>
+    Task<IReadOnlyList<MetadataItem>> FindToEditAsync(MetadataKind kind, string query, bool fresh = false);
+
+    /// <summary>A show's episodes, in order, to edit one.</summary>
+    Task<IReadOnlyList<MetadataItem>> EpisodesToEditAsync(string seriesId);
+
+    /// <summary>One show, episode, film or book with its details as they are now; null when it's gone.</summary>
+    Task<MetadataItem?> ItemToEditAsync(MetadataKind kind, string itemId);
+
+    /// <summary>
+    /// Applies details typed in by hand (with an undo), then looks the
+    /// item up again: an id or year typed in leads to the right match.
+    /// </summary>
+    Task<MetadataEditResult> EditAsync(MetadataKind kind, MetadataItem item, IReadOnlyList<MetadataChange> changes);
 
     /// <summary>Stops going back to MusicBrainz for the albums it didn't answer for.</summary>
     void StopMusicCatchUp();

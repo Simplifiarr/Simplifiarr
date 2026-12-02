@@ -855,3 +855,65 @@ public class MetadataFixerTvTests : TempFolderTest
             review.Changes.Single(change => change.Field == MetadataFields.Ids).New.ToArray());
     }
 }
+
+[TestClass]
+public class MetadataEditTests
+{
+    private static MetadataItem Show() =>
+        new()
+        {
+            Id = "1",
+            Kind = MetadataKind.Tv,
+            Name = "Harbour Lights",
+            Path = "/shows/Harbour Lights",
+            Level = MetadataLevel.Series,
+            Current = new()
+            {
+                [MetadataFields.Title] = ["Harbour Lights"],
+                [MetadataFields.Genres] = ["Drama", "Mystery"],
+                [MetadataFields.Ids] = ["tvdb:111", "imdb:tt0000111"],
+                [MetadataFields.Poster] = ["has"]
+            }
+        };
+
+    private static Dictionary<string, string> Typed(MetadataItem item) =>
+        MetadataFields.Series.ToDictionary(field => field.Key, field => MetadataEdit.Text(field, item.Get(field.Key)));
+
+    [TestMethod]
+    public void Untouched_boxes_change_nothing()
+    {
+        var item = Show();
+
+        Assert.AreEqual(0, MetadataEdit.Changes(item, MetadataFields.Series, Typed(item), "tvdb").Count);
+    }
+
+    [TestMethod]
+    public void Typed_details_become_changes_and_ids_replace_only_their_own_site()
+    {
+        var item = Show();
+        var typed = Typed(item);
+
+        typed[MetadataFields.Year] = "2024";
+        typed[MetadataFields.Genres] = "Drama\r\n\r\n Fantasy ";
+        typed[MetadataFields.Ids] = "https://thetvdb.com/series/222\ntt0000111";
+        typed[MetadataFields.Poster] = "https://example.org/poster.jpg";
+
+        var changes = MetadataEdit.Changes(item, MetadataFields.Series, typed, "tvdb").ToDictionary(change => change.Field);
+
+        CollectionAssert.AreEqual(new[] { "2024" }, changes[MetadataFields.Year].New.ToArray());
+        CollectionAssert.AreEqual(new[] { "Drama", "Fantasy" }, changes[MetadataFields.Genres].New.ToArray());
+        CollectionAssert.AreEqual(new[] { "imdb:tt0000111", "tvdb:222" }, changes[MetadataFields.Ids].New.ToArray());
+        CollectionAssert.AreEqual(new[] { "https://example.org/poster.jpg" }, changes[MetadataFields.Poster].New.ToArray());
+        Assert.IsTrue(changes.Values.All(change => change.Source == MetadataEdit.ByHand));
+        Assert.IsFalse(changes.ContainsKey(MetadataFields.Title));
+    }
+
+    [TestMethod]
+    public void Ids_it_cant_read_are_named_and_a_bare_number_is_the_tabs_site()
+    {
+        CollectionAssert.AreEqual(new[] { "the remake" }, MetadataEdit.UnreadIds("isbn:9780306406157\n81189\nthe remake", "tvdb"));
+        CollectionAssert.AreEqual(
+            new[] { "isbn:9780306406157", "tvdb:81189" },
+            MetadataEdit.Values(MetadataFields.Series.First(field => field.Key == MetadataFields.Ids), "ISBN:9780306406157\n81189", "tvdb"));
+    }
+}

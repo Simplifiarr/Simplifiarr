@@ -303,13 +303,23 @@ else if (_settings is not null)
                     {
                         <div class="group-card-header">
                             <span class="group-card-title">@group.Name</span>
-                            <button type="button" class="btn btn-link btn-sm" title="The episodes were matched to another show (the original instead of a remake...): say which it is." @onclick="() => ToggleChoose(group.Key)">
-                                Wrong show...
-                            </button>
+                            <div class="d-flex flex-wrap align-items-center gap-2">
+                                <button type="button" class="btn btn-link btn-sm" title="The episodes were matched to another show (the original instead of a remake...): say which it is." @onclick="() => ToggleChoose(group.Key)">
+                                    Wrong show...
+                                </button>
+                                @EditButton(group.Key)
+                                <button type="button" class="btn btn-link btn-sm" title="It's right as it is: never suggest changes to this show or its episodes. Undo it under Left as is." @onclick="() => LockShowAsync(group.Key)">
+                                    <i class="bi bi-check2-circle" aria-hidden="true"></i> Leave as is
+                                </button>
+                            </div>
                         </div>
                         @if (_choosing == group.Key)
                         {
                             @ChooseForm(group.Key, group.Name, null)
+                        }
+                        @if (_editing == group.Key)
+                        {
+                            @EditForm(group.Key)
                         }
                     }
 
@@ -758,6 +768,57 @@ else if (_settings is not null)
         }
     }
 
+    private string? _editing;
+
+    /// <summary>"Edit...": every detail by hand. An album's are changed on Edit an Album.</summary>
+    private RenderFragment EditButton(string itemId) => __builder =>
+    {
+        @if (_kind == MetadataKind.Music)
+        {
+            <a class="btn btn-link btn-sm" href="music-editor" title="Change its tags by hand">Edit...</a>
+        }
+        else
+        {
+            <button type="button" class="btn btn-link btn-sm" aria-expanded="@(_editing == itemId)" title="Change any detail by hand: an id, the year or the author is enough for the next check to find it" @onclick="() => _editing = _editing == itemId ? null : itemId">
+                <i class="bi bi-pencil" aria-hidden="true"></i> Edit...
+            </button>
+        }
+    };
+
+    private RenderFragment EditForm(string itemId) => __builder =>
+    {
+        <MetadataEditForm Kind="_kind" ItemId="@itemId" OnSaved="EditedAsync" OnClose="() => _editing = null" />
+    };
+
+    private Task EditedAsync(MetadataEditResult result)
+    {
+        if (result.Again is { } again)
+        {
+            _seen.Add(again.Item.Id);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private async Task LockShowAsync(string seriesId)
+    {
+        try
+        {
+            if (!await Fixer.LockByIdAsync(_kind, seriesId))
+            {
+                _messageOk = false;
+                _message = "Jellyfin doesn't have this show any more.";
+                _problems = [];
+            }
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or HttpRequestException)
+        {
+            _messageOk = false;
+            _message = $"It couldn't be left as is ({exception.Message}).";
+            _problems = [];
+        }
+    }
+
     private void LockItem(MetadataItem item)
     {
         Fixer.Lock(_kind, item.Path);
@@ -1000,6 +1061,7 @@ else if (_settings is not null)
                         @(review.Match == MetadataMatch.None ? "Find it..." : item.Level == MetadataLevel.Series ? "Wrong show..." : "Not this one...")
                     </button>
                 }
+                @EditButton(item.Id)
                 <button type="button" class="btn btn-link btn-sm" title="@(item.Level == MetadataLevel.Series ? "It's right as it is: never suggest changes to this show or its episodes. Undo it under Left as is." : "It's right as it is: never suggest changes to it. Undo it under Left as is.")" @onclick="() => LockItem(item)">
                     <i class="bi bi-check2-circle" aria-hidden="true"></i> Leave as is
                 </button>
@@ -1036,6 +1098,11 @@ else if (_settings is not null)
         @if (_choosing == item.Id)
         {
             @ChooseForm(item.Id, item.Name, item.Year)
+        }
+
+        @if (_editing == item.Id)
+        {
+            @EditForm(item.Id)
         }
 
         @if (review.Problem is not null)

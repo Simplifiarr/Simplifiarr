@@ -1,0 +1,278 @@
+@page "/metadata-editor"
+@rendermode InteractiveServer
+
+@using Simplifiarr.Core.Models
+@using Simplifiarr.Core.Services.Metadata
+
+@inject IMetadataFixerService Fixer
+@inject NavigationManager Navigation
+
+<PageTitle>Edit Details - Simplifiarr</PageTitle>
+
+<PageHeader Title="Edit details"
+            Subtitle="Find a show, film or book and change any of its details by hand, or an episode's. Saving writes them like Metadata does (with an undo there) and looks it up again, so an id, year or author typed in leads to the right match." />
+
+<div class="app-tabs" role="tablist" aria-label="Media type">
+    @foreach (var (kind, label) in Tabs)
+    {
+        <button type="button"
+                role="tab"
+                aria-selected="@(_kind == kind)"
+                class="app-tab @(_kind == kind ? "active" : null)"
+                @onclick="() => Switch(kind)">
+            @label
+        </button>
+    }
+    <a class="app-tab text-decoration-none" href="music-editor" title="Albums are changed on Edit an Album">Music</a>
+</div>
+
+<section class="section">
+    <div class="panel p-3">
+        <div class="d-flex flex-wrap gap-2 align-items-end">
+            <div class="flex-grow-1">
+                <label class="form-label" for="details-search">@SearchLabel</label>
+                <input id="details-search"
+                       class="form-control"
+                       type="search"
+                       autocomplete="off"
+                       placeholder="Type part of a name..."
+                       value="@_query"
+                       @oninput="SearchAsync" />
+            </div>
+            <button type="button" class="btn btn-secondary" title="Read the library again, for titles added since" disabled="@_searching" @onclick="() => FindAsync(fresh: true)">
+                <i class="bi bi-arrow-repeat" aria-hidden="true"></i> Refresh list
+            </button>
+        </div>
+
+        @if (_searching)
+        {
+            <div class="cell-note mt-2"><span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span> Looking through the library...</div>
+        }
+        else if (_problem is not null)
+        {
+            <div class="cell-note status-warn mt-2">@_problem</div>
+        }
+        else if (_results.Count > 0)
+        {
+            <div class="list-group mt-2" role="listbox" aria-label="Found">
+                @foreach (var item in _results)
+                {
+                    <button type="button"
+                            role="option"
+                            aria-selected="@(_open?.Id == item.Id)"
+                            class="list-group-item list-group-item-action @(_open?.Id == item.Id ? "active" : null)"
+                            @onclick="() => OpenAsync(item)">
+                        <strong>@item.Name</strong>
+                        @if (item.Year is { } year)
+                        {
+                            <span class="cell-note ms-1">(@year)</span>
+                        }
+                        <span class="cell-note d-block text-truncate">@item.Path</span>
+                    </button>
+                }
+            </div>
+        }
+        else if (_query.Trim().Length >= 2)
+        {
+            <div class="cell-note mt-2">Nothing has that in its name.</div>
+        }
+    </div>
+</section>
+
+@if (_open is not null)
+{
+    <section class="section">
+        <h2 class="section-title">@_open.Name @(_open.Year is { } openYear ? $"({openYear})" : null)</h2>
+        <p class="cell-note text-truncate" title="@_open.Path">@_open.Path</p>
+
+        <MetadataEditForm Kind="_kind" ItemId="@_open.Id" OnSaved="Saved" OnClose="() => _open = null" />
+
+        @if (_again is { } again)
+        {
+            <div class="cell-note mt-2" role="status">
+                @if (again.Changes.Count > 0)
+                {
+                    <span>Looked up again: @again.Changes.Count more change@(again.Changes.Count == 1 ? " is" : "s are") waiting for it on <a href="@MetadataLink">Metadata</a>@(again.FoundAs.Length > 0 ? $", as {again.FoundAs} on {again.MatchSource}" : null).</span>
+                }
+                else if (again.Match == MetadataMatch.None)
+                {
+                    <span class="status-warn">Looked up again, but still not found. An id is the surest way.</span>
+                }
+                else
+                {
+                    <span>Looked up again: nothing else to change.</span>
+                }
+            </div>
+        }
+
+        @if (_kind == MetadataKind.Tv)
+        {
+            <h3 class="section-title mt-3">Episodes</h3>
+
+            @if (_episodes is null)
+            {
+                <div class="cell-note"><span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span> Reading its episodes...</div>
+            }
+            else if (_episodes.Count == 0)
+            {
+                <div class="cell-note">Jellyfin has no episodes for it.</div>
+            }
+            else
+            {
+                <div class="list-group">
+                    @foreach (var episode in _episodes)
+                    {
+                        <div class="list-group-item" @key="episode.Id">
+                            <button type="button" class="btn btn-link btn-sm p-0 text-start" aria-expanded="@(_episode == episode.Id)" @onclick="() => _episode = _episode == episode.Id ? null : episode.Id">
+                                <strong>@episode.EpisodeCode</strong> @episode.Name
+                            </button>
+                            @if (_episode == episode.Id)
+                            {
+                                <div class="mt-2">
+                                    <MetadataEditForm Kind="MetadataKind.Tv" ItemId="@episode.Id" OnClose="() => _episode = null" />
+                                </div>
+                            }
+                        </div>
+                    }
+                </div>
+            }
+        }
+    </section>
+}
+
+@code
+{
+    private static readonly (MetadataKind Kind, string Label)[] Tabs =
+    [
+        (MetadataKind.Tv, "TV"),
+        (MetadataKind.Movies, "Movies"),
+        (MetadataKind.Books, "Books")
+    ];
+
+    [SupplyParameterFromQuery(Name = "tab")]
+    public string? Tab { get; set; }
+
+    private MetadataKind _kind = MetadataKind.Tv;
+    private string _query = string.Empty;
+    private IReadOnlyList<MetadataItem> _results = [];
+    private MetadataItem? _open;
+    private IReadOnlyList<MetadataItem>? _episodes;
+    private string? _episode;
+    private MetadataReview? _again;
+    private bool _searching;
+    private string? _problem;
+    private CancellationTokenSource? _typing;
+
+    private string SearchLabel =>
+        _kind switch
+        {
+            MetadataKind.Tv => "Show",
+            MetadataKind.Books => "Book or author",
+            _ => "Film"
+        };
+
+    private string MetadataLink => $"metadata/{_kind.ToString().ToLowerInvariant()}";
+
+    protected override void OnInitialized()
+    {
+        _kind = Tab?.ToLowerInvariant() switch
+        {
+            "movies" => MetadataKind.Movies,
+            "books" => MetadataKind.Books,
+            _ => MetadataKind.Tv
+        };
+    }
+
+    private void Switch(MetadataKind kind)
+    {
+        if (_kind == kind)
+        {
+            return;
+        }
+
+        _kind = kind;
+        _results = [];
+        _open = null;
+        _again = null;
+        _problem = null;
+        Navigation.NavigateTo($"metadata-editor?tab={kind.ToString().ToLowerInvariant()}", replace: true);
+
+        if (_query.Trim().Length >= 2)
+        {
+            _ = InvokeAsync(() => FindAsync(fresh: false));
+        }
+    }
+
+    private async Task SearchAsync(ChangeEventArgs e)
+    {
+        _query = e.Value?.ToString() ?? string.Empty;
+
+        // Wait for a pause in typing.
+        _typing?.Cancel();
+        var typing = _typing = new CancellationTokenSource();
+
+        try
+        {
+            await Task.Delay(250, typing.Token);
+        }
+        catch (TaskCanceledException)
+        {
+            return;
+        }
+
+        await FindAsync(fresh: false);
+    }
+
+    private async Task FindAsync(bool fresh)
+    {
+        _problem = null;
+
+        if (_query.Trim().Length < 2 && !fresh)
+        {
+            _results = [];
+
+            return;
+        }
+
+        _searching = true;
+        StateHasChanged();
+
+        try
+        {
+            _results = await Fixer.FindToEditAsync(_kind, _query, fresh);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or HttpRequestException or IOException or TaskCanceledException)
+        {
+            _results = [];
+            _problem = $"The library couldn't be read ({exception.Message}).";
+        }
+        finally
+        {
+            _searching = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task OpenAsync(MetadataItem item)
+    {
+        _open = item;
+        _again = null;
+        _episode = null;
+        _episodes = null;
+
+        if (_kind == MetadataKind.Tv)
+        {
+            try
+            {
+                _episodes = await Fixer.EpisodesToEditAsync(item.Id);
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or HttpRequestException or TaskCanceledException)
+            {
+                _episodes = [];
+                _problem = $"Its episodes couldn't be read ({exception.Message}).";
+            }
+        }
+    }
+
+    private void Saved(MetadataEditResult result) => _again = result.Again;
+}

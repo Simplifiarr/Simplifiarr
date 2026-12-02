@@ -1,0 +1,234 @@
+@using Simplifiarr.Core.Models
+@using Simplifiarr.Core.Services.Metadata
+
+@inject IMetadataFixerService Fixer
+
+@* Every detail of one show, episode, film or book, to change by hand. *@
+<div class="metadata-edit panel p-3">
+    @if (_item is null)
+    {
+        <div class="cell-note">
+            @if (_problem is not null)
+            {
+                <span class="status-warn">@_problem</span>
+            }
+            else
+            {
+                <span><span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span> Reading what it has now...</span>
+            }
+        </div>
+    }
+    else
+    {
+        <div class="cell-note mb-2">
+            Change what's wrong or missing, then save. Even one detail helps: an id, the year or the author is enough for the next check to find the right match.
+            @if (_item.LockedInServer)
+            {
+                <span class="status-warn"> It's locked in Jellyfin, so Jellyfin keeps what it has.</span>
+            }
+        </div>
+
+        <form @onsubmit="SaveAsync">
+            <div class="row g-2">
+                @foreach (var field in _fields)
+                {
+                    var id = $"edit-{_uid}-{field.Key}";
+                    var wide = field.IsList || field.Key == MetadataFields.Plot || field.IsArtwork;
+
+                    <div class="@(wide ? "col-12 col-md-6" : "col-6 col-md-3")" @key="field.Key">
+                        <label class="form-label cell-note mb-1" for="@id">
+                            @field.Label
+                            @if (_item.LockedFields.Contains(field.Key))
+                            {
+                                <span class="status-warn" title="Jellyfin has this field locked: it keeps what it has"> (locked in Jellyfin)</span>
+                            }
+                        </label>
+
+                        @if (field.IsList || field.Key == MetadataFields.Plot)
+                        {
+                            <textarea id="@id"
+                                      class="form-control form-control-sm"
+                                      rows="@(field.Key == MetadataFields.Plot ? 4 : Math.Clamp(_typed[field.Key].Count(c => c == '\n') + 2, 2, 6))"
+                                      placeholder="@Hint(field)"
+                                      @bind="_typed[field.Key]"></textarea>
+                        }
+                        else
+                        {
+                            <input id="@id"
+                                   class="form-control form-control-sm"
+                                   inputmode="@(field.Key is MetadataFields.Year or MetadataFields.Rating ? "decimal" : null)"
+                                   placeholder="@Hint(field)"
+                                   @bind="_typed[field.Key]" />
+                        }
+
+                        @if (Note(field) is { } note)
+                        {
+                            <div class="cell-note">@note</div>
+                        }
+                    </div>
+                }
+            </div>
+
+            <div class="d-flex flex-wrap gap-2 align-items-center mt-3">
+                <button type="submit" class="btn btn-primary btn-sm" disabled="@_saving">
+                    @(_saving ? "Saving..." : "Save")
+                </button>
+                <button type="button" class="btn btn-secondary btn-sm" disabled="@_saving" @onclick="OnClose">Close</button>
+                @if (_message is not null)
+                {
+                    <span class="cell-note @(_ok ? null : "status-warn")" role="status">@_message</span>
+                }
+            </div>
+        </form>
+    }
+</div>
+
+@code
+{
+    [Parameter, EditorRequired] public MetadataKind Kind { get; set; }
+
+    [Parameter, EditorRequired] public string ItemId { get; set; } = string.Empty;
+
+    /// <summary>After a save: what was saved, and what looking it up again found.</summary>
+    [Parameter] public EventCallback<MetadataEditResult> OnSaved { get; set; }
+
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private readonly string _uid = Guid.NewGuid().ToString("N")[..8];
+    private MetadataItem? _item;
+    private IReadOnlyList<MetadataField> _fields = [];
+    private Dictionary<string, string> _typed = [];
+    private string? _problem;
+    private string? _message;
+    private bool _ok;
+    private bool _saving;
+    private string? _loaded;
+
+    private string BareSource =>
+        Kind switch
+        {
+            MetadataKind.Tv => "tvdb",
+            MetadataKind.Books => "isbn",
+            _ => "tmdb"
+        };
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_loaded == ItemId)
+        {
+            return;
+        }
+
+        _loaded = ItemId;
+        _item = null;
+        _problem = null;
+        _message = null;
+
+        try
+        {
+            _item = await Fixer.ItemToEditAsync(Kind, ItemId);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or HttpRequestException or IOException or TaskCanceledException)
+        {
+            _problem = $"It couldn't be read ({exception.Message}).";
+
+            return;
+        }
+
+        if (_item is null)
+        {
+            _problem = "It isn't there any more.";
+
+            return;
+        }
+
+        Fill();
+    }
+
+    private void Fill()
+    {
+        _fields = MetadataFields.For(Kind, _item!.Level);
+        _typed = _fields.ToDictionary(field => field.Key, field => MetadataEdit.Text(field, _item.Get(field.Key)));
+    }
+
+    private string? Hint(MetadataField field) =>
+        field.Key switch
+        {
+            MetadataFields.Ids => Kind switch
+            {
+                MetadataKind.Books => "One per line: an ISBN, or isbn:978..., openlibrary:OL123W",
+                MetadataKind.Tv => "One per line: a TVDB number, tmdb:1396, tt0903747 or a page's address",
+                _ => "One per line: a TMDB number, tt0133093 or a page's address"
+            },
+            MetadataFields.Cast => "One per line: Name, or Name|Role",
+            MetadataFields.Aired => "2024-02-22",
+            MetadataFields.Year => "2024",
+            MetadataFields.Rating => "7.5",
+            MetadataFields.BookSeries => "Series name #2",
+            _ when field.IsArtwork => "A new picture's address (https://...)",
+            _ when field.IsList => "One per line",
+            _ => null
+        };
+
+    private string? Note(MetadataField field) =>
+        field.IsArtwork
+            ? _item!.Get(field.Key).Count > 0 ? "It has one. Leave this blank to keep it." : "It has none."
+            : field.Key == MetadataFields.Ids
+                ? "Ids are added or replaced, never removed."
+                : null;
+
+    private async Task SaveAsync()
+    {
+        if (_item is null || _saving)
+        {
+            return;
+        }
+
+        if (_typed.TryGetValue(MetadataFields.Ids, out var idsText) && MetadataEdit.UnreadIds(idsText, BareSource) is { Count: > 0 } unread)
+        {
+            _ok = false;
+            _message = $"These aren't ids it can read: {string.Join(", ", unread)}. Use source:id, such as tmdb:603.";
+
+            return;
+        }
+
+        var changes = MetadataEdit.Changes(_item, _fields, _typed, BareSource);
+
+        if (changes.Count == 0)
+        {
+            _ok = true;
+            _message = "Nothing was changed.";
+
+            return;
+        }
+
+        _saving = true;
+        _message = null;
+
+        try
+        {
+            var result = await Fixer.EditAsync(Kind, _item, changes);
+
+            _ok = result.Saved;
+            _message = result.Message;
+
+            if (result.Saved)
+            {
+                // What it has now, so another save starts from it.
+                _item = await Fixer.ItemToEditAsync(Kind, ItemId) ?? _item;
+                Fill();
+            }
+
+            await OnSaved.InvokeAsync(result);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or HttpRequestException or IOException or TaskCanceledException)
+        {
+            _ok = false;
+            _message = $"It couldn't be saved ({exception.Message}).";
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+}
