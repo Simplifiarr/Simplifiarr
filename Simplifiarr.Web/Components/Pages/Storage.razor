@@ -32,6 +32,33 @@ else if (_drives.Count == 0)
 }
 else
 {
+    @* ------------------------------------------------------------ Totals *@
+
+    var online = _drives.Where(drive => drive.IsAvailable).ToList();
+    var total = online.Sum(drive => drive.TotalBytes);
+    var used = online.Sum(drive => drive.UsedBytes);
+    var roomiest = online.OrderByDescending(drive => drive.FreeBytes).FirstOrDefault();
+    var titles = online.SelectMany(drive => drive.Titles).ToList();
+
+    <div class="stat-grid">
+        <StatCard Label="Total space"
+                  Value="@SizeFormatter.FormatBytes(total)"
+                  Note="@($"across {online.Count} drive{(online.Count == 1 ? "" : "s")}" + (online.Count < _drives.Count ? $" ({_drives.Count - online.Count} not connected)" : ""))"
+                  Accent="true" />
+
+        <StatCard Label="Used"
+                  Value="@SizeFormatter.FormatBytes(used)"
+                  Note="@(total > 0 ? $"{used * 100.0 / total:0}% of all your space" : "nothing measured yet")" />
+
+        <StatCard Label="Free"
+                  Value="@SizeFormatter.FormatBytes(total - used)"
+                  Note="@(roomiest is null ? "no drive connected" : $"most on {roomiest.Root} ({SizeFormatter.FormatBytes(roomiest.FreeBytes)})")" />
+
+        <StatCard Label="In your libraries"
+                  Value="@SizeFormatter.FormatBytes(titles.Sum(title => title.SizeBytes))"
+                  Note="@(titles.Count == 0 ? "run Scan to measure them" : $"{titles.Count:N0} titles, as last scanned")" />
+    </div>
+
     @* ------------------------------------------------------------ Drives *@
 
     <div class="stat-grid">
