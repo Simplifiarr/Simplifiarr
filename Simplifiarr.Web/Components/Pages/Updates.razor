@@ -176,6 +176,54 @@
 </section>
 
 <section class="section">
+    <h2 class="section-title">Nightly changes</h2>
+
+    @if (Updater.State.Nightly is not { } nightly)
+    {
+        <div class="panel p-3 cell-note">
+            @(Updater.State.LastCheckedUtc is null || Updater.IsChecking ? "Reading what's changed since the last release..." : "No nightly build is out yet: nothing has changed since the last release.")
+        </div>
+    }
+    else
+    {
+        var have = Same(nightly.Version, Updater.CurrentVersion);
+        var newer = UpdateService.IsNewer(nightly.Version, Updater.CurrentVersion);
+
+        <div class="panel">
+            <details class="action-row d-block" open>
+                <summary>
+                    <strong>@nightly.Version</strong>
+                    @if (have)
+                    {
+                        <span class="badge text-bg-success ms-1">You have this</span>
+                    }
+                    else if (newer)
+                    {
+                        <span class="badge text-bg-primary ms-1">New</span>
+                    }
+                    @if (nightly.PublishedUtc is { } built)
+                    {
+                        <span class="cell-note ms-1">· built @built.ToLocalTime().ToString("MMM d, h:mm tt")</span>
+                    }
+                </summary>
+
+                <div class="mt-2">
+                    @if (nightly.Notes.Length > 0)
+                    {
+                        <div class="release-notes">@UpdateService.ReadableNotes(nightly.Notes, nightly.Version)</div>
+                    }
+                    @if (Updater.State.Channel != UpdateChannels.Nightly && !have)
+                    {
+                        <div class="cell-note mt-1">You're on Stable: these come with the next release, or choose Nightly above to get them now.</div>
+                    }
+                    <a class="cell-note" href="@nightly.PageUrl" target="_blank" rel="noopener">See it on GitHub</a>
+                </div>
+            </details>
+        </div>
+    }
+</section>
+
+<section class="section">
     <h2 class="section-title">Update log</h2>
 
     @if (Updater.State.History.Count == 0)
@@ -250,7 +298,9 @@
     {
         // First visit: look straight away rather than showing "Not checked yet".
         // Also once to fill in the update log after updating from a version without one.
-        if (firstRender && (Updater.State.LastCheckedUtc is null || Updater.State.History.Count == 0))
+        // And once after updating from a version that didn't read the nightly build.
+        if (firstRender && (Updater.State.LastCheckedUtc is null || Updater.State.History.Count == 0 ||
+                            Updater.State.Nightly is null && DateTime.UtcNow - Updater.State.LastCheckedUtc > TimeSpan.FromMinutes(10)))
         {
             await Updater.CheckAsync();
         }

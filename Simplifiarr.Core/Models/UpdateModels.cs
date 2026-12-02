@@ -44,6 +44,9 @@ public class UpdateState
 
     public string? LastError { get; set; }
 
+    /// <summary>The newest nightly build, whatever the channel: what's changed since the last release.</summary>
+    public ReleaseInfo? Nightly { get; set; }
+
     /// <summary>Recent published releases, newest first, for the update log.</summary>
     public List<ReleaseInfo> History { get; set; } = [];
 

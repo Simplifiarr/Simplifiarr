@@ -351,7 +351,12 @@
         Moves.Changed += OnMovesChanged;
 
     private void OnMovesChanged() =>
-        _ = InvokeAsync(StateHasChanged);
+        _ = InvokeAsync(() =>
+        {
+            // A show whose other folders are gone has been moved: one folder is left, so it's no longer split.
+            _splitShows.RemoveAll(show => !IsMoving(show) && show.Folders.Where(folder => folder.Path != KeepOf(show).Path).All(folder => !Directory.Exists(folder.Path)));
+            StateHasChanged();
+        });
 
     public void Dispose() =>
         Moves.Changed -= OnMovesChanged;

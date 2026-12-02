@@ -156,8 +156,19 @@ public class UpdateService : IUpdateService
                 State.Latest = ParseRelease(json.RootElement);
                 State.LastError = null;
 
+                // The nightly build, for its list of changes on any channel; a
+                // failure here only leaves the last one read.
+                try
+                {
+                    State.Nightly = await NightlyAsync();
+                }
+                catch (Exception exception) when (exception is HttpRequestException or JsonException or TaskCanceledException)
+                {
+                    AppLog.Warn("Reading the nightly build from GitHub failed.", exception);
+                }
+
                 // Nightly: the newest build when it's newer than the newest release.
-                if (State.Channel == UpdateChannels.Nightly && await NightlyAsync() is { } nightly &&
+                if (State.Channel == UpdateChannels.Nightly && State.Nightly is { } nightly &&
                     (State.Latest is not { } stable || IsNewer(nightly.Version, stable.Version)))
                 {
                     State.Latest = nightly;
