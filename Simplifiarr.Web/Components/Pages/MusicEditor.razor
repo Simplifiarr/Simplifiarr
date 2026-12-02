@@ -1,0 +1,323 @@
+@page "/music-editor"
+@rendermode InteractiveServer
+
+@using Simplifiarr.Core.Models
+@using Simplifiarr.Core.Services
+
+@inject IMusicEditorService Editor
+
+<PageTitle>Edit an album - Simplifiarr</PageTitle>
+
+<PageHeader Title="Edit an album"
+            Subtitle="Find an album in your music library, then change any of its tags by hand: the album's own, and each track's. Saving writes them into the files and tells Jellyfin.">
+    <button type="button" class="btn btn-secondary" title="Look through the music folders again, for albums added since" @onclick="Refresh">
+        <i class="bi bi-arrow-repeat" aria-hidden="true"></i> Refresh list
+    </button>
+</PageHeader>
+
+<section class="section">
+    <div class="panel p-3 music-editor-search">
+        <label class="form-label" for="album-search">Album or artist</label>
+        <input id="album-search"
+               class="form-control"
+               type="search"
+               autocomplete="off"
+               placeholder="Type part of a name..."
+               value="@_query"
+               @oninput="SearchAsync" />
+
+        @if (_searching)
+        {
+            <div class="cell-note mt-2"><span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span> Looking through the music folders...</div>
+        }
+        else if (_results.Count > 0)
+        {
+            <div class="list-group mt-2" role="listbox" aria-label="Albums found">
+                @foreach (var album in _results)
+                {
+                    <button type="button"
+                            role="option"
+                            aria-selected="@(_album?.Folder == album.Folder)"
+                            class="list-group-item list-group-item-action @(_album?.Folder == album.Folder ? "active" : null)"
+                            @onclick="() => OpenAsync(album)">
+                        <strong>@album.Name</strong>
+                        <span class="cell-note ms-1">@album.Artist</span>
+                    </button>
+                }
+            </div>
+        }
+        else if (_query.Trim().Length >= 2)
+        {
+            <div class="cell-note mt-2">No album folder has that in its name or its artist's.</div>
+        }
+    </div>
+</section>
+
+@if (_message is not null)
+{
+    <div class="alert @(_messageOk ? "alert-success" : "alert-warning")" role="status">
+        @_message
+        @foreach (var problem in _problems.Take(10))
+        {
+            <div class="cell-note">@problem</div>
+        }
+    </div>
+}
+
+@if (_album is not null)
+{
+    <section class="section">
+        <h2 class="section-title">@_album.Artist - @_album.Name</h2>
+        <p class="cell-note text-truncate" title="@_album.Folder">@_album.Folder</p>
+
+        @if (_loading)
+        {
+            <div class="panel p-3 cell-note"><span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span> Reading its tracks...</div>
+        }
+        else if (_rows.Count == 0)
+        {
+            <div class="panel p-3 cell-note">It has no tracks.</div>
+        }
+        else
+        {
+            <div class="panel p-3 mb-3">
+                <div class="row g-2">
+                    @AlbumField("Album", tags => tags.Album, (tags, value) => tags.Album = value)
+                    @AlbumField("Album artist", tags => tags.AlbumArtist, (tags, value) => tags.AlbumArtist = value)
+                    @AlbumField("Year", tags => tags.Year, (tags, value) => tags.Year = value)
+                    @AlbumField("Genre", tags => tags.Genre, (tags, value) => tags.Genre = value)
+                </div>
+                <div class="cell-note mt-2">These go on every track. "Differs" means the tracks don't agree; typing a value sets it on all of them.</div>
+            </div>
+
+            <div class="table-scroll">
+                <table class="table metadata-changes">
+                    <thead>
+                        <tr>
+                            <th style="width: 4.5rem">Disc</th>
+                            <th style="width: 4.5rem">Track</th>
+                            <th>Title</th>
+                            <th>Artist</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var row in _rows)
+                        {
+                            var locked = row.CantWrite is not null;
+
+                            <tr @key="row.Path" class="@(locked ? "row-disabled" : null)" title="@(row.CantWrite ?? System.IO.Path.GetFileName(row.Path))">
+                                <td data-label="Disc"><input class="form-control form-control-sm" type="number" min="1" disabled="@locked" value="@row.Tags.Disc" @onchange="e => row.Tags.Disc = Number(e.Value)" aria-label="Disc" /></td>
+                                <td data-label="Track"><input class="form-control form-control-sm" type="number" min="1" disabled="@locked" value="@row.Tags.Track" @onchange="e => row.Tags.Track = Number(e.Value)" aria-label="Track number" /></td>
+                                <td data-label="Title">
+                                    <input class="form-control form-control-sm" disabled="@locked" value="@row.Tags.Title" @onchange="e => row.Tags.Title = e.Value?.ToString()" aria-label="Title" />
+                                    @if (locked)
+                                    {
+                                        <span class="cell-note status-warn">@row.CantWrite</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="cell-note">@System.IO.Path.GetFileName(row.Path)</span>
+                                    }
+                                </td>
+                                <td data-label="Artist"><input class="form-control form-control-sm" disabled="@locked" value="@row.Tags.Artist" @onchange="e => row.Tags.Artist = e.Value?.ToString()" aria-label="Artist" /></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+
+            <div class="d-flex flex-wrap gap-2 align-items-center mt-2">
+                <button type="button" class="btn btn-primary" disabled="@(_saving || Changed == 0)" @onclick="SaveAsync">
+                    @(_saving ? "Saving..." : Changed == 0 ? "Nothing changed" : $"Save {Changed} track{(Changed == 1 ? "" : "s")}")
+                </button>
+                <button type="button" class="btn btn-secondary" disabled="@(_saving || Changed == 0)" @onclick="() => OpenAsync(_album)">Discard changes</button>
+                <span class="cell-note">Only what you changed is written. Seeding tracks are left alone.</span>
+            </div>
+        }
+    </section>
+}
+
+@if (Editor.Undos.Count > 0)
+{
+    <section class="section">
+        <details>
+            <summary class="section-title d-inline">Recent saves</summary>
+            <ul class="metadata-locked mt-2">
+                @foreach (var undo in Editor.Undos.Take(15))
+                {
+                    <li @key="undo.Id">
+                        <span>@undo.Name</span>
+                        <span class="cell-note">· @undo.Tracks.Count track@(undo.Tracks.Count == 1 ? "" : "s") · @undo.SavedUtc.ToLocalTime().ToString("g")</span>
+                        <button type="button" class="btn btn-link btn-sm" disabled="@_saving" @onclick="() => UndoAsync(undo)">Undo</button>
+                    </li>
+                }
+            </ul>
+        </details>
+    </section>
+}
+
+@code
+{
+    private sealed class Row(string path, MusicTags original, MusicTags tags, string? cantWrite)
+    {
+        public string Path { get; } = path;
+        public MusicTags Original { get; } = original;
+        public MusicTags Tags { get; } = tags;
+        public string? CantWrite { get; } = cantWrite;
+    }
+
+    private string _query = string.Empty;
+    private List<MusicEditorAlbum> _results = [];
+    private MusicEditorAlbum? _album;
+    private List<Row> _rows = [];
+    private bool _searching;
+    private bool _loading;
+    private bool _saving;
+    private string? _message;
+    private bool _messageOk;
+    private List<string> _problems = [];
+    private CancellationTokenSource? _typing;
+
+    private int Changed => _rows.Count(row => row.CantWrite is null && MusicEditorService.Differs(row.Original, row.Tags) != MusicTagParts.None);
+
+    private RenderFragment AlbumField(string label, Func<MusicTags, string?> get, Action<MusicTags, string?> set) => __builder =>
+    {
+        var writable = _rows.Where(row => row.CantWrite is null).ToList();
+        var values = writable.Select(row => get(row.Tags)?.Trim() ?? string.Empty).Distinct(StringComparer.Ordinal).ToList();
+        var id = $"album-{label.Replace(" ", "-").ToLowerInvariant()}";
+
+        <div class="col-12 col-md-6 col-lg-3">
+            <label class="form-label cell-note mb-1" for="@id">@label</label>
+            <input id="@id"
+                   class="form-control form-control-sm"
+                   disabled="@(writable.Count == 0)"
+                   value="@(values.Count == 1 ? values[0] : string.Empty)"
+                   placeholder="@(values.Count > 1 ? "Differs" : null)"
+                   @onchange="e => { foreach (var row in writable) set(row.Tags, e.Value?.ToString()); }" />
+        </div>
+    };
+
+    private static int? Number(object? value) =>
+        int.TryParse(value?.ToString(), out var number) && number > 0 ? number : null;
+
+    private async Task SearchAsync(ChangeEventArgs e)
+    {
+        _query = e.Value?.ToString() ?? string.Empty;
+
+        // Wait for a pause in typing.
+        _typing?.Cancel();
+        var typing = _typing = new CancellationTokenSource();
+
+        try
+        {
+            await Task.Delay(250, typing.Token);
+        }
+        catch (TaskCanceledException)
+        {
+            return;
+        }
+
+        if (_query.Trim().Length < 2)
+        {
+            _results = [];
+
+            return;
+        }
+
+        _searching = true;
+        StateHasChanged();
+
+        try
+        {
+            _results = (await Editor.SearchAsync(_query)).ToList();
+        }
+        finally
+        {
+            _searching = false;
+        }
+    }
+
+    private async Task OpenAsync(MusicEditorAlbum album)
+    {
+        _album = album;
+        _message = null;
+        _problems = [];
+        _rows = [];
+        _loading = true;
+
+        try
+        {
+            _rows = (await Editor.ReadAsync(album.Folder)).Select(track => new Row(track.Path, track.Tags, track.Tags.Copy(), track.CantWrite)).ToList();
+        }
+        catch (InvalidOperationException exception)
+        {
+            _messageOk = false;
+            _message = exception.Message;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_album is null)
+        {
+            return;
+        }
+
+        _saving = true;
+
+        try
+        {
+            var edited =
+                _rows.Where(row => row.CantWrite is null && MusicEditorService.Differs(row.Original, row.Tags) != MusicTagParts.None)
+                    .Select(row => (row.Path, row.Tags))
+                    .ToList();
+
+            var problems = (await Editor.SaveAsync(_album.Folder, edited)).ToList();
+            var message = problems.Count == 0 ? $"Saved {edited.Count} track{(edited.Count == 1 ? "" : "s")} and told Jellyfin." : "Some tracks weren't saved:";
+
+            // Read back what's in the files now.
+            await OpenAsync(_album);
+            (_problems, _message, _messageOk) = (problems, message, problems.Count == 0);
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+
+    private async Task UndoAsync(MusicEditorUndo undo)
+    {
+        _saving = true;
+
+        try
+        {
+            _problems = (await Editor.UndoAsync(undo.Id)).ToList();
+            _messageOk = _problems.Count == 0;
+            _message = _problems.Count == 0 ? $"Put {undo.Name} back as it was." : "Some tracks couldn't be put back:";
+
+            if (_album?.Folder == undo.Folder)
+            {
+                var problems = _problems;
+                var message = _message;
+                await OpenAsync(_album);
+                (_problems, _message, _messageOk) = (problems, message, problems.Count == 0);
+            }
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+
+    private void Refresh()
+    {
+        Editor.Refresh();
+        _results = [];
+        _message = "The album list will be read again at the next search.";
+        _messageOk = true;
+    }
+}

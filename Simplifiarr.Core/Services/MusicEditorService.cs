@@ -1,0 +1,362 @@
+using Simplifiarr.Core.Models;
+using Simplifiarr.Core.Utilities;
+
+namespace Simplifiarr.Core.Services;
+
+/// <summary>An album folder found by a search: its artist folder and its own name.</summary>
+public sealed record MusicEditorAlbum(string Folder, string Artist, string Name);
+
+/// <summary>One track of the album being edited: its tags now, and whether it can be written.</summary>
+public sealed record MusicEditorTrack(string Path, MusicTags Tags, string? CantWrite);
+
+/// <summary>A save that can be put back: each track's tags before it.</summary>
+public sealed class MusicEditorUndo
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+
+    public DateTime SavedUtc { get; set; } = DateTime.UtcNow;
+
+    public string Folder { get; set; } = string.Empty;
+
+    public string Name { get; set; } = string.Empty;
+
+    public List<MetadataUndoTags> Tracks { get; set; } = [];
+}
+
+public interface IMusicEditorService
+{
+    /// <summary>Album folders whose name or artist has every word of <paramref name="text"/>, best first.</summary>
+    Task<IReadOnlyList<MusicEditorAlbum>> SearchAsync(string text, int most = 20);
+
+    /// <summary>The album's tracks and their tags, in album order.</summary>
+    Task<IReadOnlyList<MusicEditorTrack>> ReadAsync(string folder);
+
+    /// <summary>
+    /// Writes the edited tags: for each track, only the parts that differ
+    /// from what it has. Seeding tracks are left alone. Returns the problems.
+    /// </summary>
+    Task<IReadOnlyList<string>> SaveAsync(string folder, IReadOnlyList<(string Path, MusicTags Tags)> edited);
+
+    IReadOnlyList<MusicEditorUndo> Undos { get; }
+
+    Task<IReadOnlyList<string>> UndoAsync(string id);
+
+    /// <summary>Forgets the album list, so the next search walks the libraries again.</summary>
+    void Refresh();
+}
+
+/// <summary>
+/// Edit an album's tags by hand: find it by name, change any track's
+/// title, artist or number and the album's own tags, and save them into
+/// the files, the way the Metadata tab writes them.
+/// </summary>
+public sealed class MusicEditorService : IMusicEditorService
+{
+    private const int UndosKept = 50;
+
+    private readonly ISettingsService _settings;
+    private readonly IJellyfinClient? _jellyfin;
+    private readonly ITorrentClient? _torrents;
+    private readonly string _undoFile;
+    private readonly object _sync = new();
+
+    private List<MusicEditorAlbum>? _albums;
+    private List<MusicEditorUndo>? _undos;
+
+    public MusicEditorService(ISettingsService settings, IJellyfinClient? jellyfin = null, ITorrentClient? torrents = null, string? dataFolder = null)
+    {
+        _settings = settings;
+        _jellyfin = jellyfin;
+        _torrents = torrents;
+        _undoFile = Path.Combine(dataFolder ?? AppPaths.DataDirectory, "music-editor-undo.json");
+    }
+
+    public void Refresh()
+    {
+        lock (_sync)
+        {
+            _albums = null;
+        }
+    }
+
+    public async Task<IReadOnlyList<MusicEditorAlbum>> SearchAsync(string text, int most = 20)
+    {
+        var words = text.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(MusicAnalyzer.Key).Where(word => word.Length > 0).ToList();
+
+        if (words.Count == 0)
+        {
+            return [];
+        }
+
+        var albums = await AlbumsAsync();
+
+        return albums
+            .Select(album => (Album: album, Name: MusicAnalyzer.Key(album.Name), Artist: MusicAnalyzer.Key(album.Artist)))
+            .Where(entry => words.All(word => entry.Name.Contains(word, StringComparison.Ordinal) || entry.Artist.Contains(word, StringComparison.Ordinal)))
+            .OrderByDescending(entry => entry.Name.StartsWith(words[0], StringComparison.Ordinal) || entry.Artist.StartsWith(words[0], StringComparison.Ordinal))
+            .ThenBy(entry => entry.Album.Artist, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(entry => entry.Album.Name, StringComparer.OrdinalIgnoreCase)
+            .Take(most)
+            .Select(entry => entry.Album)
+            .ToList();
+    }
+
+    public async Task<IReadOnlyList<MusicEditorTrack>> ReadAsync(string folder)
+    {
+        if (!Directory.Exists(folder))
+        {
+            throw new InvalidOperationException("Its folder isn't there any more.");
+        }
+
+        var seeding = await SeedingCheck.CreateAsync(_torrents);
+
+        return await Task.Run(() =>
+            Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories)
+                .Where(file => MusicFormats.IsAudio(Path.GetExtension(file)))
+                .Select(file =>
+                {
+                    var tags = MusicTagReader.Read(file);
+                    var state = seeding.Check(file).State;
+
+                    var cantWrite =
+                        tags.Problem is { } problem ? problem
+                        : !MusicTagWriter.CanWrite(Path.GetExtension(file)) ? $"{Path.GetExtension(file)} files can't be written"
+                        : state == SeedState.Seeding ? "Seeding: changing it would break the torrent"
+                        : state == SeedState.Unknown ? "Hardlinked, and the torrent client couldn't be asked whether it's seeding"
+                        : null;
+
+                    return new MusicEditorTrack(file, tags, cantWrite);
+                })
+                .OrderBy(track => track.Tags.Disc ?? 1)
+                .ThenBy(track => track.Tags.Track ?? int.MaxValue)
+                .ThenBy(track => track.Path, StringComparer.OrdinalIgnoreCase)
+                .ToList());
+    }
+
+    public async Task<IReadOnlyList<string>> SaveAsync(string folder, IReadOnlyList<(string Path, MusicTags Tags)> edited)
+    {
+        var problems = new List<string>();
+        var seeding = await SeedingCheck.CreateAsync(_torrents);
+        var undo = new MusicEditorUndo { Folder = folder, Name = Path.GetFileName(folder) };
+
+        foreach (var (path, wanted) in edited)
+        {
+            var name = Path.GetFileName(path);
+
+            if (!PathContainment.IsPathUnderRoot(path, folder) || !File.Exists(path))
+            {
+                problems.Add($"{name} isn't in the album any more.");
+
+                continue;
+            }
+
+            // What it has now, in case something changed it since it was opened.
+            var now = MusicTagReader.Read(path);
+
+            if (now.Problem is not null)
+            {
+                problems.Add($"{name}: {now.Problem}.");
+
+                continue;
+            }
+
+            var parts = Differs(now, wanted);
+
+            if (parts == MusicTagParts.None)
+            {
+                continue;
+            }
+
+            var tags = now.Copy();
+            Take(tags, wanted, parts);
+
+            if (await MusicTagWriter.WriteAsync(path, tags, seeding, parts) is { } problem)
+            {
+                problems.Add($"{name}: {problem}");
+            }
+            else
+            {
+                undo.Tracks.Add(new MetadataUndoTags { Path = path, Parts = parts, Old = now });
+            }
+        }
+
+        if (undo.Tracks.Count > 0)
+        {
+            lock (_sync)
+            {
+                var undos = LoadUndos();
+                undos.Insert(0, undo);
+
+                if (undos.Count > UndosKept)
+                {
+                    undos.RemoveRange(UndosKept, undos.Count - UndosKept);
+                }
+
+                JsonFileStore.Save(_undoFile, undos, indented: true);
+            }
+
+            AppLog.Info($"Music editor: saved the tags of {undo.Tracks.Count} track(s) in {folder}.");
+            await TellJellyfinAsync(folder);
+        }
+
+        return problems;
+    }
+
+    public IReadOnlyList<MusicEditorUndo> Undos
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return LoadUndos().ToList();
+            }
+        }
+    }
+
+    public async Task<IReadOnlyList<string>> UndoAsync(string id)
+    {
+        MusicEditorUndo? undo;
+
+        lock (_sync)
+        {
+            undo = LoadUndos().FirstOrDefault(entry => entry.Id == id);
+        }
+
+        if (undo is null)
+        {
+            return ["That save isn't in the list any more."];
+        }
+
+        var problems = new List<string>();
+        var seeding = await SeedingCheck.CreateAsync(_torrents);
+
+        foreach (var track in undo.Tracks)
+        {
+            if (!File.Exists(track.Path))
+            {
+                problems.Add($"{Path.GetFileName(track.Path)} isn't there any more.");
+
+                continue;
+            }
+
+            if (await MusicTagWriter.WriteAsync(track.Path, track.Old, seeding, track.Parts) is { } problem)
+            {
+                problems.Add($"{Path.GetFileName(track.Path)}: {problem}");
+            }
+        }
+
+        if (problems.Count == 0)
+        {
+            lock (_sync)
+            {
+                var undos = LoadUndos();
+                undos.RemoveAll(entry => entry.Id == id);
+                JsonFileStore.Save(_undoFile, undos, indented: true);
+            }
+        }
+
+        await TellJellyfinAsync(undo.Folder);
+
+        return problems;
+    }
+
+    /// <summary>The tag parts that differ: blank and missing are the same.</summary>
+    public static MusicTagParts Differs(MusicTags now, MusicTags wanted)
+    {
+        static bool Same(string? one, string? other) =>
+            string.Equals(string.IsNullOrWhiteSpace(one) ? null : one.Trim(), string.IsNullOrWhiteSpace(other) ? null : other.Trim(), StringComparison.Ordinal);
+
+        var parts = MusicTagParts.None;
+
+        if (!Same(now.Title, wanted.Title)) parts |= MusicTagParts.Title;
+        if (!Same(now.Artist, wanted.Artist)) parts |= MusicTagParts.Artist;
+        if (!Same(now.AlbumArtist, wanted.AlbumArtist)) parts |= MusicTagParts.AlbumArtist;
+        if (!Same(now.Album, wanted.Album)) parts |= MusicTagParts.Album;
+        if (now.Track != wanted.Track) parts |= MusicTagParts.Track;
+        if (now.Disc != wanted.Disc) parts |= MusicTagParts.Disc;
+        if (!Same(now.Year, wanted.Year)) parts |= MusicTagParts.Year;
+        if (!Same(now.Genre, wanted.Genre)) parts |= MusicTagParts.Genre;
+
+        return parts;
+    }
+
+    private static void Take(MusicTags target, MusicTags source, MusicTagParts parts)
+    {
+        static string? Clean(string? text) => string.IsNullOrWhiteSpace(text) ? null : text.Trim();
+
+        if (parts.HasFlag(MusicTagParts.Title)) target.Title = Clean(source.Title);
+        if (parts.HasFlag(MusicTagParts.Artist)) target.Artist = Clean(source.Artist);
+        if (parts.HasFlag(MusicTagParts.AlbumArtist)) target.AlbumArtist = Clean(source.AlbumArtist);
+        if (parts.HasFlag(MusicTagParts.Album)) target.Album = Clean(source.Album);
+        if (parts.HasFlag(MusicTagParts.Track)) target.Track = source.Track;
+        if (parts.HasFlag(MusicTagParts.Disc)) target.Disc = source.Disc;
+        if (parts.HasFlag(MusicTagParts.Year)) target.Year = Clean(source.Year);
+        if (parts.HasFlag(MusicTagParts.Genre)) target.Genre = Clean(source.Genre);
+    }
+
+    private async Task<List<MusicEditorAlbum>> AlbumsAsync()
+    {
+        lock (_sync)
+        {
+            if (_albums is not null)
+            {
+                return _albums;
+            }
+        }
+
+        var settings = await _settings.GetSettingsAsync();
+        var roots = MusicCleanupService.LibraryRoots(settings);
+
+        var albums = await Task.Run(() =>
+            roots.Where(Directory.Exists)
+                .SelectMany(root =>
+                {
+                    try
+                    {
+                        return Directory.EnumerateFiles(root, "*", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.System })
+                            .Where(file => MusicFormats.IsAudio(Path.GetExtension(file)))
+                            .Select(file => Path.GetDirectoryName(file)!)
+                            // Disc folders ("CD1") belong to their album.
+                            .Select(MusicAnalyzer.AlbumFolder)
+                            .Where(folder => !string.Equals(Path.TrimEndingDirectorySeparator(folder), root, StringComparison.OrdinalIgnoreCase))
+                            .ToList();
+                    }
+                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                    {
+                        AppLog.Warn($"Music editor couldn't read {root}: {exception.Message}");
+
+                        return [];
+                    }
+                })
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Select(folder => new MusicEditorAlbum(folder, Path.GetFileName(Path.GetDirectoryName(folder)) ?? string.Empty, Path.GetFileName(folder)))
+                .ToList());
+
+        lock (_sync)
+        {
+            _albums = albums;
+        }
+
+        return albums;
+    }
+
+    private List<MusicEditorUndo> LoadUndos() =>
+        _undos ??= JsonFileStore.Load<List<MusicEditorUndo>>(_undoFile) ?? [];
+
+    private async Task TellJellyfinAsync(string folder)
+    {
+        if (_jellyfin is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await _jellyfin.FoldersChangedAsync([folder]);
+        }
+        catch (InvalidOperationException exception)
+        {
+            AppLog.Info($"Jellyfin wasn't told about {folder}: {exception.Message}");
+        }
+    }
+}

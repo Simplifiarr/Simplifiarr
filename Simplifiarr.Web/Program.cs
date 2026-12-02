@@ -151,6 +151,11 @@ builder.Services.AddSingleton<ICoverService>(services =>
         services.GetRequiredService<IHistoryService>(),
         $"Simplifiarr/{services.GetRequiredService<IUpdateService>().CurrentVersion} ( https://github.com/{UpdateService.Repository} )"));
 
+builder.Services.AddSingleton<IMusicEditorService>(services =>
+    new MusicEditorService(
+        services.GetRequiredService<ISettingsService>(),
+        services.GetRequiredService<IJellyfinClient>(),
+        services.GetRequiredService<ITorrentClient>()));
 builder.Services.AddHttpClient(nameof(MetadataFixerService));
 builder.Services.AddSingleton<IMetadataFixerService>(services =>
 {
