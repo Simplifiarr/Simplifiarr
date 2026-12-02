@@ -10,6 +10,14 @@ namespace Simplifiarr.Tests;
 public class BookPartsTests
 {
     [TestMethod]
+    public void A_fetched_covers_file_ends_in_its_extension_not_its_type()
+    {
+        Assert.AreEqual(".jpg", MetadataFixerService.PictureExtension("image/jpeg"));
+        Assert.AreEqual(".png", MetadataFixerService.PictureExtension("image/png"));
+        Assert.AreEqual(".webp", MetadataFixerService.PictureExtension("image/webp"));
+    }
+
+    [TestMethod]
     public void Calibres_list_is_read_past_its_plugins_chatter_and_an_unknown_author_is_none()
     {
         var output = """

@@ -1219,7 +1219,7 @@ public partial class MetadataFixerService : IMetadataFixerService
             try
             {
                 var (bytes, type) = await FetchPictureAsync(url);
-                var extension = type switch { "image/png" => ".png", "image/webp" => ".webp", _ => ".jpg" };
+                var extension = PictureExtension(type);
                 var name = change.Field == MetadataFields.Backdrop ? "fanart" : "poster";
 
                 var path =
@@ -1278,6 +1278,10 @@ public partial class MetadataFixerService : IMetadataFixerService
 
         return (undo, problems);
     }
+
+    /// <summary>The file extension (with its dot) for a picture's type, such as "image/jpeg".</summary>
+    public static string PictureExtension(string type) =>
+        type switch { "image/png" => ".png", "image/webp" => ".webp", _ => ".jpg" };
 
     private async Task<(byte[] Bytes, string Type)> FetchPictureAsync(string url)
     {
