@@ -125,4 +125,49 @@ public class JunkRulesTests
         Assert.IsFalse(JunkFileScannerService.NameMatches("movie.nfo.bak", "*.nfo"));
         Assert.IsFalse(JunkFileScannerService.NameMatches("anything", " "));
     }
+
+    [TestMethod]
+    public void A_release_nfo_is_junk_but_metadata_nfos_are_kept()
+    {
+        var folder = Directory.CreateTempSubdirectory("junk-nfo").FullName;
+
+        try
+        {
+            string Nfo(string name, string text)
+            {
+                var path = Path.Combine(folder, name);
+                System.IO.File.WriteAllText(path, text, new System.Text.UTF8Encoding(true));
+
+                return path;
+            }
+
+            var rules = new JunkRules();
+            var release = Nfo("Show.S01E01.nfo", "  ___  RELEASE GROUP  ___\r\n Video: x265 1080p\r\n Greets to all\r\n");
+            var episode = Nfo("Show S01E02.nfo", "<?xml version=\"1.0\"?>\n<episodedetails><title>Two</title></episodedetails>");
+            var link = Nfo("Film (2020).nfo", "https://www.imdb.com/title/tt0133093/");
+            var broken = Nfo("tvshow.nfo", "<tvshow><title>Show</title>");
+
+            Assert.AreEqual("Release notes .nfo (not metadata)", Why(release, rules));
+            Assert.IsNull(Why(episode, rules));
+            Assert.IsNull(Why(link, rules));
+            Assert.IsNull(Why(broken, rules));
+            Assert.IsNull(Why(Path.Combine(folder, "gone.nfo"), rules));
+            Assert.IsNull(Why(release, new JunkRules { ReleaseNfos = false }));
+
+            // Only the XML header line: empty, and the metadata writer may write over it.
+            var stub = Nfo("Show S01E03.nfo", "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>");
+            Assert.AreEqual("Empty .nfo (holds nothing)", Why(stub, rules));
+            Assert.IsTrue(Simplifiarr.Core.Services.Metadata.MovieNfoWriter.IsNfo(stub, "episodedetails"));
+            StringAssert.Contains(Simplifiarr.Core.Services.Metadata.MovieNfoWriter.Write(System.IO.File.ReadAllText(stub), [], "episodedetails"), "<episodedetails");
+
+            // A name with a stray control character (a garbled "ō") is still read.
+            var odd = Nfo("Show.S02E11.KÅ\u008D.No.Mono.nfo", "<?xml version=\"1.0\"?>\n<episodedetails><title>Eleven</title></episodedetails>");
+            Assert.IsTrue(Simplifiarr.Core.Services.Metadata.MovieNfoWriter.IsNfo(odd, "episodedetails"));
+            Assert.IsNull(Why(odd, rules));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
 }

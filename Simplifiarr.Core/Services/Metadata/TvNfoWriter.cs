@@ -40,7 +40,7 @@ public static class TvNfoWriter
 
         if (File.Exists(path) && !MovieNfoWriter.IsNfo(path, EpisodeRoot))
         {
-            problem = "There's already a .nfo with the episode's name that isn't metadata (a release's notes), so it was left alone.";
+            problem = "There's already a .nfo with the episode's name that isn't metadata (a release's notes), so it was left alone. Junk Cleanup can remove it.";
 
             return null;
         }

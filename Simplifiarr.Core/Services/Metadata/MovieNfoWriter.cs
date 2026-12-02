@@ -50,7 +50,7 @@ public static class MovieNfoWriter
             return movie;
         }
 
-        problem = "There's already a .nfo with the film's name that isn't metadata (a release's notes), so it was left alone.";
+        problem = "There's already a .nfo with the film's name that isn't metadata (a release's notes), so it was left alone. Junk Cleanup can remove it.";
 
         return null;
     }
@@ -83,18 +83,32 @@ public static class MovieNfoWriter
 
     public static bool IsMovieNfo(string path) => IsNfo(path, "movie");
 
-    /// <summary>An .nfo whose top element is this one ("movie", "tvshow", "episodedetails").</summary>
+    /// <summary>
+    /// An .nfo whose top element is this one ("movie", "tvshow",
+    /// "episodedetails"), or an empty one (nothing but the XML header line),
+    /// which holds nothing and can be written over.
+    /// </summary>
     public static bool IsNfo(string path, string root)
     {
         try
         {
-            return XDocument.Load(path).Root?.Name.LocalName == root;
+            // Read as a file, not a path: XDocument.Load(string) takes it as
+            // a URI and can't open names with odd characters in them.
+            var text = File.ReadAllText(path);
+
+            return IsEmpty(text) || XDocument.Parse(text).Root?.Name.LocalName == root;
         }
         catch (Exception exception) when (exception is XmlException or IOException or UnauthorizedAccessException)
         {
             return false;
         }
     }
+
+    /// <summary>An .nfo's text that holds no element at all: blank, or only the XML header line.</summary>
+    public static bool IsEmpty(string text) =>
+        System.Text.RegularExpressions.Regex.Replace(text, @"<\?xml[^>]*\?>", string.Empty)
+            .Trim('﻿', 'ï', '»', '¿', ' ', '\t', '\r', '\n', '\0')
+            .Length == 0;
 
     /// <summary>
     /// The .nfo's text with these fields set. <paramref name="existing"/>
@@ -110,7 +124,7 @@ public static class MovieNfoWriter
         IEnumerable<XElement>? whenNew = null)
     {
         var document =
-            existing is null
+            existing is null || IsEmpty(existing)
                 ? new XDocument(new XDeclaration("1.0", "utf-8", "yes"), new XElement(root, whenNew ?? []))
                 : XDocument.Parse(existing);
 

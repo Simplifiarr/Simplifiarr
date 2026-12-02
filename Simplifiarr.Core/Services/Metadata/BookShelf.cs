@@ -367,7 +367,7 @@ public static class Opf
     {
         try
         {
-            return File.Exists(path) ? Parse(XDocument.Load(path)) : null;
+            return File.Exists(path) ? Parse(XDocument.Parse(File.ReadAllText(path))) : null;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Xml.XmlException)
         {

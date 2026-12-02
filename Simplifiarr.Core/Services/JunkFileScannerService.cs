@@ -268,6 +268,11 @@ public class JunkFileScannerService
             return $"Junk file type ({extension})";
         }
 
+        if (rules.ReleaseNfos && extension == ".nfo" && NfoJunkReason(file.FullPath) is { } nfo)
+        {
+            return nfo;
+        }
+
         if (rules.UnrecognizedImages && ImageExtensions.Contains(extension))
         {
             var picture =
@@ -285,6 +290,68 @@ public class JunkFileScannerService
 
         return null;
     }
+
+    /// <summary>
+    /// Why an .nfo is junk: it's empty, or isn't metadata (players read XML ones, or one that
+    /// holds a link to the title's page: IMDb, TMDB, TVDB...). Anything else
+    /// is a release's notes. One that can't be read is left alone.
+    /// </summary>
+    public static string? NfoJunkReason(string path)
+    {
+        string text;
+
+        try
+        {
+            var info = new FileInfo(path);
+
+            // Release notes are small; something big is left alone.
+            if (!info.Exists || info.Length > 1024 * 1024)
+            {
+                return null;
+            }
+
+            text = File.ReadAllText(path, System.Text.Encoding.Latin1);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+
+        // Nothing in it but (at most) the XML header line.
+        if (Metadata.MovieNfoWriter.IsEmpty(text))
+        {
+            return "Empty .nfo (holds nothing)";
+        }
+
+        // A UTF-8 byte order mark, read as Latin-1.
+        var xml = text.TrimStart('ï', '»', '¿', '﻿');
+
+        if (xml.TrimStart().StartsWith('<'))
+        {
+            try
+            {
+                System.Xml.Linq.XDocument.Parse(xml);
+
+                return null;
+            }
+            catch (System.Xml.XmlException)
+            {
+                // Not well-formed, but XML all the same: a player may still read it.
+                return System.Text.RegularExpressions.Regex.IsMatch(text, @"<(movie|tvshow|episodedetails|musicvideo|album|artist|season)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase)
+                    ? null
+                    : ReleaseNotes;
+            }
+        }
+
+        return System.Text.RegularExpressions.Regex.IsMatch(
+            text,
+            @"(imdb\.com/title/|themoviedb\.org/|thetvdb\.com/|anidb\.net/|musicbrainz\.org/)",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase)
+            ? null
+            : ReleaseNotes;
+    }
+
+    private const string ReleaseNotes = "Release notes .nfo (not metadata)";
 
     /// <summary>A file name against a pattern where * is any text and ? any one character.</summary>
     public static bool NameMatches(

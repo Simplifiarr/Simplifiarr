@@ -29,6 +29,10 @@
             <label class="form-check-label" for="junk-sample-folders">Everything inside a release's Sample folder</label>
         </div>
         <div class="form-check">
+            <input id="junk-release-nfos" class="form-check-input" type="checkbox" checked="@_rules.ReleaseNfos" @onchange="e => ChangeAsync(() => _rules.ReleaseNfos = e.Value is true)" />
+            <label class="form-check-label" for="junk-release-nfos"><code>.nfo</code> files that aren't metadata: a release's notes (text or ASCII art), or empty ones</label>
+        </div>
+        <div class="form-check">
             <input id="junk-images" class="form-check-input" type="checkbox" checked="@_rules.UnrecognizedImages" @onchange="e => ChangeAsync(() => _rules.UnrecognizedImages = e.Value is true)" />
             <label class="form-check-label" for="junk-images">Images that aren't pictures you keep (like <code>screen1.jpg</code> or a tracker's banner)</label>
         </div>

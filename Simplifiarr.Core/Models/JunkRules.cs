@@ -26,6 +26,13 @@ public class JunkRules
     /// <summary>Anything inside a release's Sample folder.</summary>
     public bool SampleFolderLeftovers { get; set; } = true;
 
+    /// <summary>
+    /// A .nfo that's a release's notes (text or ASCII art) rather than the
+    /// metadata Jellyfin, Plex and Kodi read: those are XML, or a link to the
+    /// title's page.
+    /// </summary>
+    public bool ReleaseNfos { get; set; } = true;
+
     /// <summary>File types that are always junk, such as ".sfv".</summary>
     public List<string> Extensions { get; set; } = [.. DefaultExtensions];
 
