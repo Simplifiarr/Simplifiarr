@@ -351,6 +351,29 @@ public class MetadataTvSourceTests
         Assert.AreEqual(MetadataMatch.Unsure, review.Match);
         Assert.AreEqual("A town.", review.Changes.Single(change => change.Field == MetadataFields.Plot).New.Single());
     }
+
+    [TestMethod]
+    public void A_network_is_added_to_the_studios_never_replacing_them()
+    {
+        MetadataReview Plan(params string[] now) =>
+            MetadataPlanner.Plan(
+                new MetadataItem
+                {
+                    Id = "1", Kind = MetadataKind.Tv, Name = "Harbour Lights", Path = @"X:\TV\Harbour Lights", Level = MetadataLevel.Series,
+                    Current = new() { [MetadataFields.Studios] = [..now] }
+                },
+                new MetadataKindRules { Overwrite = true },
+                MetadataFields.Series,
+                ["TVDB"],
+                [new MetadataFound { Source = "TVDB", Match = MetadataMatch.Exact, Values = new() { [MetadataFields.Studios] = ["Harbour TV"] } }]);
+
+        // Already there, among production companies: nothing to change.
+        Assert.IsFalse(Plan("Harbour TV", "Tide Productions", "Lighthouse Studios").Changes.Any(change => change.Field == MetadataFields.Studios));
+
+        // Missing: added, and the companies stay.
+        var change = Plan("Tide Productions").Changes.Single(change => change.Field == MetadataFields.Studios);
+        CollectionAssert.AreEqual(new[] { "Tide Productions", "Harbour TV" }, change.New.ToArray());
+    }
 }
 
 [TestClass]

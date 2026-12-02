@@ -82,7 +82,7 @@ public static class MetadataFields
         new(Year, "Year"),
         new(Plot, "Plot"),
         new(Genres, "Genres", IsList: true),
-        new(Studios, "Networks", IsList: true),
+        new(Studios, "Networks and studios", IsList: true),
         new(ContentRating, "Age rating"),
         new(Rating, "Rating"),
         new(Cast, "Cast", IsList: true),

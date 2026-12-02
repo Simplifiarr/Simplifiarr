@@ -75,6 +75,13 @@ public static partial class MetadataPlanner
                 {
                     value = MergeIds(now, value, rules.Overwrite);
                 }
+                else if (field.Key == MetadataFields.Studios)
+                {
+                    // The server keeps networks and production companies in
+                    // one list, and a source gives only some of them (TVDB
+                    // just the network): add what's missing, never drop any.
+                    value = Clean(now).Concat(value).DistinctBy(Normal).ToList();
+                }
 
                 if (!Same(field, now, value))
                 {
