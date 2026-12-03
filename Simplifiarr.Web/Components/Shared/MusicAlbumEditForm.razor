@@ -235,7 +235,12 @@
 
             try
             {
-                again = await Fixer.RecheckAsync(MetadataKind.Music, Folder, null);
+                again = await Fixer.RecheckAsync(MetadataKind.Music, Folder, null, edited: true);
+
+                if (MetadataFixerService.StillNotFound(again))
+                {
+                    _message += " It still isn't found, so it's left as you made it: it won't be listed again until its tracks change.";
+                }
             }
             catch (Exception exception) when (exception is InvalidOperationException or HttpRequestException or TaskCanceledException or IOException)
             {

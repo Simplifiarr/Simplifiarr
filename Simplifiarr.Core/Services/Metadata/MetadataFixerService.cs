@@ -33,6 +33,9 @@ public sealed class MetadataScanState
 
     /// <summary>What going back to MusicBrainz after the check couldn't finish.</summary>
     public string? CatchUpNote { get; set; }
+
+    /// <summary>Left off the list: decided about before, and unchanged since.</summary>
+    public int Decided { get; set; }
 }
 
 /// <summary>One item to apply, and which of its changes.</summary>
@@ -65,7 +68,13 @@ public interface IMetadataFixerService
     Task ScanAsync(MetadataKind kind, CancellationToken cancellationToken = default);
 
     /// <summary>Looks one item up again, by an id someone picked when given.</summary>
-    Task<MetadataReview> RecheckAsync(MetadataKind kind, string itemId, string? chosenId);
+    Task<MetadataReview> RecheckAsync(MetadataKind kind, string itemId, string? chosenId, bool edited = false);
+
+    /// <summary>What was decided about a tab's items, newest first.</summary>
+    IReadOnlyList<MetadataDecision> Decisions(MetadataKind kind);
+
+    /// <summary>Forgets a decision: the next check may offer it again.</summary>
+    void Forget(MetadataKind kind, string decisionId);
 
     /// <summary>
     /// Says whether an album's track, lined up with the release by its
@@ -144,6 +153,7 @@ public partial class MetadataFixerService : IMetadataFixerService
     private readonly ConcurrentDictionary<MetadataKind, MetadataScanState> _states = new();
     private readonly SemaphoreSlim _storeLock = new(1, 1);
     private readonly object _undoSync = new();
+    private readonly MetadataDecisions _decisions;
 
     // Read from disk once, then kept: the page asks for it on every update.
     private List<MetadataUndo>? _undos;
@@ -179,6 +189,7 @@ public partial class MetadataFixerService : IMetadataFixerService
         _undoFile = Path.Combine(folder, "metadata-undo.json");
         _undoFolder = Path.Combine(folder, "metadata-undo");
         _resultsFolder = folder;
+        _decisions = new MetadataDecisions(folder);
 
         LoadResults();
     }
@@ -225,6 +236,7 @@ public partial class MetadataFixerService : IMetadataFixerService
                 Error = state.Error,
                 FinishedUtc = state.FinishedUtc,
                 CatchUpNote = state.CatchUpNote,
+                Decided = state.Decided,
                 Reviews = [.. state.Reviews]
             };
         }
@@ -270,6 +282,7 @@ public partial class MetadataFixerService : IMetadataFixerService
         state.Total = 0;
         state.Complete = 0;
         state.Seeding = 0;
+        state.Decided = 0;
         state.Status = null;
         state.Reviews = [];
         Changed?.Invoke();
@@ -299,7 +312,7 @@ public partial class MetadataFixerService : IMetadataFixerService
             {
                 var (albums, later) = await ScanMusicAsync(state, settings, rules, locked, cancellationToken);
 
-                state.Reviews = albums;
+                state.Reviews = Screened(kind, albums, state);
                 state.FinishedUtc = DateTime.UtcNow;
 
                 // MusicBrainz is asked again for what it didn't answer, after the check, so its results can be used meanwhile.
@@ -310,7 +323,7 @@ public partial class MetadataFixerService : IMetadataFixerService
 
             if (kind == MetadataKind.Books)
             {
-                state.Reviews = await ScanBooksAsync(state, settings, rules, locked, sources, cancellationToken);
+                state.Reviews = Screened(kind, await ScanBooksAsync(state, settings, rules, locked, sources, cancellationToken), state);
                 state.FinishedUtc = DateTime.UtcNow;
 
                 return;
@@ -419,13 +432,14 @@ public partial class MetadataFixerService : IMetadataFixerService
                 }
             });
 
-            state.Reviews =
+            state.Reviews = Screened(
+                kind,
                 reviews
                     .OrderBy(review => review.Match)
                     .ThenBy(review => review.Item.Level == MetadataLevel.Episode ? review.Item.SeriesName : review.Item.Name, StringComparer.OrdinalIgnoreCase)
                     .ThenBy(review => review.Item.Season)
-                    .ThenBy(review => review.Item.Episode)
-                    .ToList();
+                    .ThenBy(review => review.Item.Episode),
+                state);
 
             state.FinishedUtc = DateTime.UtcNow;
         }
@@ -835,11 +849,29 @@ public partial class MetadataFixerService : IMetadataFixerService
         return await RecheckAsync(MetadataKind.Tv, review.Item.Id, null);
     }
 
-    public async Task<MetadataReview> RecheckAsync(MetadataKind kind, string itemId, string? chosenId)
+    public async Task<MetadataReview> RecheckAsync(MetadataKind kind, string itemId, string? chosenId, bool edited = false)
     {
         try
         {
-            return await RecheckOneAsync(kind, itemId, chosenId);
+            var review = await RecheckOneAsync(kind, itemId, chosenId);
+
+            // Edited by hand and still not found: it's yours now, and isn't
+            // listed again until its files change.
+            if (edited && StillNotFound(review))
+            {
+                _decisions.RecordItem(kind, review, MetadataDecisionKind.Edited);
+
+                var state = State(kind);
+
+                lock (state)
+                {
+                    state.Reviews.RemoveAll(existing => existing.Item.Id == itemId);
+                }
+
+                Changed?.Invoke();
+            }
+
+            return review;
         }
         finally
         {
@@ -930,20 +962,25 @@ public partial class MetadataFixerService : IMetadataFixerService
         lock (state)
         {
             var index = state.Reviews.FindIndex(existing => existing.Item.Id == itemId);
+            var kept = _decisions.Screen(kind, review);
 
-            if (index >= 0)
+            if (index >= 0 && kept is not null)
             {
-                state.Reviews[index] = review;
+                state.Reviews[index] = kept;
             }
-            else
+            else if (index >= 0)
             {
-                state.Reviews.Add(review);
+                state.Reviews.RemoveAt(index);
+            }
+            else if (kept is not null)
+            {
+                state.Reviews.Add(kept);
             }
 
             if (item.Level == MetadataLevel.Series && review.Match != MetadataMatch.None)
             {
                 state.Reviews.RemoveAll(existing => existing.Item.Level == MetadataLevel.Episode && existing.Item.SeriesId == itemId);
-                state.Reviews.AddRange(episodes);
+                state.Reviews.AddRange(episodes.Select(episode => _decisions.Screen(kind, episode)).OfType<MetadataReview>());
             }
         }
 
@@ -1123,6 +1160,13 @@ public partial class MetadataFixerService : IMetadataFixerService
             if (itemProblems.Count == 0)
             {
                 fixedCount++;
+
+                // Remembered: offered again, it didn't stick. What was left
+                // unticked was said no to.
+                foreach (var change in review.Changes)
+                {
+                    _decisions.Record(kind, review.Item, change, fields.Contains(change.Field) ? MetadataDecisionKind.Applied : MetadataDecisionKind.Declined);
+                }
             }
 
             await _history.AddRecordAsync(
@@ -1504,6 +1548,40 @@ public partial class MetadataFixerService : IMetadataFixerService
         return document.RootElement.TryGetProperty("BackdropImageTags", out var tags) && tags.ValueKind == System.Text.Json.JsonValueKind.Array
             ? Math.Max(0, tags.GetArrayLength() - 1)
             : 0;
+    }
+
+    public IReadOnlyList<MetadataDecision> Decisions(MetadataKind kind) =>
+        _decisions.For(kind);
+
+    public void Forget(MetadataKind kind, string decisionId)
+    {
+        if (_decisions.Forget(decisionId))
+        {
+            Changed?.Invoke();
+        }
+    }
+
+    /// <summary>The reviews still worth offering; the rest are counted as decided.</summary>
+    private List<MetadataReview> Screened(MetadataKind kind, IEnumerable<MetadataReview> reviews, MetadataScanState state)
+    {
+        var kept = new List<MetadataReview>();
+
+        foreach (var review in reviews)
+        {
+            if (_decisions.Screen(kind, review) is { } left)
+            {
+                kept.Add(left);
+            }
+            else
+            {
+                lock (state)
+                {
+                    state.Decided++;
+                }
+            }
+        }
+
+        return kept;
     }
 
     public IReadOnlyList<string> Locked(MetadataKind kind) =>

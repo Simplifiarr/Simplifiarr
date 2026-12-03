@@ -315,8 +315,43 @@ public static partial class MetadataPlanner
     private static List<string> Clean(IReadOnlyList<string>? values) =>
         values?.Select(value => value?.Trim() ?? string.Empty).Where(value => value.Length > 0).ToList() ?? [];
 
-    private static string Normal(string value) =>
-        Spaces().Replace(value, " ").Trim().ToLowerInvariant();
+    /// <summary>
+    /// A value as it's compared: case, spacing, curly quotes, long dashes and
+    /// invisible characters don't count.
+    /// </summary>
+    public static string Normal(string value)
+    {
+        var builder = new System.Text.StringBuilder(value.Length);
+
+        foreach (var character in value)
+        {
+            switch (character)
+            {
+                case '‘' or '’' or '‛' or '′' or '`' or '´':
+                    builder.Append('\'');
+                    break;
+                case '“' or '”' or '‟' or '″':
+                    builder.Append('"');
+                    break;
+                case '‐' or '‑' or '‒' or '–' or '—' or '−':
+                    builder.Append('-');
+                    break;
+                case '…':
+                    builder.Append("...");
+                    break;
+                case ' ' or ' ' or ' ':
+                    builder.Append(' ');
+                    break;
+                case '​' or '‌' or '‍' or '﻿':
+                    break;
+                default:
+                    builder.Append(character);
+                    break;
+            }
+        }
+
+        return Spaces().Replace(builder.ToString(), " ").Trim().ToLowerInvariant();
+    }
 
     private static string Rounded(IReadOnlyList<string> values) =>
         values.FirstOrDefault() is { } text &&

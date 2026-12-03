@@ -197,6 +197,10 @@ else if (_settings is not null)
                     {
                         <text> · @Count(state.Seeding, "album") seeding, left alone</text>
                     }
+                    @if (state.Decided > 0)
+                    {
+                        <text> · @state.Decided already decided</text>
+                    }
                     <span class="cell-note">· checked @finished.ToLocalTime().ToString("h:mm tt")</span>
                 </span>
                 @if (state.MusicBrainzLeft > 0)
@@ -442,6 +446,42 @@ else if (_settings is not null)
         </section>
     }
 
+    var decided = Fixer.Decisions(_kind).Where(decision => decision.What != MetadataDecisionKind.Applied).ToList();
+
+    @if (decided.Count > 0)
+    {
+        <section class="section">
+            <h2 class="section-title">Decided</h2>
+            <p class="cell-note">Not offered again until their files change. Ask again to have the next check offer it.</p>
+            <div class="table-scroll">
+                <table class="table">
+                    <tbody>
+                        @foreach (var decision in decided.Take(_decidedShown))
+                        {
+                            <tr @key="decision.Id">
+                                <td>
+                                    <div class="file-name">@decision.Name</div>
+                                    <div class="cell-note">
+                                        @(decision.Field.Length > 0 ? MetadataFixerService.Label(_kind, decision.Field) : "The whole item")@(decision.Summary.Length > 0 ? $": {decision.Summary}" : null)
+                                    </div>
+                                </td>
+                                <td class="cell-note">@DecisionText(decision.What)</td>
+                                <td class="cell-note">@decision.WhenUtc.ToLocalTime().ToString("MMM d, h:mm tt")</td>
+                                <td class="text-end">
+                                    <button type="button" class="btn btn-link btn-sm" @onclick="() => Fixer.Forget(_kind, decision.Id)">Ask again</button>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            @if (decided.Count > _decidedShown)
+            {
+                <button type="button" class="btn btn-link btn-sm" @onclick="() => _decidedShown += 20">Show more</button>
+            }
+        </section>
+    }
+
     @if (locked.Count > 0)
     {
         <section class="section">
@@ -463,6 +503,17 @@ else if (_settings is not null)
 @code
 {
     private const int PageSize = 50;
+
+    private int _decidedShown = 20;
+
+    private static string DecisionText(MetadataDecisionKind what) =>
+        what switch
+        {
+            MetadataDecisionKind.Declined => "Left unticked",
+            MetadataDecisionKind.DidntStick => "Applied, but didn't stick",
+            MetadataDecisionKind.Edited => "Edited by hand, still not found",
+            _ => "Applied"
+        };
 
     private static readonly (MetadataKind Kind, string Key, string Label)[] Tabs =
     [

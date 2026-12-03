@@ -286,7 +286,15 @@ public partial class MetadataFixerService
                         switch (lookup.Outcome)
                         {
                             case MusicOutcome.Listed when lookup.Review is not null:
-                                state.Reviews.Add(lookup.Review);
+                                if (_decisions.Screen(MetadataKind.Music, lookup.Review) is { } kept)
+                                {
+                                    state.Reviews.Add(kept);
+                                }
+                                else
+                                {
+                                    state.Decided++;
+                                }
+
                                 break;
                             case MusicOutcome.Complete:
                                 state.Complete++;
@@ -637,9 +645,9 @@ public partial class MetadataFixerService
         {
             state.Reviews.RemoveAll(existing => existing.Item.Id == folder);
 
-            if (outcome == MusicOutcome.Listed)
+            if (outcome == MusicOutcome.Listed && _decisions.Screen(MetadataKind.Music, review) is { } kept)
             {
-                state.Reviews.Add(review);
+                state.Reviews.Add(kept);
             }
         }
 

@@ -306,6 +306,28 @@ public class BookFixerTests : TempFolderTest
     }
 
     [TestMethod]
+    public async Task What_was_left_unticked_isnt_offered_by_the_next_check()
+    {
+        var (library, calibre) = CalibreLibrary();
+        var (fixer, _) = Fixer(library, calibre);
+
+        await fixer.ScanAsync(MetadataKind.Books);
+
+        var review = fixer.State(MetadataKind.Books).Reviews.Single();
+        var applied = review.Changes.Select(change => change.Field).Where(field => field != MetadataFields.Plot).ToList();
+
+        Assert.AreEqual(1, (await fixer.ApplyAsync(MetadataKind.Books, [new MetadataApply(review, applied)])).Fixed);
+
+        await fixer.ScanAsync(MetadataKind.Books);
+
+        var state = fixer.State(MetadataKind.Books);
+
+        Assert.IsEmpty(state.Reviews, "Its description was said no to.");
+        Assert.AreEqual(1, state.Decided);
+        Assert.AreEqual(MetadataFields.Plot, fixer.Decisions(MetadataKind.Books).Single(decision => decision.What == MetadataDecisionKind.Declined).Field);
+    }
+
+    [TestMethod]
     public async Task A_Calibre_books_missing_details_are_found_applied_through_Calibre_and_undone()
     {
         var (library, calibre) = CalibreLibrary();

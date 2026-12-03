@@ -102,7 +102,12 @@ public partial class MetadataFixerService
 
         try
         {
-            again = await RecheckAsync(kind, item.Id, null);
+            again = await RecheckAsync(kind, item.Id, null, edited: true);
+
+            if (StillNotFound(again))
+            {
+                message += " It still isn't found, so it's left as you made it: it won't be listed again until its files change.";
+            }
         }
         catch (Exception exception) when (exception is InvalidOperationException or HttpRequestException or TaskCanceledException or IOException)
         {
@@ -111,6 +116,10 @@ public partial class MetadataFixerService
 
         return new MetadataEditResult(saved, message, again);
     }
+
+    /// <summary>Nothing safe to offer for it: not found, or a match that needs a look.</summary>
+    public static bool StillNotFound(MetadataReview? review) =>
+        review is { Changes.Count: 0, Film: null } && (review.Match == MetadataMatch.None || review.Problem is not null);
 
     public async Task<bool> LockByIdAsync(MetadataKind kind, string itemId)
     {

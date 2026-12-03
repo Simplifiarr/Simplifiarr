@@ -94,9 +94,10 @@ public partial class MetadataFixerService
         {
             state.Reviews.RemoveAll(existing => existing.Item.Id == path);
 
-            if (review.Changes.Count > 0 || review.Match == MetadataMatch.None || review.Problem is not null)
+            if ((review.Changes.Count > 0 || review.Match == MetadataMatch.None || review.Problem is not null) &&
+                _decisions.Screen(MetadataKind.Books, review) is { } kept)
             {
-                state.Reviews.Add(review);
+                state.Reviews.Add(kept);
             }
         }
 
