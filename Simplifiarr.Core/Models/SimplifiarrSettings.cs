@@ -115,6 +115,9 @@ public class SimplifiarrSettings
     /// </summary>
     public bool OmdbPosterApi { get; set; }
 
+    /// <summary>"Don't show again" was ticked on Metadata's work-in-progress notice.</summary>
+    public bool MetadataNoticeHidden { get; set; }
+
     /// <summary>Lidarr, so moving an artist's folder tells Lidarr where it went.</summary>
     public string LidarrUrl { get; set; } =
         string.Empty;
