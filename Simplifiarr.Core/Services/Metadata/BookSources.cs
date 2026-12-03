@@ -141,14 +141,36 @@ public abstract partial class BookSource : IMetadataSource
         var theirAuthors = authors.ToList();
         var ourAuthors = item.Get(MetadataFields.Authors);
 
-        if (!SameTitle(ours, title))
+        var sameAuthor = ourAuthors.Count > 0 && ourAuthors.Any(author => theirAuthors.Any(their => SamePerson(author, their)));
+
+        if (SameTitle(ours, title))
         {
-            return MetadataMatch.None;
+            return sameAuthor ? MetadataMatch.Exact : MetadataMatch.Unsure;
         }
 
-        return ourAuthors.Count > 0 && ourAuthors.Any(author => theirAuthors.Any(their => SamePerson(author, their)))
-            ? MetadataMatch.Exact
-            : MetadataMatch.Unsure;
+        // By the same author, a title that's ours with more after it (a
+        // subtitle without its colon) is likely it, but worth a look.
+        return sameAuthor && StartsTheOther(ours, title) ? MetadataMatch.Unsure : MetadataMatch.None;
+    }
+
+    /// <summary>
+    /// One title's words are the first words of the other's, two words or
+    /// more: "Fitness for Geeks" and "Fitness For Geeks Real Science...".
+    /// </summary>
+    public static bool StartsTheOther(string one, string other)
+    {
+        var a = Words(one);
+        var b = Words(other);
+        var (shorter, longer) = a.Count <= b.Count ? (a, b) : (b, a);
+
+        return shorter.Count >= 2 && shorter.Count < longer.Count && shorter.SequenceEqual(longer.Take(shorter.Count));
+
+        static List<string> Words(string title) =>
+            Regex.Split(Brackets().Replace(title, string.Empty), @"[\s\-:;,./]+")
+                .Select(MusicAnalyzer.Key)
+                .Where(word => word.Length > 0)
+                .SkipWhile(word => word is "the" or "a" or "an")
+                .ToList();
     }
 
     /// <summary>
@@ -163,7 +185,33 @@ public abstract partial class BookSource : IMetadataSource
         var b = MusicAnalyzer.Key(Brackets().Replace(other, string.Empty));
 
         return a.Length > 0 && b.Length > 0 &&
-               (a == b || TitleForms(one).Any(form => MusicAnalyzer.Key(form) == b) || TitleForms(other).Any(form => MusicAnalyzer.Key(form) == a));
+               (a == b ||
+                TitleForms(one).Any(form => MusicAnalyzer.Key(form) == b) ||
+                TitleForms(other).Any(form => MusicAnalyzer.Key(form) == a) ||
+                Tails(one).Intersect(Tails(other)).Any());
+    }
+
+    /// <summary>
+    /// A title without a series in front, each way it can be written:
+    /// "Series - 031 - Title" and "Series Name - Title" share "Title".
+    /// What's before a colon isn't one: that's a series both may share.
+    /// </summary>
+    private static IEnumerable<string> Tails(string title)
+    {
+        var whole = Brackets().Replace(title, string.Empty).Trim();
+        var tails = new List<string>();
+
+        if (whole.Contains(" - ", StringComparison.Ordinal))
+        {
+            tails.Add(whole[(whole.LastIndexOf(" - ", StringComparison.Ordinal) + 3)..]);
+        }
+
+        if (whole.Contains(':'))
+        {
+            tails.Add(whole[(whole.LastIndexOf(':') + 1)..]);
+        }
+
+        return tails.Select(MusicAnalyzer.Key).Where(key => key.Length > 2);
     }
 
     /// <summary>
@@ -441,9 +489,22 @@ public sealed class OpenLibrarySource(HttpClient http, string? cacheFolder = nul
 
         if (chosenId is null)
         {
+            var forms = TitleForms(title).Take(4).ToList();
+
             queries.AddRange(
-                TitleForms(title).Take(4).Select(form =>
+                forms.Select(form =>
                     ($"title={Uri.EscapeDataString(form)}" + (author is null ? string.Empty : $"&author={Uri.EscapeDataString(author)}"), false)));
+
+            // Not found that way: any of its words, and the author's surname,
+            // which finds titles listed a little differently ("The Guide" as
+            // "Guide") and authors written another way; then the title alone.
+            if (author is not null)
+            {
+                var surname = author.Contains(',') ? author.Split(',')[0] : author.Split(' ', StringSplitOptions.RemoveEmptyEntries).LastOrDefault() ?? author;
+
+                queries.AddRange(forms.Take(2).Select(form => ($"q={Uri.EscapeDataString($"{form} {surname}")}", false)));
+                queries.Add(($"title={Uri.EscapeDataString(forms.FirstOrDefault() ?? title)}", false));
+            }
         }
 
         JsonDocument? search = null;

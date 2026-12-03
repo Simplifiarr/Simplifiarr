@@ -277,6 +277,13 @@ public sealed class MusicEditorService : IMusicEditorService
         if (!Same(now.Year, wanted.Year)) parts |= MusicTagParts.Year;
         if (!Same(now.Genre, wanted.Genre)) parts |= MusicTagParts.Genre;
 
+        if (!Same(now.MbAlbumId, wanted.MbAlbumId) ||
+            !Same(now.MbReleaseGroupId, wanted.MbReleaseGroupId) ||
+            !Same(now.MbReleaseTrackId, wanted.MbReleaseTrackId))
+        {
+            parts |= MusicTagParts.Ids;
+        }
+
         return parts;
     }
 
@@ -292,6 +299,39 @@ public sealed class MusicEditorService : IMusicEditorService
         if (parts.HasFlag(MusicTagParts.Disc)) target.Disc = source.Disc;
         if (parts.HasFlag(MusicTagParts.Year)) target.Year = Clean(source.Year);
         if (parts.HasFlag(MusicTagParts.Genre)) target.Genre = Clean(source.Genre);
+
+        if (parts.HasFlag(MusicTagParts.Ids))
+        {
+            target.MbAlbumId = Clean(source.MbAlbumId);
+            target.MbReleaseGroupId = Clean(source.MbReleaseGroupId);
+            target.MbReleaseTrackId = Clean(source.MbReleaseTrackId);
+        }
+    }
+
+    /// <summary>
+    /// A MusicBrainz release's id from what was typed: the id itself or its
+    /// page's address. Null when there's none in it.
+    /// </summary>
+    public static string? ReleaseId(string? typed) =>
+        System.Text.RegularExpressions.Regex.Match(typed ?? string.Empty, "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}") is { Success: true } found
+            ? found.Value.ToLowerInvariant()
+            : null;
+
+    /// <summary>
+    /// Says the album is this MusicBrainz release: its id goes on every
+    /// track, and the old release's own ids (its release group, its tracks')
+    /// come off, so the next Metadata check fills them from the new one.
+    /// </summary>
+    public static void SetRelease(MusicTags tags, string? releaseId)
+    {
+        if (string.Equals(tags.MbAlbumId, releaseId, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        tags.MbAlbumId = releaseId;
+        tags.MbReleaseGroupId = null;
+        tags.MbReleaseTrackId = null;
     }
 
     private async Task<List<MusicEditorAlbum>> AlbumsAsync()

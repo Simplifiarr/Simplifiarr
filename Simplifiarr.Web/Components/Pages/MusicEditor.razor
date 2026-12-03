@@ -86,6 +86,7 @@
                     @AlbumField("Album artist", tags => tags.AlbumArtist, (tags, value) => tags.AlbumArtist = value)
                     @AlbumField("Year", tags => tags.Year, (tags, value) => tags.Year = value)
                     @AlbumField("Genre", tags => tags.Genre, (tags, value) => tags.Genre = value)
+                    @ReleaseField()
                 </div>
                 <div class="cell-note mt-2">These go on every track. "Differs" means the tracks don't agree; typing a value sets it on all of them.</div>
             </div>
@@ -197,6 +198,55 @@
         </div>
     };
 
+    private string? _releaseProblem;
+
+    /// <summary>
+    /// The MusicBrainz release it is, by its id or page's address: written
+    /// on every track, so the Metadata check looks that release up exactly.
+    /// </summary>
+    private RenderFragment ReleaseField() => __builder =>
+    {
+        var writable = _rows.Where(row => row.CantWrite is null).ToList();
+        var values = writable.Select(row => row.Tags.MbAlbumId?.Trim() ?? string.Empty).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+        <div class="col-12 col-lg-6">
+            <label class="form-label cell-note mb-1" for="album-release">MusicBrainz release</label>
+            <input id="album-release"
+                   class="form-control form-control-sm"
+                   disabled="@(writable.Count == 0)"
+                   value="@(values.Count == 1 ? values[0] : string.Empty)"
+                   placeholder="@(values.Count > 1 ? "Differs" : "Its id, or https://musicbrainz.org/release/...")"
+                   @onchange="e => SetRelease(writable, e.Value?.ToString())" />
+            @if (_releaseProblem is not null)
+            {
+                <div class="cell-note status-warn">@_releaseProblem</div>
+            }
+            else
+            {
+                <div class="cell-note">After saving, check Music on Metadata: it fills in the rest from this release.</div>
+            }
+        </div>
+    };
+
+    private void SetRelease(List<Row> writable, string? typed)
+    {
+        var id = MusicEditorService.ReleaseId(typed);
+
+        if (id is null && !string.IsNullOrWhiteSpace(typed))
+        {
+            _releaseProblem = "That isn't a MusicBrainz release id. Paste the release's page address (musicbrainz.org/release/...) or the id from it.";
+
+            return;
+        }
+
+        _releaseProblem = null;
+
+        foreach (var row in writable)
+        {
+            MusicEditorService.SetRelease(row.Tags, id);
+        }
+    }
+
     private static int? Number(object? value) =>
         int.TryParse(value?.ToString(), out var number) && number > 0 ? number : null;
 
@@ -240,6 +290,7 @@
     private async Task OpenAsync(MusicEditorAlbum album)
     {
         _album = album;
+        _releaseProblem = null;
         _message = null;
         _problems = [];
         _rows = [];

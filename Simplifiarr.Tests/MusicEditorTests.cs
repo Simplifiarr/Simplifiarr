@@ -8,6 +8,27 @@ namespace Simplifiarr.Tests;
 [TestClass]
 public class MusicEditorTests : TempFolderTest
 {
+    [TestMethod]
+    public void A_release_id_typed_in_replaces_the_old_releases_own_ids()
+    {
+        const string Release = "1d0e5b0e-3c6f-4b1a-9d2e-5f6a7b8c9d0e";
+
+        Assert.AreEqual(Release, MusicEditorService.ReleaseId($"https://musicbrainz.org/release/{Release.ToUpperInvariant()}/discids"));
+        Assert.IsNull(MusicEditorService.ReleaseId("acquiesce"));
+
+        var now = new MusicTags { Title = "One", MbAlbumId = "old", MbReleaseGroupId = "old-group", MbReleaseTrackId = "old-track", MbRecordingId = "recording" };
+        var wanted = now.Copy();
+
+        MusicEditorService.SetRelease(wanted, Release);
+
+        Assert.AreEqual(Release, wanted.MbAlbumId);
+        Assert.IsNull(wanted.MbReleaseGroupId);
+        Assert.IsNull(wanted.MbReleaseTrackId);
+        Assert.AreEqual("recording", wanted.MbRecordingId, "A recording is the same song on any release.");
+        Assert.AreEqual(MusicTagParts.Ids, MusicEditorService.Differs(now, wanted));
+        Assert.AreEqual(MusicTagParts.None, MusicEditorService.Differs(now, now.Copy()));
+    }
+
     private async Task<string> MakeTrack(string folder, string name, string title, int track)
     {
         if (FfprobeLocator.FindFfmpeg() is not { } ffmpeg)

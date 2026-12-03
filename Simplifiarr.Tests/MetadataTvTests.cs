@@ -884,7 +884,7 @@ public class MetadataEditTests
     {
         var item = Show();
 
-        Assert.AreEqual(0, MetadataEdit.Changes(item, MetadataFields.Series, Typed(item), "tvdb").Count);
+        Assert.IsEmpty(MetadataEdit.Changes(item, MetadataFields.Series, Typed(item), "tvdb"));
     }
 
     [TestMethod]

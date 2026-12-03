@@ -135,6 +135,13 @@ public class BookPartsTests
         Assert.AreEqual(MetadataMatch.Exact, BookSource.Fit(item, "Harbour Lights", ["Low Tide"]));
         Assert.AreEqual(MetadataMatch.Unsure, BookSource.Fit(item, "Harbour Lights", ["Someone Else"]));
         Assert.AreEqual(MetadataMatch.None, BookSource.Fit(item, "Gulls", ["Low Tide"]));
+
+        // Listed a little differently: a subtitle without its colon, a series in front another way.
+        Assert.IsTrue(BookSource.SameTitle("Night Pier - 031 - The Farther Gulls", "Night Pier Stories - The Farther Gulls"), "The same title after different series.");
+        Assert.IsFalse(BookSource.SameTitle("Night Pier: Gulls", "Night Pier: Shore"), "Still: only a series in common.");
+        Assert.AreEqual(MetadataMatch.Unsure, BookSource.Fit(item, "Harbour Lights Real Stories Of The Shore", ["Low Tide"]), "More after it, by the same author: worth a look.");
+        Assert.AreEqual(MetadataMatch.None, BookSource.Fit(item, "Harbour Lights Real Stories Of The Shore", ["Someone Else"]), "More after it, by someone else: not it.");
+        Assert.IsFalse(BookSource.StartsTheOther("Harbour", "Harbour Lights"), "One word isn't enough.");
     }
 
     [TestMethod]
