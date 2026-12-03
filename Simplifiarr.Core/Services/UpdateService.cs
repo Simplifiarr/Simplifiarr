@@ -215,6 +215,30 @@ public class UpdateService : IUpdateService
             return "An update check or install is already running.";
         }
 
+        var (problem, replaced) = await DownloadAndLaunchAsync(release);
+
+        // A nightly is replaced by the next one, and its installer goes with
+        // it: what's newest now is looked up, ready to install.
+        if (replaced)
+        {
+            await CheckAsync();
+
+            return Available is { } newer && newer.Version != release.Version
+                ? $"{release.Version} was replaced by {newer.Version} on GitHub. Update again to install {newer.Version}."
+                : problem;
+        }
+
+        return problem;
+    }
+
+    /// <summary>
+    /// Holds the busy lock (the caller took it). Whatever happens, the
+    /// "Downloading..." note is cleared unless the installer was started.
+    /// </summary>
+    private async Task<(string? Problem, bool Replaced)> DownloadAndLaunchAsync(ReleaseInfo release)
+    {
+        var started = false;
+
         try
         {
             var folder = Path.Combine(AppPaths.DataRoot, "Updates");
@@ -225,18 +249,20 @@ public class UpdateService : IUpdateService
                 File.Delete(old);
             }
 
-            var setupPath = Path.Combine(folder, release.SetupName);
+            var setupPath = Path.Combine(folder, release.SetupName!);
 
             SetProgress("Downloading...");
 
             var sums = await _http.GetStringAsync(release.ChecksumsUrl);
 
-            if (ChecksumFor(sums, release.SetupName) is not { } expected)
+            if (ChecksumFor(sums, release.SetupName!) is not { } expected)
             {
-                return "The release's checksum list doesn't include the installer, so it wasn't trusted.";
+                AppLog.Warn($"Update {release.Version}: its installer isn't in the checksum list (replaced by a newer build?).");
+
+                return ("The release's checksum list doesn't include the installer, so it wasn't trusted.", IsPreRelease(release.Version));
             }
 
-            await DownloadAsync(_http, release.SetupUrl, setupPath, release.SetupBytes);
+            await DownloadAsync(_http, release.SetupUrl!, setupPath, release.SetupBytes);
 
             SetProgress("Checking the download...");
 
@@ -250,7 +276,7 @@ public class UpdateService : IUpdateService
             if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
             {
                 File.Delete(setupPath);
-                return "The download didn't match the release's checksum, so it was thrown away. Try again later.";
+                return ("The download didn't match the release's checksum, so it was thrown away. Try again later.", false);
             }
 
             State.InstallingVersion = release.Version;
@@ -262,20 +288,34 @@ public class UpdateService : IUpdateService
             AppLog.Info($"Installing update {release.Version} (from {CurrentVersion}).");
 
             _launcher.Launch(setupPath, Path.Combine(AppPaths.LogsDirectory, "update-setup.log"));
+            started = true;
 
-            return null;
+            return (null, false);
+        }
+        catch (HttpRequestException exception) when (exception.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            AppLog.Warn($"Update {release.Version}: its installer is no longer on GitHub.", exception);
+
+            return ("Its installer is no longer on GitHub.", IsPreRelease(release.Version));
         }
         catch (Exception exception)
         {
             AppLog.Warn("Installing the update failed.", exception);
-            SetProgress(null);
-            return $"The update couldn't be installed: {exception.Message}";
+            return ($"The update couldn't be installed: {exception.Message}", false);
         }
         finally
         {
+            if (!started)
+            {
+                SetProgress(null);
+            }
+
             _busy.Release();
         }
     }
+
+    /// <summary>A download that stops sending for this long is given up on.</summary>
+    public static readonly TimeSpan DownloadStall = TimeSpan.FromSeconds(60);
 
     private async Task DownloadAsync(HttpClient client, string url, string path, long expectedBytes)
     {
@@ -292,8 +332,27 @@ public class UpdateService : IUpdateService
         var lastPercent = -1;
         int read;
 
-        while ((read = await source.ReadAsync(buffer)) > 0)
+        while (true)
         {
+            // HttpClient's timeout stops once the headers are in; a stream that
+            // goes quiet (a dropped VPN, a sleeping network) would wait forever.
+            using (var stall = new CancellationTokenSource(DownloadStall))
+            {
+                try
+                {
+                    read = await source.ReadAsync(buffer, stall.Token);
+                }
+                catch (OperationCanceledException) when (stall.IsCancellationRequested)
+                {
+                    throw new TimeoutException($"The download stopped for {DownloadStall.TotalSeconds:0} seconds.");
+                }
+            }
+
+            if (read == 0)
+            {
+                break;
+            }
+
             await target.WriteAsync(buffer.AsMemory(0, read));
             done += read;
 

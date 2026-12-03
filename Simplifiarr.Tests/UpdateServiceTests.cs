@@ -8,6 +8,14 @@ namespace Simplifiarr.Tests;
 public class UpdateServiceTests
 {
     [TestMethod]
+    public void A_local_build_sits_between_its_nightly_and_the_next()
+    {
+        Assert.IsFalse(UpdateService.Offers("1.4.0-nightly.30", "1.4.0-nightly.30.local", UpdateChannels.Nightly), "The nightly it was built on isn't offered.");
+        Assert.IsTrue(UpdateService.Offers("1.4.0-nightly.31", "1.4.0-nightly.30.local", UpdateChannels.Nightly));
+        Assert.IsTrue(UpdateService.IsPreRelease("1.4.0-nightly.30.local"));
+    }
+
+    [TestMethod]
     public void Versions_compare_by_number_not_text()
     {
         Assert.IsTrue(UpdateService.IsNewer("v1.10.0", "1.9.3"));

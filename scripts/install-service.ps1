@@ -103,8 +103,26 @@ Stop-ThisInstallProcess
 # dates newer than this build's, and skipping them would leave a mix of two
 # builds that won't start.
 Step "Building"
+
+# A version for this build, so the in-app updater knows where it stands: the
+# newest nightly's version with ".local" after it (newer than that nightly,
+# older than the next one). Without GitHub, the next minor version after the
+# newest release tag. Never the code's plain default, which the updater would
+# take for an old release.
+$localVersion = $null
+try {
+    $nightly = Invoke-RestMethod -Uri "https://api.github.com/repos/Simplifiarr/Simplifiarr/releases/tags/nightly" -Headers @{ 'User-Agent' = 'Simplifiarr-build' } -TimeoutSec 15
+    if ($nightly.name -match '(\d+\.\d+\.\d+-nightly\.\d+)') { $localVersion = "$($Matches[1]).local" }
+} catch { }
+if (-not $localVersion) {
+    $tag = git -C $repoRoot describe --tags --abbrev=0 --match 'v*' 2>$null
+    if ($tag -match '^v(\d+)\.(\d+)\.\d+') { $localVersion = "$($Matches[1]).$([int]$Matches[2] + 1).0-local" }
+}
+if ($localVersion) { Write-Host "  Version $localVersion" }
+
 $stage = Join-Path ([IO.Path]::GetTempPath()) ("simplifiarr-build-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
-dotnet publish $project -c Release -r win-x64 --self-contained true -o $stage --nologo --verbosity quiet
+$versionArgs = if ($localVersion) { @("-p:Version=$localVersion") } else { @() }
+dotnet publish $project -c Release -r win-x64 --self-contained true -o $stage --nologo --verbosity quiet @versionArgs
 if ($LASTEXITCODE -ne 0) {
     Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
     throw "Build failed. (The old version, if any, is stopped; start it with: sc.exe start $ServiceName)"
