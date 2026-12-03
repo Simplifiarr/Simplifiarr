@@ -1,0 +1,55 @@
+@using Simplifiarr.Core.Services
+
+@inject ISettingsService SettingsService
+
+@* Said once each time Metadata is opened, until "Don't show again". *@
+@if (_open)
+{
+    <div class="modal d-block" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="metadata-notice-title">
+        <div class="modal-dialog modal-dialog-centered" role="document">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h2 class="modal-title fs-5" id="metadata-notice-title">Metadata is a work in progress</h2>
+                </div>
+                <div class="modal-body">
+                    <p>
+                        The Metadata Fixer isn't fully reliable yet: it can miss titles, offer the same change again, or suggest the wrong match.
+                        It's being rebuilt.
+                    </p>
+                    <p class="mb-0">
+                        Use it at your own discretion and check each change before applying it. Every change it makes can be undone.
+                    </p>
+                </div>
+                <div class="modal-footer justify-content-between">
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="metadata-notice-hide" @bind="_hide" />
+                        <label class="form-check-label" for="metadata-notice-hide">Don't show again</label>
+                    </div>
+                    <button type="button" class="btn btn-primary" @onclick="CloseAsync">I understand</button>
+                </div>
+            </div>
+        </div>
+    </div>
+    <div class="modal-backdrop show"></div>
+}
+
+@code
+{
+    private bool _open;
+    private bool _hide;
+
+    protected override async Task OnInitializedAsync() =>
+        _open = !(await SettingsService.GetSettingsAsync()).MetadataNoticeHidden;
+
+    private async Task CloseAsync()
+    {
+        _open = false;
+
+        if (_hide)
+        {
+            var settings = await SettingsService.GetSettingsAsync();
+            settings.MetadataNoticeHidden = true;
+            await SettingsService.SaveSettingsAsync(settings);
+        }
+    }
+}

@@ -97,6 +97,9 @@ public class SimplifiarrSettings
     public string TvdbPin { get; set; } =
         string.Empty;
 
+    /// <summary>"Don't show again" was ticked on Metadata's work-in-progress notice.</summary>
+    public bool MetadataNoticeHidden { get; set; }
+
     /// <summary>
     /// A client registered at AniDB (its name and version), for anime. AniDB
     /// bans clients that ask too often, so it's asked at most every 2 seconds.
