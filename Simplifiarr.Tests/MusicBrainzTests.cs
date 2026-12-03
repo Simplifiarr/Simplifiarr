@@ -127,6 +127,39 @@ public class MusicBrainzMatcherTests
     }
 
     [TestMethod]
+    public void A_singles_cuts_are_matched_however_the_version_is_written()
+    {
+        static MbRelease Single(params string[] titles) =>
+            new("r2", "Pier", "Low Tide", "1995", "GB", null, [new MbMedium(1, "CD", titles.Select((title, index) => new MbTrack(index + 1, title, "Low Tide")).ToList())]);
+
+        var edits = MusicBrainzMatcher.Match(
+            [Track("1-01 Pier (Radio.mp3", "Pier (Radio Edit)", 1), Track("1-02 Pier (Album.mp3", "Pier (Album Version)", 2)],
+            Single("Pier (edit)", "Pier"));
+
+        Assert.IsEmpty(edits.Unmatched, "A radio edit is an edit; the album version is the plain one.");
+
+        var swapped = MusicBrainzMatcher.Match(
+            [Track("01 Gulls_ (.mp3", "Gulls? (Semi-acoustic version)", 1), Track("02 Gulls_ (.mp3", "Gulls? (Album version)", 2)],
+            Single("Gulls?", "Gulls? (semi acoustic version)"));
+
+        Assert.IsEmpty(swapped.Unmatched);
+        Assert.AreEqual("Gulls?", swapped.Tracks.Single(track => track.Path.EndsWith("02 Gulls_ (.mp3")).NewTags.Title, "At another number.");
+
+        var live = MusicBrainzMatcher.Match(
+            [Track("01 Pier (Live at the Dock.mp3", "Pier (Live at the Dock 1997)", 1), Track("02 Interview.mp3", "Interview", 2)],
+            Single("Pier", "Interview"),
+            chosen: true);
+
+        Assert.IsEmpty(live.Unmatched, "The one Pier on each side of a release someone chose, just as big.");
+
+        var bigger = MusicBrainzMatcher.Match(
+            [Track("01 Pier (Live.mp3", "Pier (Live)", 1), Track("02 Gulls.mp3", "Gulls", 2)],
+            Single("Pier", "Gulls", "Tide"));
+
+        Assert.HasCount(1, bigger.Unmatched, "On a bigger release, a live track still isn't the album's.");
+    }
+
+    [TestMethod]
     public void A_demo_or_live_version_is_never_matched_to_the_album_track()
     {
         var tracks = new[]

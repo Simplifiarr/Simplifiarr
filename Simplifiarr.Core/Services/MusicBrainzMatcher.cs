@@ -53,7 +53,7 @@ public sealed record MusicMatch(
 /// </summary>
 public static partial class MusicBrainzMatcher
 {
-    public static MusicMatch Match(IReadOnlyList<MusicTrack> tracks, MbRelease release)
+    public static MusicMatch Match(IReadOnlyList<MusicTrack> tracks, MbRelease release, bool chosen = false)
     {
         var all =
             release.Media
@@ -98,13 +98,40 @@ public static partial class MusicBrainzMatcher
                 ? Pick(track, candidate => candidate.Medium == (track.Tags.Disc ?? 1) && candidate.Track.Position == at && Main(candidate.Track.Title) == main && SameVersion(title, candidate.Track.Title))
                 : null),
 
-            // 4. The same disc and number. An untitled track takes it as it
+            // 4. The same title before its brackets and the same version, at
+            //    another number: "(Album Version)" moved to the other side.
+            (MusicTrackMatchedBy.MainTitle, track => track.Tags.Title is { } title && Main(title) is { Length: > 0 } main
+                ? Pick(track, candidate => Main(candidate.Track.Title) == main && SameVersion(title, candidate.Track.Title))
+                : null),
+
+            // 5. The same disc and number. An untitled track takes it as it
             //    is; a titled one is asked about, since its title differs -
             //    never a live or demo one for the album's track.
             (MusicTrackMatchedBy.Number, track => (track.Tags.Track ?? NumberInName(track.Path)) is { } position
                 ? Pick(track, candidate => candidate.Medium == (track.Tags.Disc ?? 1) && candidate.Track.Position == position && (track.Tags.Title is null || SameVersion(track.Tags.Title, candidate.Track.Title)))
                 : null)
         };
+
+        // 6. A release someone chose (typed in, picked, or already in the
+        //    tags), just as big as the folder, with one track of a title
+        //    left on each side: they're the same, however the version is
+        //    written ("Acquiesce (Live at G-Mex)" and "Acquiesce"). Found
+        //    by searching, a live track never takes the album's.
+        if (chosen && all.Count == tracks.Count)
+        {
+            passes.Add((MusicTrackMatchedBy.MainTitle, track =>
+            {
+                if (track.Tags.Title is not { } title || Main(title) is not { Length: > 0 } main)
+                {
+                    return null;
+                }
+
+                var ours = ordered.Count(other => !found.ContainsKey(other.Path) && other.Tags.Title is { } its && Main(its) == main);
+                var theirs = all.Where(candidate => !used.Contains((candidate.Medium, candidate.Track.Position)) && Main(candidate.Track.Title) == main).ToList();
+
+                return ours == 1 && theirs.Count == 1 ? theirs[0] : null;
+            }));
+        }
 
         for (var index = 0; index < passes.Count; index++)
         {
@@ -221,8 +248,16 @@ public static partial class MusicBrainzMatcher
     // "Pier (Live)" and "Pier" aren't one recording; "Pier (A vs. B)" and "Pier (B vs. A)" are.
     private static bool SameVersion(string one, string other)
     {
+        // "Album Version" is the album's own cut, and a "Radio Edit" is an edit.
+        static string Plainer(string title) =>
+            Regex.Replace(
+                Regex.Replace(
+                    Regex.Replace(title, @"\bremaster(ed)?\b", string.Empty, RegexOptions.IgnoreCase),
+                    @"\b(album|lp|original)\s+version\b", string.Empty, RegexOptions.IgnoreCase),
+                @"\b(radio|single)\s+(edit|version)\b", "edit", RegexOptions.IgnoreCase);
+
         static HashSet<string> Words(string title) =>
-            Regex.Matches(Regex.Replace(title, @"\bremaster(ed)?\b", string.Empty, RegexOptions.IgnoreCase), @"[\(\[][^\)\]]*[\)\]]|\s-\s.*$")
+            Regex.Matches(Plainer(title), @"[\(\[][^\)\]]*[\)\]]|\s-\s.*$")
                 .SelectMany(part => VersionWord().Matches(part.Value).Select(word => word.Value.ToLowerInvariant()))
                 .ToHashSet();
 

@@ -402,7 +402,7 @@ public partial class MetadataFixerService
 
             if (await musicBrainz.GetReleaseAsync(known, answer) is { } release)
             {
-                match = MusicBrainzMatcher.Match(album.Tracks, release);
+                match = MusicBrainzMatcher.Match(album.Tracks, release, chosen: true);
                 byId = true;
             }
             else if (chosenId is not null)
