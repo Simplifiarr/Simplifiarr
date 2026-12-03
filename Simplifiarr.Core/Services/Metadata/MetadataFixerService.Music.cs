@@ -253,7 +253,7 @@ public partial class MetadataFixerService
                 {
                     token.ThrowIfCancellationRequested();
 
-                    var album = Directory.Exists(folder) ? new MusicAlbum(folder, await Task.Run(() => ReadTracks([folder], null, token), token)) : null;
+                    var album = Directory.Exists(folder) ? new MusicAlbum(folder, await Task.Run(() => ReadAlbumTracks(folder, token), token)) : null;
 
                     if (album is null || album.Tracks.Count == 0)
                     {
@@ -554,6 +554,16 @@ public partial class MetadataFixerService
             .Select(group => new MusicAlbum(group.Key, group.ToList()))
             .ToList();
 
+    /// <summary>
+    /// One album's tracks: its own folder and its disc folders, the same
+    /// tracks a scan put on its card. An artist folder's loose tracks don't
+    /// take in the artist's albums below them.
+    /// </summary>
+    private List<MusicTrack> ReadAlbumTracks(string folder, CancellationToken cancellationToken) =>
+        ReadTracks([folder], null, cancellationToken)
+            .Where(track => MusicAnalyzer.InAlbum(folder, track.Folder))
+            .ToList();
+
     /// <summary>Every track under these folders, with its tags (from the cache when the file hasn't changed).</summary>
     private List<MusicTrack> ReadTracks(IReadOnlyList<string> roots, MetadataScanState? state, CancellationToken cancellationToken)
     {
@@ -616,7 +626,7 @@ public partial class MetadataFixerService
         }
 
         // Read as one album, disc folders and all.
-        var album = new MusicAlbum(folder, await Task.Run(() => ReadTracks([folder], null, CancellationToken.None)));
+        var album = new MusicAlbum(folder, await Task.Run(() => ReadAlbumTracks(folder, CancellationToken.None)));
 
         if (album.Tracks.Count == 0)
         {

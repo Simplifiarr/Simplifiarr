@@ -104,4 +104,42 @@ public class MusicEditorTests : TempFolderTest
         Assert.IsNull(MusicTagReader.Read(pier).Year);
         Assert.IsEmpty(editor.Undos);
     }
+
+    [TestMethod]
+    public void A_folder_holds_its_disc_folders_but_not_the_albums_below_it()
+    {
+        var artist = Path.Combine(Folder, "music", "Low Tide");
+
+        Assert.IsTrue(MusicAnalyzer.InAlbum(artist, artist));
+        Assert.IsTrue(MusicAnalyzer.InAlbum(artist, artist + Path.DirectorySeparatorChar));
+        Assert.IsTrue(MusicAnalyzer.InAlbum(Path.Combine(artist, "Harbour Lights"), Path.Combine(artist, "Harbour Lights", "CD2")));
+        Assert.IsFalse(MusicAnalyzer.InAlbum(artist, Path.Combine(artist, "Harbour Lights")), "An album in the artist folder isn't one of its loose tracks.");
+        Assert.IsFalse(MusicAnalyzer.InAlbum(artist, Path.Combine(artist, "Harbour Lights", "Disc 1")));
+    }
+
+    [TestMethod]
+    public async Task An_artist_folders_loose_tracks_open_without_the_albums_below_them()
+    {
+        var library = Path.Combine(Folder, "music");
+        var artist = Path.Combine(library, "Low Tide");
+        var loose = await MakeTrack(artist, "Demo.flac", "Demo", 1);
+        var album = await MakeTrack(Path.Combine(artist, "Harbour Lights"), "01 Pier.flac", "Pier", 1);
+        await MakeTrack(Path.Combine(artist, "Harbour Lights", "CD2"), "01 Gulls.flac", "Gulls", 1);
+
+        var settings = new JellyfinSettings();
+        settings.Settings.DriveProfiles = [new DriveProfile { Name = "M", Enabled = true, MusicLibraryPath = library }];
+
+        var editor = new MusicEditorService(settings, dataFolder: Path.Combine(Folder, "data"));
+
+        CollectionAssert.AreEqual(new[] { "Demo" }, (await editor.ReadAsync(artist)).Select(track => track.Tags.Title).ToList());
+        CollectionAssert.AreEquivalent(new[] { "Pier", "Gulls" }, (await editor.ReadAsync(Path.GetDirectoryName(album)!)).Select(track => track.Tags.Title).ToList(), "Disc folders are part of the album.");
+
+        var wrong = MusicTagReader.Read(album).Copy();
+        wrong.Album = "Demos";
+        var problems = await editor.SaveAsync(artist, [(album, wrong)]);
+
+        Assert.HasCount(1, problems, "Saving the loose tracks never writes to an album below them.");
+        Assert.AreEqual("Harbour Lights", MusicTagReader.Read(album).Album);
+        Assert.AreEqual("Harbour Lights", MusicTagReader.Read(loose).Album);
+    }
 }

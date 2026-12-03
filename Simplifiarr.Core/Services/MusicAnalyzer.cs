@@ -631,6 +631,17 @@ public static partial class MusicAnalyzer
             ? parent
             : folder;
 
+    /// <summary>
+    /// Whether a track's folder belongs to this album: the album folder
+    /// itself or one of its disc folders, never another album below it (an
+    /// artist folder holds its albums, but they aren't part of it).
+    /// </summary>
+    public static bool InAlbum(string albumFolder, string trackFolder) =>
+        string.Equals(
+            Path.TrimEndingDirectorySeparator(AlbumFolder(Path.TrimEndingDirectorySeparator(trackFolder))),
+            Path.TrimEndingDirectorySeparator(albumFolder),
+            StringComparison.OrdinalIgnoreCase);
+
     private static string? AlbumArtistOf(MusicTrack track) =>
         track.Tags.AlbumArtist ?? track.Tags.Artist;
 

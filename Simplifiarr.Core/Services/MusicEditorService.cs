@@ -111,8 +111,9 @@ public sealed class MusicEditorService : IMusicEditorService
         var seeding = await SeedingCheck.CreateAsync(_torrents);
 
         return await Task.Run(() =>
+            // The album's own folder and disc folders: not other albums below it.
             Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories)
-                .Where(file => MusicFormats.IsAudio(Path.GetExtension(file)))
+                .Where(file => MusicFormats.IsAudio(Path.GetExtension(file)) && MusicAnalyzer.InAlbum(folder, Path.GetDirectoryName(file) ?? folder))
                 .Select(file =>
                 {
                     var tags = MusicTagReader.Read(file);
@@ -143,7 +144,7 @@ public sealed class MusicEditorService : IMusicEditorService
         {
             var name = Path.GetFileName(path);
 
-            if (!PathContainment.IsPathUnderRoot(path, folder) || !File.Exists(path))
+            if (!PathContainment.IsPathUnderRoot(path, folder) || !MusicAnalyzer.InAlbum(folder, Path.GetDirectoryName(path) ?? string.Empty) || !File.Exists(path))
             {
                 problems.Add($"{name} isn't in the album any more.");
 
