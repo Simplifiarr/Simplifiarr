@@ -27,7 +27,7 @@
                 class="app-tab @(_kind == kind ? "active" : null)"
                 @onclick="() => Open(key)">
             @label
-            @if (Fixer.State(kind).Reviews.Count is > 0 and var waiting)
+            @if (MetadataLists.ToReview(Fixer.State(kind).Reviews) is > 0 and var waiting)
             {
                 <span class="app-tab-count">@waiting</span>
             }
@@ -130,7 +130,7 @@ else if (_settings is not null)
                     <span>Apply the exact matches by themselves</span>
                 </label>
                 <div class="cell-note ms-4">
-                    Anything marked Check, not found, or with tracks to confirm waits here for you. What's applied shows under Recent changes
+                    Anything marked Check, not found, or with tracks to confirm waits here for you. What's applied shows under Handled
                     and can be undone. Not while a library scan is running.@(_kind == MetadataKind.Books ? " Calibre books are only changed while Calibre is closed." : null)
                 </div>
             </fieldset>
@@ -184,14 +184,10 @@ else if (_settings is not null)
             else if (state.FinishedUtc is { } finished)
             {
                 <span>
-                    @state.Complete already complete · @state.Reviews.Count(review => review.Changes.Count > 0) to review · @state.Reviews.Count(review => review.Changes.Count == 0 && review.Film is null && !review.WaitingForMusicBrainz) not found
-                    @if (state.Reviews.Count(review => review.WaitingForMusicBrainz) is > 0 and var waiting)
+                    @state.Complete already complete · @MetadataLists.ToReview(state.Reviews) to review · @MetadataLists.On(state.Reviews, MetadataList.NotFound).Count() not found
+                    @if (MetadataLists.On(state.Reviews, MetadataList.Waiting).Count() is > 0 and var waiting)
                     {
                         <text> · @Count(waiting, "album") waiting for MusicBrainz IDs</text>
-                    }
-                    @if (state.Reviews.Count(review => review.Film is not null) is > 0 and var films)
-                    {
-                        <text> · @Count(films, "film") in show folders</text>
                     }
                     @if (state.Seeding > 0)
                     {
@@ -257,41 +253,37 @@ else if (_settings is not null)
         </div>
     }
 
-    @if (!state.Running && state.Reviews.Count > 0)
-    {
-        var shown = Shown(state).ToList();
-        var exact = state.Reviews.Where(review => review.Match == MetadataMatch.Exact && review.Changes.Count > 0).ToList();
-        var ticked = state.Reviews.Where(review => _picked.Contains(review.Item.Id) && TickedFields(review).Count > 0).ToList();
+    var locked = Fixer.Locked(_kind);
+    var undos = Fixer.Undos(_kind);
+    var decided = Fixer.Decisions(_kind).Where(decision => decision.What != MetadataDecisionKind.Applied).ToList();
+    var handled = locked.Count + undos.Count + decided.Count;
 
+    @if (!state.Running && (state.Reviews.Count > 0 || handled > 0))
+    {
         <div class="toolbar">
             <div class="app-tabs app-tabs-sub" role="tablist" aria-label="Show">
-                @foreach (var (key, label, count) in Filters(state))
+                @foreach (var (key, label, count) in Filters(state, handled))
                 {
                     <button type="button" role="tab" aria-selected="@(_filter == key)" class="app-tab @(_filter == key ? "active" : null)" @onclick="() => { _filter = key; _shownCount = PageSize; }">
                         @label <span class="app-tab-count">@count</span>
                     </button>
                 }
             </div>
-            <div class="toolbar-actions">
-                @if (_confirm is { } confirm)
-                {
-                    <span class="cell-note">@ApplyNote(confirm.Count)</span>
-                    <button type="button" class="btn btn-primary btn-sm" disabled="@_applying" @onclick="() => ApplyAsync(confirm)">
-                        @(_applying ? "Applying..." : "Yes, apply")
-                    </button>
-                    <button type="button" class="btn btn-secondary btn-sm" disabled="@_applying" @onclick="() => _confirm = null">Cancel</button>
-                }
-                else
-                {
-                    <button type="button" class="btn btn-secondary btn-sm" disabled="@(exact.Count == 0)" @onclick="() => _confirm = exact">
-                        Apply all exact matches (@exact.Count)...
-                    </button>
-                    <button type="button" class="btn btn-primary btn-sm" disabled="@(ticked.Count == 0)" @onclick="() => _confirm = ticked">
-                        Apply ticked (@ticked.Count)...
-                    </button>
-                }
-            </div>
+            @if (_filter != "handled" && state.Reviews.Count > 0)
+            {
+                @ApplyButtons(state)
+            }
         </div>
+    }
+
+    @if (!state.Running && _filter != "handled" && state.Reviews.Count > 0)
+    {
+        var shown = Shown(state).ToList();
+
+        @if (shown.Count == 0)
+        {
+            <EmptyState Icon="check2-circle" Text="@(_filter == "review" ? "Nothing to review. What wasn't found is under Not found; what you've decided is under Handled." : "Nothing here.")" />
+        }
 
         @if (_kind == MetadataKind.Tv)
         {
@@ -314,7 +306,7 @@ else if (_settings is not null)
                                     Wrong show...
                                 </button>
                                 @EditButton(group.Key)
-                                <button type="button" class="btn btn-link btn-sm" title="It's right as it is: never suggest changes to this show or its episodes. Undo it under Left as is." @onclick="() => LockShowAsync(group.Key)">
+                                <button type="button" class="btn btn-link btn-sm" title="It's right as it is: never suggest changes to this show or its episodes. Undo it under Handled." @onclick="() => LockShowAsync(group.Key)">
                                     <i class="bi bi-check2-circle" aria-hidden="true"></i> Leave as is
                                 </button>
                             </div>
@@ -412,10 +404,12 @@ else if (_settings is not null)
         }
     }
 
-    var locked = Fixer.Locked(_kind);
-    var undos = Fixer.Undos(_kind);
+    @if (_filter == "handled" && handled == 0)
+    {
+        <EmptyState Icon="check2-circle" Text="Nothing handled yet. What you apply, leave unticked or leave as is shows up here." />
+    }
 
-    @if (undos.Count > 0)
+    @if (_filter == "handled" && undos.Count > 0)
     {
         <section class="section">
             <h2 class="section-title">Recent changes</h2>
@@ -446,9 +440,7 @@ else if (_settings is not null)
         </section>
     }
 
-    var decided = Fixer.Decisions(_kind).Where(decision => decision.What != MetadataDecisionKind.Applied).ToList();
-
-    @if (decided.Count > 0)
+    @if (_filter == "handled" && decided.Count > 0)
     {
         <section class="section">
             <h2 class="section-title">Decided</h2>
@@ -482,7 +474,7 @@ else if (_settings is not null)
         </section>
     }
 
-    @if (locked.Count > 0)
+    @if (_filter == "handled" && locked.Count > 0)
     {
         <section class="section">
             <h2 class="section-title">Left as is</h2>
@@ -531,7 +523,7 @@ else if (_settings is not null)
     private MetadataKind _kind = MetadataKind.Movies;
     private SimplifiarrSettings? _settings;
     private bool _rulesOpen;
-    private string _filter = "all";
+    private string _filter = "review";
     private int _shownCount = PageSize;
     private int _undosShown = 20;
 
@@ -565,7 +557,7 @@ else if (_settings is not null)
         _kind = Tabs.FirstOrDefault(tab => tab.Key == Tab).Key is null ? MetadataKind.Movies : Tabs.First(tab => tab.Key == Tab).Kind;
         _confirm = null;
         _message = null;
-        _filter = "all";
+        _filter = "review";
         _shownCount = PageSize;
     }
 
@@ -605,34 +597,54 @@ else if (_settings is not null)
 
     private void Stop() => _scan?.Cancel();
 
+    // To review: sure matches first, then the ones to check, then the rest (films, questions).
     private IEnumerable<MetadataReview> Shown(MetadataScanState state) =>
         _filter switch
         {
-            "exact" => state.Reviews.Where(review => review.Match == MetadataMatch.Exact && review.Changes.Count > 0),
-            "check" => state.Reviews.Where(review => review.Match == MetadataMatch.Unsure && review.Changes.Count > 0),
-            "none" => state.Reviews.Where(review => review.Changes.Count == 0 && review.Film is null && !review.WaitingForMusicBrainz),
-            "waiting" => state.Reviews.Where(review => review.WaitingForMusicBrainz),
-            "films" => state.Reviews.Where(review => review.Film is not null),
-            _ => state.Reviews
+            "none" => MetadataLists.On(state.Reviews, MetadataList.NotFound),
+            "waiting" => MetadataLists.On(state.Reviews, MetadataList.Waiting),
+            _ => MetadataLists.On(state.Reviews, MetadataList.ToReview)
+                .OrderBy(review => review.Changes.Count == 0 ? 2 : review.Match == MetadataMatch.Exact ? 0 : 1)
         };
 
-    private static IEnumerable<(string Key, string Label, int Count)> Filters(MetadataScanState state)
+    private IEnumerable<(string Key, string Label, int Count)> Filters(MetadataScanState state, int handled)
     {
-        yield return ("all", "All", state.Reviews.Count);
-        yield return ("exact", "Exact", state.Reviews.Count(review => review.Match == MetadataMatch.Exact && review.Changes.Count > 0));
-        yield return ("check", "To check", state.Reviews.Count(review => review.Match == MetadataMatch.Unsure && review.Changes.Count > 0));
-        yield return ("none", "Not found", state.Reviews.Count(review => review.Changes.Count == 0 && review.Film is null && !review.WaitingForMusicBrainz));
+        yield return ("review", "To review", MetadataLists.ToReview(state.Reviews));
+        yield return ("none", "Not found", MetadataLists.On(state.Reviews, MetadataList.NotFound).Count());
 
-        if (state.Reviews.Count(review => review.WaitingForMusicBrainz) is > 0 and var waiting)
+        if (MetadataLists.On(state.Reviews, MetadataList.Waiting).Count() is var waiting && (waiting > 0 || _filter == "waiting"))
         {
             yield return ("waiting", "Waiting for MusicBrainz", waiting);
         }
 
-        if (state.Reviews.Count(review => review.Film is not null) is > 0 and var films)
-        {
-            yield return ("films", "Films", films);
-        }
+        yield return ("handled", "Handled", handled);
     }
+
+    private RenderFragment ApplyButtons(MetadataScanState state) => __builder =>
+    {
+        var exact = state.Reviews.Where(review => review.Match == MetadataMatch.Exact && review.Changes.Count > 0).ToList();
+        var ticked = state.Reviews.Where(review => _picked.Contains(review.Item.Id) && TickedFields(review).Count > 0).ToList();
+
+        <div class="toolbar-actions">
+            @if (_confirm is { } confirm)
+            {
+                <span class="cell-note">@ApplyNote(confirm.Count)</span>
+                <button type="button" class="btn btn-primary btn-sm" disabled="@_applying" @onclick="() => ApplyAsync(confirm)">
+                    @(_applying ? "Applying..." : "Yes, apply")
+                </button>
+                <button type="button" class="btn btn-secondary btn-sm" disabled="@_applying" @onclick="() => _confirm = null">Cancel</button>
+            }
+            else
+            {
+                <button type="button" class="btn btn-secondary btn-sm" disabled="@(exact.Count == 0)" @onclick="() => _confirm = exact">
+                    Apply all exact matches (@exact.Count)...
+                </button>
+                <button type="button" class="btn btn-primary btn-sm" disabled="@(ticked.Count == 0)" @onclick="() => _confirm = ticked">
+                    Apply ticked (@ticked.Count)...
+                </button>
+            }
+        </div>
+    };
 
     private void Pick(string itemId, bool on)
     {
@@ -679,7 +691,7 @@ else if (_settings is not null)
             _messageOk = _problems.Count == 0;
             _message =
                 _problems.Count == 0
-                    ? $"Fixed {Count(result.Fixed, Noun, Nouns)}. Undo any of them under Recent changes."
+                    ? $"Fixed {Count(result.Fixed, Noun, Nouns)}. Undo any of them under Handled."
                     : $"Fixed {Count(result.Fixed, Noun, Nouns)}; some changes didn't go through:";
 
             foreach (var review in reviews)
@@ -1115,7 +1127,7 @@ else if (_settings is not null)
                     </button>
                 }
                 @EditButton(item.Id)
-                <button type="button" class="btn btn-link btn-sm" title="@(item.Level == MetadataLevel.Series ? "It's right as it is: never suggest changes to this show or its episodes. Undo it under Left as is." : "It's right as it is: never suggest changes to it. Undo it under Left as is.")" @onclick="() => LockItem(item)">
+                <button type="button" class="btn btn-link btn-sm" title="@(item.Level == MetadataLevel.Series ? "It's right as it is: never suggest changes to this show or its episodes. Undo it under Handled." : "It's right as it is: never suggest changes to it. Undo it under Handled.")" @onclick="() => LockItem(item)">
                     <i class="bi bi-check2-circle" aria-hidden="true"></i> Leave as is
                 </button>
             </div>

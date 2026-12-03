@@ -1069,6 +1069,34 @@ public class MetadataNightlyTests
         Assert.IsTrue(rules.ApplyExactNightly);
         Assert.IsFalse(rules.For(MetadataKind.Movies).CheckNightly, "Each tab is switched on by hand.");
     }
+
+    [TestMethod]
+    public void Only_what_needs_someone_is_counted_to_review()
+    {
+        var film = new MetadataReview
+        {
+            Item = new MetadataItem { Id = "film", Kind = MetadataKind.Tv, Name = "film", Path = "film" },
+            Match = MetadataMatch.Exact,
+            Film = new MetadataFilm("A Film (2001)", null, null)
+        };
+        var waiting = Review("waiting", MetadataMatch.Exact, changes: false);
+        waiting.WaitingForMusicBrainz = true;
+
+        MetadataReview[] reviews =
+        [
+            Review("exact", MetadataMatch.Exact),
+            Review("check", MetadataMatch.Unsure),
+            Review("asks", MetadataMatch.Exact, changes: false, question: true),
+            film,
+            Review("none", MetadataMatch.None, changes: false),
+            Review("needs a look", MetadataMatch.Unsure, changes: false),
+            waiting
+        ];
+
+        Assert.AreEqual(4, MetadataLists.ToReview(reviews));
+        CollectionAssert.AreEqual(new[] { "none", "needs a look" }, MetadataLists.On(reviews, MetadataList.NotFound).Select(review => review.Item.Id).ToList());
+        Assert.AreEqual("waiting", MetadataLists.On(reviews, MetadataList.Waiting).Single().Item.Id);
+    }
 }
 
 [TestClass]

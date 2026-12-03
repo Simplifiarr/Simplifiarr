@@ -103,7 +103,7 @@ public sealed class MetadataNightlyService : BackgroundService
 
             if (!rules.ApplyExactNightly)
             {
-                AppLog.Info($"Nightly {kind} metadata check: {state.Reviews.Count} to look at.");
+                AppLog.Info($"Nightly {kind} metadata check: {MetadataLists.ToReview(state.Reviews)} to review.");
 
                 continue;
             }
@@ -112,7 +112,7 @@ public sealed class MetadataNightlyService : BackgroundService
             var result = exact.Count > 0 ? await _fixer.ApplyAsync(kind, exact) : new MetadataApplyResult(0, []);
 
             AppLog.Info(
-                $"Nightly {kind} metadata check: applied {result.Fixed} exact match(es); {state.Reviews.Count} left to look at." +
+                $"Nightly {kind} metadata check: applied {result.Fixed} exact match(es); {MetadataLists.ToReview(state.Reviews)} left to review." +
                 (result.Problems.Count > 0 ? $" Not applied: {string.Join(" ", result.Problems.Take(5))}" : string.Empty));
         }
     }
