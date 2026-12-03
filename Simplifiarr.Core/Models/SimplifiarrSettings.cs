@@ -102,6 +102,13 @@ public class SimplifiarrSettings
     public string GoogleBooksApiKey { get; set; } =
         string.Empty;
 
+    /// <summary>
+    /// An OMDb API key (free for 1,000 lookups a day), for IMDb's details
+    /// on the Metadata Fixer's TV and movies when TMDB and TVDB miss.
+    /// </summary>
+    public string OmdbApiKey { get; set; } =
+        string.Empty;
+
     /// <summary>Lidarr, so moving an artist's folder tells Lidarr where it went.</summary>
     public string LidarrUrl { get; set; } =
         string.Empty;

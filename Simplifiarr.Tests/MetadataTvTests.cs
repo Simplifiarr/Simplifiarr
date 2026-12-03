@@ -917,3 +917,35 @@ public class MetadataEditTests
             MetadataEdit.Values(MetadataFields.Series.First(field => field.Key == MetadataFields.Ids), "ISBN:9780306406157\n81189", "tvdb"));
     }
 }
+
+[TestClass]
+public class OmdbTests
+{
+    [TestMethod]
+    public void An_episodes_answer_becomes_its_details_without_the_shows_actors()
+    {
+        using var answer = JsonDocument.Parse("""
+            {"Title":"Last Light: Part 2","Year":"2009","Rated":"TV-14","Released":"06 May 2009","Season":"8","Episode":"19","Genre":"Comedy, Drama",
+             "Director":"Pat Harbour","Writer":"Low Tide (created by), Sam Pier","Actors":"Lead One, Lead Two","Plot":"The last day.",
+             "Poster":"N/A","imdbRating":"9.4","imdbID":"tt0000123","seriesID":"tt0000100","Type":"episode","Response":"True"}
+            """);
+
+        var found = new OmdbSource(new HttpClient(), MetadataKind.Tv).Found(answer.RootElement, MetadataMatch.Exact);
+
+        CollectionAssert.AreEqual(new[] { "Last Light: Part 2" }, found.Values[MetadataFields.Title]);
+        CollectionAssert.AreEqual(new[] { "2009-05-06" }, found.Values[MetadataFields.Aired]);
+        CollectionAssert.AreEqual(new[] { "Low Tide", "Sam Pier" }, found.Values[MetadataFields.Writers]);
+        CollectionAssert.AreEqual(new[] { "imdb:tt0000123" }, found.Values[MetadataFields.Ids]);
+        Assert.IsFalse(found.Values.ContainsKey(MetadataFields.Cast), "An episode's actors are the show's, not its guests.");
+        Assert.IsFalse(found.Values.ContainsKey(MetadataFields.Poster), "N/A is nothing.");
+        Assert.AreEqual("https://www.imdb.com/title/tt0000123/", found.Link);
+    }
+
+    [TestMethod]
+    public void A_films_poster_is_the_full_size_one()
+    {
+        Assert.AreEqual("https://m.media-amazon.com/images/M/MV5Babc._V1_.jpg", OmdbSource.FullSize("https://m.media-amazon.com/images/M/MV5Babc._V1_SX300.jpg"));
+        Assert.IsNull(OmdbSource.FullSize("N/A"));
+        Assert.AreEqual("tt0903747", OmdbSource.Imdb("https://www.imdb.com/title/tt0903747/?ref_=nv"));
+    }
+}

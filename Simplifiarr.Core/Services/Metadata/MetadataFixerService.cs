@@ -1032,6 +1032,12 @@ public partial class MetadataFixerService : IMetadataFixerService
                     continue;
                 }
 
+                // A backup is asked only when nothing before it found the title.
+                if (source.IsBackup && matched)
+                {
+                    continue;
+                }
+
                 // With an id picked by hand, a later matcher only looks it up
                 // by an id of its own (or IMDb's), never by name.
                 if (byId && source.IsMatcher && !firstMatcher &&

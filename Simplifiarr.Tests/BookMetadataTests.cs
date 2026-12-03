@@ -216,9 +216,13 @@ public class BookFixerTests : TempFolderTest
     }
 
     /// <summary>A book site that has one book, found by its title.</summary>
-    private sealed class FakeBookSite(string name, string title, Dictionary<string, List<string>> values) : IMetadataSource
+    private sealed class FakeBookSite(string name, string title, Dictionary<string, List<string>> values, bool backup = false) : IMetadataSource
     {
         public string Name => name;
+
+        public bool IsBackup => backup;
+
+        public int Calls { get; private set; }
 
         public MetadataKind Kind => MetadataKind.Books;
 
@@ -229,7 +233,7 @@ public class BookFixerTests : TempFolderTest
         public string? NotReady(SimplifiarrSettings settings) => null;
 
         public Task<MetadataFound?> LookupAsync(MetadataItem item, IReadOnlyList<string> ids, SimplifiarrSettings settings, string? chosenId, CancellationToken cancellationToken) =>
-            Task.FromResult(
+            Task.FromResult(++Calls > 0 &&
                 BookSource.SameTitle(item.Get(MetadataFields.Title).FirstOrDefault() ?? string.Empty, title)
                     ? new MetadataFound { Source = name, Match = MetadataMatch.Exact, FoundAs = title, Link = "https://books.example/1", Values = values }
                     : null);
@@ -246,7 +250,7 @@ public class BookFixerTests : TempFolderTest
             [MetadataFields.Ids] = ["isbn:9780306406157"]
         };
 
-    private (MetadataFixerService Fixer, JellyfinSettings Settings) Fixer(string library, ICalibre calibre)
+    private (MetadataFixerService Fixer, JellyfinSettings Settings) Fixer(string library, ICalibre calibre, IReadOnlyList<IMetadataSource>? sources = null)
     {
         var settings = new JellyfinSettings();
         settings.Settings.DriveProfiles = [new DriveProfile { Name = "M", Enabled = true, BookLibraryPath = library }];
@@ -259,7 +263,7 @@ public class BookFixerTests : TempFolderTest
                 settings,
                 new HistoryService(settings),
                 http,
-                [new FakeBookSite("Book Site", "Harbour Lights", Found)],
+                sources ?? [new FakeBookSite("Book Site", "Harbour Lights", Found)],
                 Path.Combine(Folder, "data"),
                 calibre: calibre),
             settings);
@@ -278,6 +282,27 @@ public class BookFixerTests : TempFolderTest
             new CalibreBook(7, "Harbour Lights", ["Low Tide"], null, [], new Dictionary<string, string>(), null, null, null, null, null, [Path.Combine(bookFolder, "Harbour Lights - Low Tide.epub")]);
 
         return (library, calibre);
+    }
+
+    [TestMethod]
+    public async Task A_backup_source_is_only_asked_when_the_others_found_nothing()
+    {
+        var (library, calibre) = CalibreLibrary();
+        var backup = new FakeBookSite("Backup", "Harbour Lights", Found, backup: true);
+        var (fixer, _) = Fixer(library, calibre, [new FakeBookSite("Book Site", "Harbour Lights", Found), backup]);
+
+        await fixer.ScanAsync(MetadataKind.Books);
+
+        Assert.AreEqual(0, backup.Calls, "Found already: the backup's allowance is kept.");
+
+        var missing = new FakeBookSite("Book Site", "Gulls", Found);
+        backup = new FakeBookSite("Backup", "Harbour Lights", Found, backup: true);
+        (fixer, _) = Fixer(library, calibre, [missing, backup]);
+
+        await fixer.ScanAsync(MetadataKind.Books);
+
+        Assert.AreEqual(1, backup.Calls);
+        Assert.AreEqual("Backup", fixer.State(MetadataKind.Books).Reviews.Single().MatchSource);
     }
 
     [TestMethod]

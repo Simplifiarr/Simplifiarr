@@ -177,6 +177,10 @@ builder.Services.AddSingleton<IMetadataFixerService>(services =>
             new TmdbTvSource(tmdb),
             new FanartTvSource(http),
             new AniDbSource(http),
+
+            // IMDb's details through OMDb: asked last, only when the rest found nothing.
+            new OmdbSource(http, MetadataKind.Movies),
+            new OmdbSource(http, MetadataKind.Tv),
             new MusicBrainzSource(),
 
             // Books: Google Books' blurbs and editions first, then Open Library.

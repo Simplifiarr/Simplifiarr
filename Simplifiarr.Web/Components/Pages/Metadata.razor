@@ -770,24 +770,24 @@ else if (_settings is not null)
 
     private string? _editing;
 
-    /// <summary>"Edit...": every detail by hand. An album's are changed on Edit an Album.</summary>
+    /// <summary>"Edit...": every detail by hand; an album's tags, and its tracks'.</summary>
     private RenderFragment EditButton(string itemId) => __builder =>
     {
-        @if (_kind == MetadataKind.Music)
-        {
-            <a class="btn btn-link btn-sm" href="music-editor" title="Change its tags by hand">Edit...</a>
-        }
-        else
-        {
-            <button type="button" class="btn btn-link btn-sm" aria-expanded="@(_editing == itemId)" title="Change any detail by hand: an id, the year or the author is enough for the next check to find it" @onclick="() => _editing = _editing == itemId ? null : itemId">
-                <i class="bi bi-pencil" aria-hidden="true"></i> Edit...
-            </button>
-        }
+        <button type="button" class="btn btn-link btn-sm" aria-expanded="@(_editing == itemId)" title="Change any detail by hand: an id, the year or the author is enough for the next check to find it" @onclick="() => _editing = _editing == itemId ? null : itemId">
+            <i class="bi bi-pencil" aria-hidden="true"></i> Edit...
+        </button>
     };
 
     private RenderFragment EditForm(string itemId) => __builder =>
     {
-        <MetadataEditForm Kind="_kind" ItemId="@itemId" OnSaved="EditedAsync" OnClose="() => _editing = null" />
+        @if (_kind == MetadataKind.Music)
+        {
+            <MusicAlbumEditForm Folder="@itemId" OnClose="() => _editing = null" />
+        }
+        else
+        {
+            <MetadataEditForm Kind="_kind" ItemId="@itemId" OnSaved="EditedAsync" OnClose="() => _editing = null" />
+        }
     };
 
     private Task EditedAsync(MetadataEditResult result)

@@ -1,0 +1,252 @@
+@using Simplifiarr.Core.Models
+@using Simplifiarr.Core.Services
+@using Simplifiarr.Core.Services.Metadata
+
+@inject IMusicEditorService Editor
+@inject IMetadataFixerService Fixer
+
+@* An album's tags by hand, on its Metadata card: the same form as a show's or a book's. *@
+<div class="metadata-edit panel p-3">
+    @if (_rows is null)
+    {
+        <div class="cell-note">
+            @if (_problem is not null)
+            {
+                <span class="status-warn">@_problem</span>
+            }
+            else
+            {
+                <span><span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span> Reading its tracks...</span>
+            }
+        </div>
+    }
+    else
+    {
+        var writable = _rows.Where(row => row.CantWrite is null).ToList();
+
+        <div class="cell-note mb-2">
+            Change what's wrong or missing, then save. Even one detail helps: the MusicBrainz release, or the album and artist, is enough for the next check to find the right match.
+            @if (writable.Count < _rows.Count)
+            {
+                <span class="status-warn"> @(_rows.Count - writable.Count) track@(_rows.Count - writable.Count == 1 ? " is" : "s are") left alone (seeding, or can't be written).</span>
+            }
+        </div>
+
+        <form @onsubmit="SaveAsync">
+            <div class="row g-2">
+                @AlbumField("Album", "album", tags => tags.Album, (tags, value) => tags.Album = value)
+                @AlbumField("Album artist", "albumartist", tags => tags.AlbumArtist, (tags, value) => tags.AlbumArtist = value)
+                @AlbumField("Year", "year", tags => tags.Year, (tags, value) => tags.Year = value)
+                @AlbumField("Genre", "genre", tags => tags.Genre, (tags, value) => tags.Genre = value)
+
+                <div class="col-12 col-md-6">
+                    @{
+                        var releases = writable.Select(row => row.Tags.MbAlbumId?.Trim() ?? string.Empty).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                    }
+                    <label class="form-label cell-note mb-1" for="@($"edit-{_uid}-release")">MusicBrainz release</label>
+                    <input id="@($"edit-{_uid}-release")"
+                           class="form-control form-control-sm"
+                           disabled="@(writable.Count == 0)"
+                           value="@(releases.Count == 1 ? releases[0] : string.Empty)"
+                           placeholder="@(releases.Count > 1 ? "Differs" : "Its id, or https://musicbrainz.org/release/...")"
+                           @onchange="e => SetRelease(writable, e.Value?.ToString())" />
+                    @if (_releaseProblem is not null)
+                    {
+                        <div class="cell-note status-warn">@_releaseProblem</div>
+                    }
+                    else
+                    {
+                        <div class="cell-note">Saved, it's looked up again by this release, which fills in the rest.</div>
+                    }
+                </div>
+            </div>
+
+            <div class="cell-note mt-3 mb-1">Tracks</div>
+            @foreach (var row in _rows)
+            {
+                var locked = row.CantWrite is not null;
+                var id = $"edit-{_uid}-{_rows.IndexOf(row)}";
+
+                <div class="row g-2 mb-1" @key="row.Path" title="@(row.CantWrite ?? System.IO.Path.GetFileName(row.Path))">
+                    <div class="col-3 col-md-1">
+                        <label class="form-label cell-note mb-1 visually-hidden" for="@($"{id}-disc")">Disc</label>
+                        <input id="@($"{id}-disc")" class="form-control form-control-sm" type="number" min="1" placeholder="Disc" disabled="@locked" value="@row.Tags.Disc" @onchange="e => row.Tags.Disc = Number(e.Value)" />
+                    </div>
+                    <div class="col-3 col-md-1">
+                        <label class="form-label cell-note mb-1 visually-hidden" for="@($"{id}-track")">Track</label>
+                        <input id="@($"{id}-track")" class="form-control form-control-sm" type="number" min="1" placeholder="#" disabled="@locked" value="@row.Tags.Track" @onchange="e => row.Tags.Track = Number(e.Value)" />
+                    </div>
+                    <div class="col-12 col-md-6">
+                        <label class="form-label cell-note mb-1 visually-hidden" for="@($"{id}-title")">Title</label>
+                        <input id="@($"{id}-title")" class="form-control form-control-sm" placeholder="Title" disabled="@locked" value="@row.Tags.Title" @onchange="e => row.Tags.Title = e.Value?.ToString()" />
+                        <div class="cell-note text-truncate @(locked ? "status-warn" : null)">@(row.CantWrite ?? System.IO.Path.GetFileName(row.Path))</div>
+                    </div>
+                    <div class="col-12 col-md-4">
+                        <label class="form-label cell-note mb-1 visually-hidden" for="@($"{id}-artist")">Artist</label>
+                        <input id="@($"{id}-artist")" class="form-control form-control-sm" placeholder="Artist" disabled="@locked" value="@row.Tags.Artist" @onchange="e => row.Tags.Artist = e.Value?.ToString()" />
+                    </div>
+                </div>
+            }
+
+            <div class="d-flex flex-wrap gap-2 align-items-center mt-3">
+                <button type="submit" class="btn btn-primary btn-sm" disabled="@(_saving || writable.Count == 0)">
+                    @(_saving ? "Saving..." : "Save")
+                </button>
+                <button type="button" class="btn btn-secondary btn-sm" disabled="@_saving" @onclick="OnClose">Close</button>
+                @if (_message is not null)
+                {
+                    <span class="cell-note @(_ok ? null : "status-warn")" role="status">@_message</span>
+                }
+            </div>
+            @foreach (var problem in _problems.Take(10))
+            {
+                <div class="cell-note status-warn">@problem</div>
+            }
+        </form>
+    }
+</div>
+
+@code
+{
+    /// <summary>The album's folder: its Metadata card's id.</summary>
+    [Parameter, EditorRequired] public string Folder { get; set; } = string.Empty;
+
+    [Parameter] public EventCallback<MetadataReview?> OnSaved { get; set; }
+
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private sealed class Row(string path, MusicTags original, string? cantWrite)
+    {
+        public string Path { get; } = path;
+        public MusicTags Original { get; } = original;
+        public MusicTags Tags { get; } = original.Copy();
+        public string? CantWrite { get; } = cantWrite;
+    }
+
+    private readonly string _uid = Guid.NewGuid().ToString("N")[..8];
+    private List<Row>? _rows;
+    private string? _problem;
+    private string? _releaseProblem;
+    private string? _message;
+    private List<string> _problems = [];
+    private bool _ok;
+    private bool _saving;
+    private string? _loaded;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_loaded == Folder)
+        {
+            return;
+        }
+
+        _loaded = Folder;
+        await ReadAsync();
+    }
+
+    private async Task ReadAsync()
+    {
+        _rows = null;
+        _problem = null;
+
+        try
+        {
+            _rows = (await Editor.ReadAsync(Folder)).Select(track => new Row(track.Path, track.Tags, track.CantWrite)).ToList();
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            _problem = $"Its tracks couldn't be read ({exception.Message}).";
+        }
+    }
+
+    private RenderFragment AlbumField(string label, string key, Func<MusicTags, string?> get, Action<MusicTags, string?> set) => __builder =>
+    {
+        var writable = _rows!.Where(row => row.CantWrite is null).ToList();
+        var values = writable.Select(row => get(row.Tags)?.Trim() ?? string.Empty).Distinct(StringComparer.Ordinal).ToList();
+        var id = $"edit-{_uid}-{key}";
+
+        <div class="col-6 col-md-3">
+            <label class="form-label cell-note mb-1" for="@id">@label</label>
+            <input id="@id"
+                   class="form-control form-control-sm"
+                   disabled="@(writable.Count == 0)"
+                   value="@(values.Count == 1 ? values[0] : string.Empty)"
+                   placeholder="@(values.Count > 1 ? "Differs" : null)"
+                   @onchange="e => { foreach (var row in writable) set(row.Tags, e.Value?.ToString()); }" />
+        </div>
+    };
+
+    private void SetRelease(List<Row> writable, string? typed)
+    {
+        var id = MusicEditorService.ReleaseId(typed);
+
+        if (id is null && !string.IsNullOrWhiteSpace(typed))
+        {
+            _releaseProblem = "That isn't a MusicBrainz release id. Paste the release's page address (musicbrainz.org/release/...) or the id from it.";
+
+            return;
+        }
+
+        _releaseProblem = null;
+
+        foreach (var row in writable)
+        {
+            MusicEditorService.SetRelease(row.Tags, id);
+        }
+    }
+
+    private static int? Number(object? value) =>
+        int.TryParse(value?.ToString(), out var number) && number > 0 ? number : null;
+
+    private async Task SaveAsync()
+    {
+        if (_rows is null || _saving)
+        {
+            return;
+        }
+
+        var edited =
+            _rows.Where(row => row.CantWrite is null && MusicEditorService.Differs(row.Original, row.Tags) != MusicTagParts.None)
+                .Select(row => (row.Path, row.Tags))
+                .ToList();
+
+        if (edited.Count == 0)
+        {
+            (_ok, _message, _problems) = (true, "Nothing was changed.", []);
+
+            return;
+        }
+
+        _saving = true;
+        _message = null;
+
+        try
+        {
+            _problems = (await Editor.SaveAsync(Folder, edited)).ToList();
+            _ok = _problems.Count == 0;
+            _message = _ok
+                ? $"Saved {edited.Count} track{(edited.Count == 1 ? "" : "s")}. Undo it under Recent saves on Edit an Album."
+                : "Some tracks weren't saved:";
+
+            // What's in the files now, then looked up again by it.
+            await ReadAsync();
+
+            MetadataReview? again = null;
+
+            try
+            {
+                again = await Fixer.RecheckAsync(MetadataKind.Music, Folder, null);
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or HttpRequestException or TaskCanceledException or IOException)
+            {
+                _message += $" It couldn't be looked up again ({exception.Message}).";
+            }
+
+            await OnSaved.InvokeAsync(again);
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+}

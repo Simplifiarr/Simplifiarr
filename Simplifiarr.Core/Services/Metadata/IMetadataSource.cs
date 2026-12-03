@@ -19,6 +19,12 @@ public interface IMetadataSource
     /// </summary>
     bool IsMatcher { get; }
 
+    /// <summary>
+    /// A matcher asked only when the ones before it found nothing: one
+    /// with a small daily allowance (OMDb).
+    /// </summary>
+    bool IsBackup => false;
+
     /// <summary>The fields it can fill.</summary>
     IReadOnlyCollection<string> Provides { get; }
 

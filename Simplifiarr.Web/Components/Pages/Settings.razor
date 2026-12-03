@@ -709,6 +709,25 @@ else
 
         <div class="group-card">
             <div class="group-card-header">
+                <div class="group-card-title">OMDb</div>
+                <div class="group-card-meta" style="white-space: normal">Optional. IMDb's details for the Metadata Fixer's movies and TV, used only when TMDB and TVDB don't have a title or episode</div>
+            </div>
+
+            <div style="padding: 0 1.1rem 1.1rem">
+                <label class="form-label" for="omdb-key">API key</label>
+                <input id="omdb-key"
+                       class="form-control"
+                       type="password"
+                       autocomplete="off"
+                       @bind="_settings.OmdbApiKey" />
+                <div class="cell-note mt-1">
+                    Free for 1,000 lookups a day: ask for one at <a href="https://www.omdbapi.com/apikey.aspx" target="_blank" rel="noreferrer noopener">omdbapi.com</a> and confirm it from the email. Answers are kept for a month, so a check rarely uses many.
+                </div>
+            </div>
+        </div>
+
+        <div class="group-card">
+            <div class="group-card-header">
                 <div class="group-card-title">TVDB</div>
                 <div class="group-card-meta" style="white-space: normal">For the Metadata Fixer's TV, asked before TMDB: the episode numbering Sonarr and Jellyfin use</div>
             </div>
