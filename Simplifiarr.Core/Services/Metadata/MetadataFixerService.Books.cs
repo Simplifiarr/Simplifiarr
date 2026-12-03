@@ -162,7 +162,7 @@ public partial class MetadataFixerService
             {
                 try
                 {
-                    var (bytes, type) = await FetchPictureAsync(change.New[0]);
+                    var (bytes, type) = await FetchPictureAsync(change.New);
 
                     Directory.CreateDirectory(_undoFolder);
                     newCover = Path.Combine(_undoFolder, $"{undo.Id}-new-cover{PictureExtension(type)}");

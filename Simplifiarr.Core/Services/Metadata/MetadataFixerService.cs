@@ -1248,7 +1248,7 @@ public partial class MetadataFixerService : IMetadataFixerService
 
             try
             {
-                var (bytes, type) = await FetchPictureAsync(url);
+                var (bytes, type) = await FetchPictureAsync(change.New);
                 var extension = PictureExtension(type);
                 var name = change.Field == MetadataFields.Backdrop ? "fanart" : "poster";
 
@@ -1313,8 +1313,34 @@ public partial class MetadataFixerService : IMetadataFixerService
     public static string PictureExtension(string type) =>
         type switch { "image/png" => ".png", "image/webp" => ".webp", _ => ".jpg" };
 
+    /// <summary>The first of a picture's addresses that can be fetched: the others are what to fall back on.</summary>
+    private async Task<(byte[] Bytes, string Type)> FetchPictureAsync(IEnumerable<string> urls)
+    {
+        Exception? last = null;
+
+        foreach (var url in urls.Where(url => !string.IsNullOrWhiteSpace(url)))
+        {
+            try
+            {
+                return await FetchPictureAsync(url);
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or HttpRequestException or TaskCanceledException)
+            {
+                last = exception;
+            }
+        }
+
+        throw last is InvalidOperationException ? last : new InvalidOperationException(last?.Message ?? "there's no picture to fetch", last);
+    }
+
     private async Task<(byte[] Bytes, string Type)> FetchPictureAsync(string url)
     {
+        // OMDb's Poster API is saved without its key; it's added only here.
+        if (OmdbSource.IsPosterApi(url))
+        {
+            url = OmdbSource.WithKey(url, (await _settings.GetSettingsAsync()).OmdbApiKey);
+        }
+
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp)
         {
             throw new InvalidOperationException("its address isn't a web address");

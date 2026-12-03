@@ -1199,7 +1199,7 @@ else if (_settings is not null)
             }
             else
             {
-                <a href="@values[0]" target="_blank" rel="noreferrer noopener">
+                <a href="@OmdbSource.ForBrowser(values[0], OmdbSource.PosterHeight)" target="_blank" rel="noreferrer noopener">
                     <img class="metadata-picture @(field is MetadataFields.Backdrop or MetadataFields.Thumb ? "wide" : null)" loading="lazy" alt="" referrerpolicy="no-referrer" src="@Thumbnail(values[0])" />
                 </a>
             }
@@ -1241,7 +1241,7 @@ else if (_settings is not null)
 
     /// <summary>A small copy of a picture for the list: TMDB and fanart.tv both make them.</summary>
     private static string Thumbnail(string url) =>
-        url.Replace("image.tmdb.org/t/p/original/", "image.tmdb.org/t/p/w300/", StringComparison.OrdinalIgnoreCase)
+        OmdbSource.ForBrowser(url).Replace("image.tmdb.org/t/p/original/", "image.tmdb.org/t/p/w300/", StringComparison.OrdinalIgnoreCase)
            .Replace("assets.fanart.tv/fanart/", "assets.fanart.tv/preview/", StringComparison.OrdinalIgnoreCase)
            .Replace("-L.jpg", url.Contains("covers.openlibrary.org", StringComparison.OrdinalIgnoreCase) ? "-M.jpg" : "-L.jpg", StringComparison.Ordinal);
 

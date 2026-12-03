@@ -948,4 +948,27 @@ public class OmdbTests
         Assert.IsNull(OmdbSource.FullSize("N/A"));
         Assert.AreEqual("tt0903747", OmdbSource.Imdb("https://www.imdb.com/title/tt0903747/?ref_=nv"));
     }
+
+    [TestMethod]
+    public void The_poster_apis_picture_is_the_fallback_and_its_key_is_added_only_to_fetch()
+    {
+        using var answer = JsonDocument.Parse("""
+            {"Title":"Harbour Lights","Year":"2019","Poster":"https://m.media-amazon.com/images/M/MV5Babc._V1_SX300.jpg","imdbID":"tt0000456","Type":"movie","Response":"True"}
+            """);
+
+        var source = new OmdbSource(new HttpClient(), MetadataKind.Movies);
+
+        CollectionAssert.AreEqual(new[] { "https://m.media-amazon.com/images/M/MV5Babc._V1_.jpg" }, source.Found(answer.RootElement, MetadataMatch.Exact).Values[MetadataFields.Poster]);
+
+        var posters = source.Found(answer.RootElement, MetadataMatch.Exact, posterApi: true).Values[MetadataFields.Poster];
+        var saved = posters[1];
+
+        Assert.AreEqual("https://m.media-amazon.com/images/M/MV5Babc._V1_.jpg", posters[0], "IMDb's own full-size copy first.");
+        Assert.AreEqual("https://img.omdbapi.com/?i=tt0000456&h=2000", saved);
+        Assert.DoesNotContain("apikey", saved, "It's saved and shown without the key.");
+        Assert.AreEqual("omdb-poster/tt0000456?h=600", OmdbSource.ForBrowser(saved));
+        Assert.AreEqual($"{saved}&apikey=abc", OmdbSource.WithKey(saved, " abc "));
+        Assert.AreEqual("https://example.com/a.jpg", OmdbSource.WithKey("https://example.com/a.jpg", "abc"), "Only OMDb gets the key.");
+        Assert.AreEqual("https://example.com/a.jpg", OmdbSource.ForBrowser("https://example.com/a.jpg"));
+    }
 }

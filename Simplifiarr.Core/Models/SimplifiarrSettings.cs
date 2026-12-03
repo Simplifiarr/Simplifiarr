@@ -109,6 +109,12 @@ public class SimplifiarrSettings
     public string OmdbApiKey { get; set; } =
         string.Empty;
 
+    /// <summary>
+    /// The OMDb key has the Poster API (a Patreon tier): its pictures are
+    /// offered on Posters, and used when IMDb's own copy can't be fetched.
+    /// </summary>
+    public bool OmdbPosterApi { get; set; }
+
     /// <summary>Lidarr, so moving an artist's folder tells Lidarr where it went.</summary>
     public string LidarrUrl { get; set; } =
         string.Empty;

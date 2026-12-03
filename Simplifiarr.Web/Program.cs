@@ -275,6 +275,48 @@ app.MapGet(
         }
     });
 
+// A poster from OMDb's Poster API, fetched by Simplifiarr so its key
+// never reaches the browser.
+app.MapGet(
+    "/omdb-poster/{imdb}",
+    async (string imdb, int? h, HttpContext context, ISettingsService settings, IHttpClientFactory clients) =>
+    {
+        var key = (await settings.GetSettingsAsync()).OmdbApiKey;
+
+        if (Simplifiarr.Core.Services.Metadata.OmdbSource.Imdb(imdb) is not { } id || string.IsNullOrWhiteSpace(key))
+        {
+            return Results.NotFound();
+        }
+
+        var height = Math.Clamp(h ?? 600, 100, Simplifiarr.Core.Services.Metadata.OmdbSource.PosterHeight);
+        var url = Simplifiarr.Core.Services.Metadata.OmdbSource.WithKey(Simplifiarr.Core.Services.Metadata.OmdbSource.PosterApi(id, height), key);
+
+        try
+        {
+            using var response = await clients.CreateClient().GetAsync(url, context.RequestAborted);
+
+            if (!response.IsSuccessStatusCode)
+            {
+                return Results.NotFound();
+            }
+
+            var bytes = await PosterService.ReadLimitedAsync(await response.Content.ReadAsStreamAsync(context.RequestAborted));
+
+            if (PosterService.ImageType(bytes) is not { } type)
+            {
+                return Results.NotFound();
+            }
+
+            context.Response.Headers.CacheControl = "private, max-age=86400";
+
+            return Results.File(bytes, type);
+        }
+        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or InvalidOperationException)
+        {
+            return Results.NotFound();
+        }
+    });
+
 // Sonarr calls this when it imports an episode ("On Import" in its
 // Connect settings), so Rolling Shows can act straight away. The key in
 // the address keeps anything else from triggering it.

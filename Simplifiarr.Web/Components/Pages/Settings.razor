@@ -723,6 +723,18 @@ else
                 <div class="cell-note mt-1">
                     Free for 1,000 lookups a day: ask for one at <a href="https://www.omdbapi.com/apikey.aspx" target="_blank" rel="noreferrer noopener">omdbapi.com</a> and confirm it from the email. Answers are kept for a month, so a check rarely uses many.
                 </div>
+                <div class="form-check mt-3">
+                    <input class="form-check-input"
+                           type="checkbox"
+                           id="omdb-poster-api"
+                           @bind="_settings.OmdbPosterApi" />
+                    <label class="form-check-label" for="omdb-poster-api">
+                        My key has the Poster API
+                    </label>
+                    <div class="cell-note">
+                        OMDb's Patreon tiers. Its posters are offered on Posters for movies and shows with an IMDb id, and the Metadata Fixer uses one when IMDb's own copy can't be fetched.
+                    </div>
+                </div>
             </div>
         </div>
 

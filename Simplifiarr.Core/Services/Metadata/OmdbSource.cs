@@ -16,6 +16,12 @@ public sealed partial class OmdbSource : IMetadataSource
 {
     public const string SourceName = "OMDb";
 
+    /// <summary>OMDb's Poster API, for keys that have it (its Patreon tiers).</summary>
+    public const string PosterHost = "img.omdbapi.com";
+
+    /// <summary>How tall a picture is asked for from the Poster API.</summary>
+    public const int PosterHeight = 2000;
+
     private const string Api = "https://www.omdbapi.com/";
     private static readonly TimeSpan KeepFor = TimeSpan.FromDays(30);
 
@@ -76,7 +82,7 @@ public sealed partial class OmdbSource : IMetadataSource
                 answer = holder.Keep(await GetAsync($"i={show}&Season={season}&Episode={episode}", key, cancellationToken));
             }
 
-            return Type(answer) == "episode" ? Found(answer!.Value, MetadataMatch.Exact) : null;
+            return Type(answer) == "episode" ? Found(answer!.Value, MetadataMatch.Exact, settings.OmdbPosterApi) : null;
         }
 
         var wanted = Kind == MetadataKind.Tv ? "series" : "movie";
@@ -87,7 +93,7 @@ public sealed partial class OmdbSource : IMetadataSource
 
             if (Type(answer) == wanted)
             {
-                return Found(answer!.Value, MetadataMatch.Exact);
+                return Found(answer!.Value, MetadataMatch.Exact, settings.OmdbPosterApi);
             }
         }
 
@@ -103,12 +109,16 @@ public sealed partial class OmdbSource : IMetadataSource
         return Type(answer) == wanted &&
                MusicAnalyzer.Key(Text(answer!.Value, "Title")) == MusicAnalyzer.Key(item.Name) &&
                (item.Year is null || FirstYear(Text(answer.Value, "Year")) == item.Year.Value.ToString(CultureInfo.InvariantCulture))
-            ? Found(answer.Value, MetadataMatch.Unsure)
+            ? Found(answer.Value, MetadataMatch.Unsure, settings.OmdbPosterApi)
             : null;
     }
 
-    /// <summary>What OMDb's answer gives, as the fixer's fields; "N/A" is nothing.</summary>
-    public MetadataFound Found(JsonElement answer, MetadataMatch match)
+    /// <summary>
+    /// What OMDb's answer gives, as the fixer's fields; "N/A" is nothing.
+    /// With the Poster API, its picture is the one to fall back on when
+    /// IMDb's own full-size copy can't be fetched.
+    /// </summary>
+    public MetadataFound Found(JsonElement answer, MetadataMatch match, bool posterApi = false)
     {
         var values = new Dictionary<string, List<string>>();
         var type = Type(answer);
@@ -151,7 +161,7 @@ public sealed partial class OmdbSource : IMetadataSource
             Put(MetadataFields.Year, [FirstYear(Text(answer, "Year"))]);
             Put(MetadataFields.Genres, Text(answer, "Genre").Split(',', StringSplitOptions.TrimEntries));
             Put(MetadataFields.ContentRating, [Text(answer, "Rated") is "Not Rated" or "Unrated" ? null : Text(answer, "Rated")]);
-            Put(MetadataFields.Poster, [FullSize(Text(answer, "Poster"))]);
+            Put(MetadataFields.Poster, [FullSize(Text(answer, "Poster")), posterApi && Imdb(imdb) is { } poster ? PosterApi(poster) : null]);
         }
 
         var title = Text(answer, "Title");
@@ -178,6 +188,29 @@ public sealed partial class OmdbSource : IMetadataSource
         string.IsNullOrWhiteSpace(poster) || !poster.StartsWith("http", StringComparison.OrdinalIgnoreCase)
             ? null
             : SmallPoster().Replace(poster, "._V1_.jpg");
+
+    /// <summary>
+    /// The Poster API's address for a title, without the key: it's added
+    /// only when the picture is fetched, so it's never saved or shown.
+    /// </summary>
+    public static string PosterApi(string imdb, int height = PosterHeight) =>
+        $"https://{PosterHost}/?i={imdb}&h={height}";
+
+    public static bool IsPosterApi(string? url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Host.Equals(PosterHost, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>A Poster API address with the key on it, to fetch; any other address as it is.</summary>
+    public static string WithKey(string url, string? key) =>
+        IsPosterApi(url) && !string.IsNullOrWhiteSpace(key) && !url.Contains("apikey=", StringComparison.OrdinalIgnoreCase)
+            ? $"{url}&apikey={Uri.EscapeDataString(key.Trim())}"
+            : url;
+
+    /// <summary>
+    /// Where the browser gets a Poster API picture: from Simplifiarr, which
+    /// adds the key. Other addresses are left as they are.
+    /// </summary>
+    public static string ForBrowser(string url, int height = 600) =>
+        IsPosterApi(url) && Imdb(url) is { } imdb ? $"omdb-poster/{imdb}?h={height}" : url;
 
     /// <summary>"Bill Lawrence, Neil Goldman (created by)" as names.</summary>
     public static IEnumerable<string> People(string text) =>

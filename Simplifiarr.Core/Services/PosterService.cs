@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using Simplifiarr.Core.Models;
+using Simplifiarr.Core.Services.Metadata;
 using Simplifiarr.Core.Utilities;
 
 namespace Simplifiarr.Core.Services;
@@ -108,6 +109,18 @@ public class PosterService : IPosterService
             }
         }
 
+        // OMDb's Poster API: IMDb's poster, for keys that have it.
+        if (settings.OmdbPosterApi &&
+            !string.IsNullOrWhiteSpace(settings.OmdbApiKey) &&
+            pictureType == PictureTypes.Poster &&
+            item.Type is "Movie" or "Series" &&
+            OmdbSource.Imdb(item.ImdbId) is { } imdb)
+        {
+            var url = OmdbSource.PosterApi(imdb);
+
+            options.Add(new PosterOption(OmdbSource.SourceName, url, OmdbSource.ForBrowser(url), string.Empty, null, OmdbSource.PosterHeight, null));
+        }
+
         // The same picture can come from two sources.
         var distinct =
             options
@@ -132,6 +145,12 @@ public class PosterService : IPosterService
         }
 
         byte[] bytes;
+
+        // OMDb's Poster API is offered without its key; it's added only here.
+        if (OmdbSource.IsPosterApi(uri.AbsoluteUri))
+        {
+            uri = new Uri(OmdbSource.WithKey(uri.AbsoluteUri, (await _settings.GetSettingsAsync()).OmdbApiKey));
+        }
 
         try
         {
@@ -432,7 +451,7 @@ public class PosterService : IPosterService
         return url;
     }
 
-    internal static async Task<byte[]> ReadLimitedAsync(
+    public static async Task<byte[]> ReadLimitedAsync(
         Stream stream)
     {
         await using (stream)
