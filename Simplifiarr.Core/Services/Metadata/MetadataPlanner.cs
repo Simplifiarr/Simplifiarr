@@ -217,12 +217,54 @@ public static partial class MetadataPlanner
             return Rounded(now) == Rounded(proposed);
         }
 
+        if (field.Key == MetadataFields.Cast)
+        {
+            return SameCast(now, proposed);
+        }
+
         var a = Clean(now).Select(Normal);
         var b = Clean(proposed).Select(Normal);
 
         return field.IsList
             ? a.Order(StringComparer.Ordinal).SequenceEqual(b.Order(StringComparer.Ordinal))
             : a.SequenceEqual(b);
+    }
+
+    /// <summary>
+    /// The same people, in any order. Spaces around the "|" don't count, and
+    /// a person found without a part matches them with any part: Jellyfin
+    /// keeps the part it has, so saving them without one changes nothing.
+    /// </summary>
+    private static bool SameCast(IReadOnlyList<string> now, IReadOnlyList<string> proposed)
+    {
+        static (string Name, string Role) Split(string value)
+        {
+            var parts = value.Split(MetadataFields.CastSeparator, 2);
+
+            return (Normal(parts[0]), parts.Length == 2 ? Normal(parts[1]) : string.Empty);
+        }
+
+        var have = Clean(now).Select(Split).ToList();
+        var found = Clean(proposed).Select(Split).ToList();
+
+        if (have.Count != found.Count)
+        {
+            return false;
+        }
+
+        foreach (var person in found)
+        {
+            var index = have.FindIndex(entry => entry.Name == person.Name && (person.Role.Length == 0 || entry.Role == person.Role));
+
+            if (index < 0)
+            {
+                return false;
+            }
+
+            have.RemoveAt(index);
+        }
+
+        return true;
     }
 
     /// <summary>

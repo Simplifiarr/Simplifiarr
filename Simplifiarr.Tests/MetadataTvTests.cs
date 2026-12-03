@@ -972,3 +972,19 @@ public class OmdbTests
         Assert.AreEqual("https://example.com/a.jpg", OmdbSource.ForBrowser("https://example.com/a.jpg"));
     }
 }
+
+[TestClass]
+public class MetadataCastTests
+{
+    private static readonly MetadataField Cast = new(MetadataFields.Cast, "Cast", IsList: true);
+
+    [TestMethod]
+    public void Cast_already_saved_isnt_offered_again()
+    {
+        Assert.IsTrue(MetadataPlanner.Same(Cast, ["Peggy Blow|Nanny", "Lead One|Lead"], ["Lead One|Lead", "Peggy Blow |Nanny"]), "Spaces around the | don't count.");
+        Assert.IsTrue(MetadataPlanner.Same(Cast, ["Low Tide|Low", "Sam Pier|Sam / Others (voice)"], ["Low Tide", "Sam Pier"]), "Found without parts, Jellyfin keeps the ones it has.");
+        Assert.IsFalse(MetadataPlanner.Same(Cast, ["Low Tide|Low"], ["Low Tide|High"]));
+        Assert.IsFalse(MetadataPlanner.Same(Cast, ["Low Tide"], ["Low Tide|High"]), "A part it didn't have is new.");
+        Assert.IsFalse(MetadataPlanner.Same(Cast, ["Low Tide|Low"], ["Low Tide", "Sam Pier"]));
+    }
+}
