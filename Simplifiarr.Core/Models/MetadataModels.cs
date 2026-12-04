@@ -194,6 +194,14 @@ public sealed class MetadataKindRules
 
     public bool IsOn(string field) => !Off.Contains(field);
 
+    /// <summary>
+    /// Sources this tab doesn't ask (by name), such as Deezer or Apple for
+    /// music: albums are then found and listened to with MusicBrainz alone.
+    /// </summary>
+    public List<string> SourcesOff { get; set; } = [];
+
+    public bool IsUsed(string source) => !SourcesOff.Contains(source, StringComparer.OrdinalIgnoreCase);
+
     /// <summary>Checked every night at <see cref="MetadataRules.NightlyTime"/>.</summary>
     public bool CheckNightly { get; set; }
 }

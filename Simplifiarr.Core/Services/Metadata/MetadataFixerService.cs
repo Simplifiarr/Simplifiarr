@@ -207,6 +207,10 @@ public partial class MetadataFixerService : IMetadataFixerService
 
     public IReadOnlyList<string> MusicBackups => _musicBackups.Select(source => source.Name).ToList();
 
+    /// <summary>The music sources asked besides MusicBrainz: those the tab hasn't turned off.</summary>
+    private IReadOnlyList<IMusicAlbumSource> MusicBackupsFor(MetadataKindRules rules) =>
+        _musicBackups.Where(source => rules.IsUsed(source.Name)).ToList();
+
     public MetadataScanState State(MetadataKind kind) =>
         _states.GetOrAdd(kind, _ => new MetadataScanState());
 

@@ -61,8 +61,10 @@ else if (_settings is not null)
             // Free, no account: always ready. Asked in this order when MusicBrainz is busy or hasn't got an album.
             foreach (var backup in Fixer.MusicBackups)
             {
-                <span class="pill pill-ok" title="Ready. Asked before MusicBrainz; gives no MusicBrainz IDs.">
-                    <i class="bi bi-check2" aria-hidden="true"></i>
+                var used = rules.IsUsed(backup);
+
+                <span class="pill @(used ? "pill-ok" : "pill-muted")" title="@(used ? "Ready. Asked before MusicBrainz; gives no MusicBrainz IDs." : "Turned off in the rules below.")">
+                    <i class="bi bi-@(used ? "check2" : "slash-circle")" aria-hidden="true"></i>
                     @backup
                 </span>
             }
@@ -112,6 +114,26 @@ else if (_settings is not null)
                     <div class="cell-note">Pictures are only added where there's none. To swap one, use <a href="posters">Posters</a>.</div>
                 }
             </fieldset>
+
+            @if (_kind == MetadataKind.Music && Fixer.MusicBackups.Count > 0)
+            {
+            <fieldset>
+                <legend class="detail-label">Where albums are looked up</legend>
+                @foreach (var backup in Fixer.MusicBackups)
+                {
+                    var name = backup;
+
+                    <label class="form-check form-switch">
+                        <input class="form-check-input" type="checkbox" role="switch" checked="@rules.IsUsed(name)" @onchange="e => SetSourceAsync(name, e.Value is true)" />
+                        <span>Ask @name</span>
+                    </label>
+                }
+                <div class="cell-note">
+                    With these off, albums are found with MusicBrainz alone, and the tracks you listen to are matched against MusicBrainz only.
+                    A busy MusicBrainz is then waited for instead of skipped, so a check can take longer.
+                </div>
+            </fieldset>
+            }
 
             <fieldset>
                 <legend class="detail-label">Every night</legend>
@@ -913,6 +935,20 @@ else if (_settings is not null)
     private async Task SetApplyExactAsync(bool on)
     {
         _settings!.MetadataRules.ApplyExactNightly = on;
+        await SaveRulesAsync();
+    }
+
+    private async Task SetSourceAsync(string source, bool on)
+    {
+        var rules = _settings!.MetadataRules.For(_kind);
+
+        rules.SourcesOff.RemoveAll(name => string.Equals(name, source, StringComparison.OrdinalIgnoreCase));
+
+        if (!on)
+        {
+            rules.SourcesOff.Add(source);
+        }
+
         await SaveRulesAsync();
     }
 

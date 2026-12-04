@@ -91,6 +91,7 @@ public partial class MetadataFixerService
         Changed?.Invoke();
 
         var byFolder = albums.ToDictionary(album => album.Folder, StringComparer.OrdinalIgnoreCase);
+        var backups = MusicBackupsFor(rules);
 
         // When MusicBrainz is busy or down, every album would wait a slow 20
         // seconds for it: after a few in a row it's left out, and when no
@@ -115,7 +116,9 @@ public partial class MetadataFixerService
                         skip = musicBrainzDown;
                     }
 
-                    var lookup = await MusicReviewAsync(musicBrainz, _musicBackups, _listener, byFolder[entry.Id], rules, seeding, null, skip, token, _trackAnswers.GetValueOrDefault(entry.Id));
+                    // With MusicBrainz the only source, a busy MusicBrainz is waited out rather than
+                    // left for later: leaving it out would leave nothing to ask.
+                    var lookup = await MusicReviewAsync(musicBrainz, backups, _listener, byFolder[entry.Id], rules, seeding, null, skip, token, _trackAnswers.GetValueOrDefault(entry.Id), patient: backups.Count == 0);
 
                     if (lookup.MusicBrainzLater)
                     {
@@ -129,7 +132,7 @@ public partial class MetadataFixerService
                         if (!skip && lookup.MusicBrainzUnanswered is { } notAnswered)
                         {
                             musicBrainzUnanswered = notAnswered ? musicBrainzUnanswered + 1 : 0;
-                            musicBrainzDown |= musicBrainzUnanswered >= UnansweredBeforeGivingUp && _musicBackups.Count > 0;
+                            musicBrainzDown |= musicBrainzUnanswered >= UnansweredBeforeGivingUp && backups.Count > 0;
                         }
 
                         switch (lookup.Outcome)
@@ -157,9 +160,9 @@ public partial class MetadataFixerService
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             throw new InvalidOperationException(
-                _musicBackups.Count == 0
+                backups.Count == 0
                     ? "MusicBrainz isn't answering right now (it's busy or down), so the check stopped. Try again later."
-                    : $"Neither MusicBrainz nor {string.Join(" nor ", _musicBackups.Select(source => source.Name))} is answering right now, so the check stopped. Try again later.");
+                    : $"Neither MusicBrainz nor {string.Join(" nor ", backups.Select(source => source.Name))} is answering right now, so the check stopped. Try again later.");
         }
 
         var sorted =
@@ -263,7 +266,7 @@ public partial class MetadataFixerService
                         continue;
                     }
 
-                    var lookup = await MusicReviewAsync(musicBrainz, _musicBackups, _listener, album, rules, seeding, null, false, token, _trackAnswers.GetValueOrDefault(folder), patient: true);
+                    var lookup = await MusicReviewAsync(musicBrainz, MusicBackupsFor(rules), _listener, album, rules, seeding, null, false, token, _trackAnswers.GetValueOrDefault(folder), patient: true);
 
                     if (lookup.MusicBrainzLater)
                     {
@@ -504,6 +507,13 @@ public partial class MetadataFixerService
         {
             (match, hearing) = await ListenAsync(musicBrainz, listener, album.Tracks, everyTrack ? writable : ToListenTo(match, writable), match, byId, answer, cancellationToken);
         }
+        else if (everyTrack)
+        {
+            // MusicBrainz left out or not answering: no release can be found
+            // by sound now, but every track is still listened to, for one
+            // that's another song than its tags say.
+            hearing = await listener!.HearAsync(writable, cancellationToken);
+        }
 
         var musicBrainzUnanswered = skipMusicBrainz || answer.Unanswered;
 
@@ -740,7 +750,7 @@ public partial class MetadataFixerService
 
         var seeding = await SeedingCheck.CreateAsync(_torrents);
         // Someone is waiting on this one: MusicBrainz's pauses are waited out.
-        var (review, outcome, _, _) = await MusicReviewAsync(musicBrainz, _musicBackups, _listener, album, rules, seeding, chosenId, false, CancellationToken.None, _trackAnswers.GetValueOrDefault(folder), patient: true);
+        var (review, outcome, _, _) = await MusicReviewAsync(musicBrainz, MusicBackupsFor(rules), _listener, album, rules, seeding, chosenId, false, CancellationToken.None, _trackAnswers.GetValueOrDefault(folder), patient: true);
 
         if (outcome == MusicOutcome.Unanswered)
         {

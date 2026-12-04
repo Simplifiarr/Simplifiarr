@@ -645,6 +645,71 @@ public class MetadataMusicServiceTests : TempFolderTest
     }
 
     [TestMethod]
+    public async Task Deezer_and_Apple_turned_off_are_not_asked_and_MusicBrainz_alone_finds_the_album()
+    {
+        var library = Path.Combine(Folder, "music");
+        await MakeTrack(Path.Combine(library, "Low Tide", "Harbour Lights"), "01 Pier.flac", "Pier", 1);
+        await MakeTrack(Path.Combine(library, "Low Tide", "Harbour Lights"), "02 Gulls.flac", "Gulls", 2);
+
+        var settings = new JellyfinSettings();
+        settings.Settings.DriveProfiles = [new DriveProfile { Name = "M", Enabled = true, MusicLibraryPath = library }];
+        settings.Settings.MetadataRules.For(MetadataKind.Music).SourcesOff = [MusicAlbumSources.Deezer, MusicAlbumSources.Apple];
+
+        var musicBrainz = new FakeMusicBrainz(AppleAlbum("Harbour Lights") with { Id = ReleaseId, Source = MusicAlbumSources.MusicBrainz });
+        var deezer = new FakeAlbumSource(MusicAlbumSources.Deezer, AppleAlbum("Harbour Lights") with { Id = "deezer:7", Source = MusicAlbumSources.Deezer });
+        var apple = new FakeAlbumSource(MusicAlbumSources.Apple, AppleAlbum("Harbour Lights"));
+
+        var fixer = Fixer(settings, musicBrainz, deezer, apple);
+        await fixer.ScanAsync(MetadataKind.Music);
+
+        Assert.AreEqual(0, deezer.Searches);
+        Assert.AreEqual(0, apple.Searches);
+        Assert.AreEqual(1, musicBrainz.Searches);
+        Assert.AreEqual(MusicAlbumSources.MusicBrainz, fixer.State(MetadataKind.Music).Reviews.Single().MatchSource);
+    }
+
+    private sealed class HearsAnotherSong : IAcoustIdClient
+    {
+        public int Asked { get; private set; }
+
+        public Task<HeardTrack?> LookupAsync(string appKey, string? userKey, string fingerprint, int seconds, MusicLookupAnswer? lookupAnswer = null, CancellationToken cancellationToken = default)
+        {
+            Asked++;
+
+            return Task.FromResult<HeardTrack?>(new HeardTrack(0.95, [new HeardRecording("rec-other", "Something Else", "Low Tide", [])]));
+        }
+    }
+
+    [TestMethod]
+    public async Task With_MusicBrainz_left_out_every_track_is_still_listened_to()
+    {
+        var library = Path.Combine(Folder, "music");
+        await MakeTrack(Path.Combine(library, "Low Tide", "Harbour Lights"), "01 Pier.flac", "Pier", 1);
+        await MakeTrack(Path.Combine(library, "Low Tide", "Harbour Lights"), "02 Gulls.flac", "Gulls", 2);
+
+        var settings = new JellyfinSettings();
+        settings.Settings.DriveProfiles = [new DriveProfile { Name = "M", Enabled = true, MusicLibraryPath = library }];
+        settings.Settings.AcoustIdApiKey = "app-key";
+        settings.Settings.ListenToEveryTrack = true;
+
+        var acoustId = new HearsAnotherSong();
+        var listener = new MusicListener(acoustId, settings, Path.Combine(Folder, "data"), findFfmpeg: () => "ffmpeg.exe",
+            fingerprint: (_, path) => ("FP-" + Path.GetFileName(path), 200), supported: _ => true);
+
+        var http = new HttpClient(new FakeMetadataWeb());
+        var deezer = new FakeAlbumSource(MusicAlbumSources.Deezer, AppleAlbum("Harbour Lights") with { Id = "deezer:7", Source = MusicAlbumSources.Deezer });
+
+        var fixer = new MetadataFixerService(
+            new JellyfinClient(http, settings), settings, new HistoryService(settings), http, [new MusicBrainzSource()], Path.Combine(Folder, "data"),
+            musicBrainz: new FakeMusicBrainz { Reachable = false }, musicBackups: [deezer], listener: listener);
+
+        await fixer.ScanAsync(MetadataKind.Music);
+
+        Assert.AreEqual(2, acoustId.Asked, "MusicBrainz didn't answer, but both tracks were listened to.");
+        Assert.HasCount(2, fixer.State(MetadataKind.Music).Reviews.Single().SoundMismatches);
+    }
+
+    [TestMethod]
     [DataRow(".mp3")]
     [DataRow(".flac")]
     public async Task A_title_with_curly_quotes_and_accents_is_written_and_reads_back(string extension)
