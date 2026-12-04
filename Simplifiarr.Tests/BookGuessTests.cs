@@ -139,3 +139,39 @@ public class BookMatchTests
         Assert.IsTrue(BookSource.SameTitle("The Guide to Piers", "Guide to Piers"));
     }
 }
+
+[TestClass]
+public class BookSeriesTests
+{
+    [TestMethod]
+    public void A_sites_series_listing_is_read_with_its_number()
+    {
+        Assert.AreEqual(("Pier Tales", (double?)2), BookSeriesText.FromListing("Pier Tales, Book 2"));
+        Assert.AreEqual(("Pier tales", (double?)10), BookSeriesText.FromListing("Pier tales ; 10"));
+        Assert.AreEqual(("Pier Tales", (double?)3), BookSeriesText.FromListing("Pier Tales #3"));
+        Assert.AreEqual(("Harbour, Pier tales", (double?)null), BookSeriesText.FromListing("Harbour, Pier tales ;"));
+        Assert.IsNull(BookSeriesText.FromListing("  "));
+    }
+
+    [TestMethod]
+    public void A_title_names_its_series_only_with_a_clear_number()
+    {
+        Assert.AreEqual(("Pier Tales", 2.0), BookSeriesText.FromTitle("Pier Tales 2: The Trail of the Lantern"));
+        Assert.AreEqual(("Harbour Academy", 8.6), BookSeriesText.FromTitle("Harbour Academy 8.6: Live and Let Gulls"));
+        Assert.AreEqual(("The Lantern", 3.0), BookSeriesText.FromTitle("Quiet Pier (The Lantern #3)"));
+        Assert.AreEqual(("Pier Apprentice", 1.0), BookSeriesText.FromTitle("[Pier Apprentice] - 01 - The Rising Tide"));
+        Assert.AreEqual(("Pier Tales", 4.0), BookSeriesText.FromTitle("Pier Tales Book 4"));
+        Assert.IsNull(BookSeriesText.FromTitle("Catch 22"));
+        Assert.IsNull(BookSeriesText.FromTitle("1984"));
+        Assert.IsNull(BookSeriesText.FromTitle("The Quiet Harbour"));
+    }
+
+    [TestMethod]
+    public void The_series_field_goes_to_calibre_as_its_name_and_number()
+    {
+        CollectionAssert.AreEqual(new[] { "series:Pier Tales", "series_index:2.5" }, MetadataFixerService.CalibreFields(MetadataFields.BookSeries, ["Pier Tales #2.5"]).ToList());
+        CollectionAssert.AreEqual(new[] { "series:" }, MetadataFixerService.CalibreFields(MetadataFields.BookSeries, []).ToList(), "No series clears it.");
+        Assert.AreEqual(("Pier Tales", (double?)2), BookSeriesText.Parse("Pier Tales #2"));
+        Assert.AreEqual(("Pier Tales", (double?)null), BookSeriesText.Parse("Pier Tales"));
+    }
+}

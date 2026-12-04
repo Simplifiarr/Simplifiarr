@@ -1178,6 +1178,16 @@ public partial class MetadataFixerService : IMetadataFixerService
             return (new MetadataReview { Item = item, Match = MetadataMatch.None, Problem = exception.Message }, ids);
         }
 
+        // A book's own title often names its series ("Pier Tales 2: Title"):
+        // that stands in when the site that found it gives none, or no number.
+        if (item.Kind == MetadataKind.Books &&
+            found.FirstOrDefault(result => result.Match != MetadataMatch.None) is { } first &&
+            (BookSeriesText.FromTitle(asked.Get(MetadataFields.Title).FirstOrDefault()) ?? BookSeriesText.FromTitle(item.Get(MetadataFields.Title).FirstOrDefault())) is { } own &&
+            !found.Any(result => result.Match != MetadataMatch.None && BookSeriesText.Parse(result.Values.GetValueOrDefault(MetadataFields.BookSeries)?.FirstOrDefault()).Index is not null))
+        {
+            first.Values[MetadataFields.BookSeries] = [BookSeriesText.Field(own.Name, own.Index)!];
+        }
+
         return (MetadataPlanner.Plan(item, rules, fields, sources.Select(source => source.Name).ToList(), found), ids);
     }
 

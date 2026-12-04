@@ -165,3 +165,94 @@ public static partial class BookGuess
                words.All(word => char.IsUpper(word[0]) && word.All(character => char.IsLetter(character) || character is '.' or '\'' or '-'));
     }
 }
+
+/// <summary>
+/// A book's series and its number in it, from the ways sites and titles
+/// write them: "Pier Tales, Book 2", "Pier tales ; 2", "Pier Tales #2",
+/// "Quiet (Pier Tales #3)", "[Pier Tales] - 01 - Title", "Pier Tales 8.6: Title".
+/// </summary>
+public static partial class BookSeriesText
+{
+    [GeneratedRegex(@"\(([^()#]+?)\s*,?\s*#\s*(\d+(?:\.\d+)?)\)")]
+    private static partial Regex InBrackets();
+
+    [GeneratedRegex(@"^\[([^\]]+)\]\s*-\s*(\d+(?:\.\d+)?)\s*-\s*\S")]
+    private static partial Regex Bracketed();
+
+    [GeneratedRegex(@"^(.+?)\s*(?:[,;:]\s*)?(?:book|vol\.?|volume|no\.?|#|;)\s*(\d+(?:\.\d+)?)\s*$", RegexOptions.IgnoreCase)]
+    private static partial Regex Labelled();
+
+    [GeneratedRegex(@"^(.+?)\s*[;,]\s*(\d+(?:\.\d+)?)\s*$")]
+    private static partial Regex Numbered();
+
+    [GeneratedRegex(@"^(.+?\p{L})\s+(\d+(?:\.\d+)?)\s*[:_]\s+\S")]
+    private static partial Regex BeforeTitle();
+
+    /// <summary>The series and number a site lists ("Pier Tales, Book 2"); the number may be missing.</summary>
+    public static (string Name, double? Index)? FromListing(string? text)
+    {
+        var listed = text?.Trim().TrimEnd(';', ',', '.').Trim() ?? string.Empty;
+
+        if (listed.Length == 0)
+        {
+            return null;
+        }
+
+        var match = Labelled().Match(listed);
+
+        if (!match.Success)
+        {
+            match = Numbered().Match(listed);
+        }
+
+        if (match.Success)
+        {
+            return (Clean(match.Groups[1].Value), Number(match.Groups[2].Value));
+        }
+
+        return (Clean(listed), null);
+    }
+
+    /// <summary>The series and number a title carries; null when it names none.</summary>
+    public static (string Name, double Index)? FromTitle(string? title)
+    {
+        var text = title?.Trim() ?? string.Empty;
+
+        foreach (var pattern in new[] { InBrackets(), Bracketed(), BeforeTitle() })
+        {
+            if (pattern.Match(text) is { Success: true } match && Number(match.Groups[2].Value) is { } index)
+            {
+                return (Clean(match.Groups[1].Value), index);
+            }
+        }
+
+        return Labelled().Match(text) is { Success: true } labelled && labelled.Groups[1].Value.Contains(' ') && Number(labelled.Groups[2].Value) is { } number
+            ? (Clean(labelled.Groups[1].Value), number)
+            : null;
+    }
+
+    /// <summary>"Name #2" as the Series field shows it, or null.</summary>
+    public static string? Field(string? name, double? index) => BookRecord.SeriesText(name, index);
+
+    /// <summary>The Series field's "Name #2" back into its name and number.</summary>
+    public static (string? Name, double? Index) Parse(string? field)
+    {
+        var text = field?.Trim() ?? string.Empty;
+
+        if (text.Length == 0)
+        {
+            return (null, null);
+        }
+
+        var hash = text.LastIndexOf('#');
+
+        return hash > 0 && Number(text[(hash + 1)..]) is { } index
+            ? (text[..hash].Trim(), index)
+            : (text, null);
+    }
+
+    private static double? Number(string text) =>
+        double.TryParse(text.Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var number) && number is >= 0 and < 10000 ? number : null;
+
+    private static string Clean(string name) => name.Trim().TrimEnd(',', ';', ':', '-').Trim();
+}

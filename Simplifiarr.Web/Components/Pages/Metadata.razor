@@ -944,7 +944,7 @@ else if (_settings is not null)
     private async Task ChooseAsync(string itemId)
     {
         // A pasted address works as well as the bare id. MusicBrainz's ids are long ones (GUIDs).
-        // A book's: an ISBN, or an Open Library or Google Books page; its sources tell them apart.
+        // A book's: an ISBN, or a Hardcover, Open Library or Google Books page; its sources tell them apart.
         var id =
             _kind switch
             {
@@ -1439,7 +1439,7 @@ else if (_settings is not null)
     private string ChooseLabel =>
         _kind switch
         {
-            MetadataKind.Books => "Its ISBN, or its Open Library or Google Books page's address:",
+            MetadataKind.Books => "Its ISBN, or its Hardcover, Open Library or Google Books page's address:",
             MetadataKind.Music => $"{FirstMatcher} release id, or its page's address:",
             MetadataKind.Tv => "Its TVDB, TMDB or IMDb id, or its page's address:",
             _ => "Its TMDB or IMDb id, or its page's address:"

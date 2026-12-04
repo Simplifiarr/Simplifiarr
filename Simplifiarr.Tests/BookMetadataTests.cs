@@ -489,6 +489,27 @@ public class BookFixerTests : TempFolderTest
     }
 
     [TestMethod]
+    public async Task A_series_named_in_its_title_is_offered_and_written_to_calibre_with_its_number()
+    {
+        var (library, calibre) = CalibreLibrary();
+        calibre.Books[7] = calibre.Books[7] with { Title = "Pier Tales 2: Harbour Lights" };
+
+        var (fixer, _) = Fixer(library, calibre);
+
+        await fixer.ScanAsync(MetadataKind.Books);
+
+        var review = fixer.State(MetadataKind.Books).Reviews.Single();
+        var series = review.Changes.Single(change => change.Field == MetadataFields.BookSeries);
+
+        Assert.AreEqual("Pier Tales #2", series.New.Single());
+        Assert.AreEqual(1, (await fixer.ApplyAsync(MetadataKind.Books, [new MetadataApply(review, [MetadataFields.BookSeries])])).Fixed);
+
+        var set = calibre.Sets.Single().Fields;
+        CollectionAssert.Contains(set, "series:Pier Tales");
+        CollectionAssert.Contains(set, "series_index:2");
+    }
+
+    [TestMethod]
     public async Task A_backup_source_is_only_asked_when_the_others_found_nothing()
     {
         var (library, calibre) = CalibreLibrary();

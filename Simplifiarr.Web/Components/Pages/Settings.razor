@@ -811,6 +811,27 @@ else
 
         <div class="group-card">
             <div class="group-card-header">
+                <div class="group-card-title">Hardcover</div>
+                <div class="group-card-meta" style="white-space: normal">For the Metadata Fixer's Books: series and each book's number in it, blurbs, genres and covers</div>
+            </div>
+
+            <div style="padding: 0 1.1rem 1.1rem">
+                <label class="form-label" for="hardcover-token">API token (optional)</label>
+                <input id="hardcover-token"
+                       class="form-control"
+                       type="password"
+                       autocomplete="off"
+                       @bind="_settings.HardcoverApiToken" />
+                <div class="cell-note mt-1">
+                    Free with a Hardcover account: on <a href="@Simplifiarr.Core.Services.Metadata.HardcoverSource.NewTokenPage" target="_blank" rel="noopener">Hardcover's API page</a>,
+                    make a token with only "read:catalog" ticked, and paste it here. It allows 5,000 lookups a day.
+                    Books asks Hardcover first when it's set, then Google Books and Open Library.
+                </div>
+            </div>
+        </div>
+
+        <div class="group-card">
+            <div class="group-card-header">
                 <div class="group-card-title">Google Books</div>
                 <div class="group-card-meta" style="white-space: normal">For the Metadata Fixer's Books: publishers' descriptions, an edition's ISBN and publisher</div>
             </div>

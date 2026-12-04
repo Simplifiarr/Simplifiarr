@@ -188,7 +188,8 @@ builder.Services.AddSingleton<IMetadataFixerService>(services =>
             new OmdbSource(http, MetadataKind.Tv),
             new MusicBrainzSource(),
 
-            // Books: Google Books' blurbs and editions first, then Open Library.
+            // Books: Hardcover's series first (with a token), then Google Books' blurbs and editions, then Open Library.
+            new HardcoverSource(http),
             new GoogleBooksSource(http),
             new OpenLibrarySource(http)
         ],

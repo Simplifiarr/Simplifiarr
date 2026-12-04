@@ -103,6 +103,14 @@ public class SimplifiarrSettings
         string.Empty;
 
     /// <summary>
+    /// A Hardcover (hardcover.app) API token (free), for the Metadata
+    /// Fixer's Books: series numbers and how many books a series has.
+    /// Make it with only the "read:catalog" permission.
+    /// </summary>
+    public string HardcoverApiToken { get; set; } =
+        string.Empty;
+
+    /// <summary>
     /// An OMDb API key (free for 1,000 lookups a day), for IMDb's details
     /// on the Metadata Fixer's TV and movies when TMDB and TVDB miss.
     /// </summary>

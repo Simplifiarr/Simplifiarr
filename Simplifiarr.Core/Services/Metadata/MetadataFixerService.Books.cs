@@ -398,7 +398,7 @@ public partial class MetadataFixerService
             }
 
             undo.Old[change.Field] = [.. change.Now];
-            fields.Add(CalibreField(change.Field, change.New));
+            fields.AddRange(CalibreFields(change.Field, change.New));
         }
 
         undo.CalibreLibrary = book.Library;
@@ -471,6 +471,9 @@ public partial class MetadataFixerService
                     break;
                 case MetadataFields.Publisher:
                     opf.Publisher = value;
+                    break;
+                case MetadataFields.BookSeries:
+                    (opf.Series, opf.SeriesIndex) = BookSeriesText.Parse(value);
                     break;
                 case MetadataFields.Ids:
                     opf.Identifiers = change.New
@@ -561,7 +564,7 @@ public partial class MetadataFixerService
             return;
         }
 
-        var fields = undo.Old.Select(entry => CalibreField(entry.Key, entry.Value)).ToList();
+        var fields = undo.Old.SelectMany(entry => CalibreFields(entry.Key, entry.Value)).ToList();
 
         if (undo.CoverBackup is { } cover && File.Exists(cover))
         {
@@ -596,6 +599,20 @@ public partial class MetadataFixerService
                 ? "Calibre is open. Close it and apply again: it keeps its own copy of the library and would undo the change."
                 : null;
 
+    /// <summary>
+    /// A field as calibredb's set_metadata takes it, and the series' number
+    /// beside the series ("series:Name", "series_index:2").
+    /// </summary>
+    public static IEnumerable<string> CalibreFields(string field, IReadOnlyList<string> values)
+    {
+        yield return CalibreField(field, values);
+
+        if (field == MetadataFields.BookSeries && BookSeriesText.Parse(values.FirstOrDefault()).Index is { } index)
+        {
+            yield return $"series_index:{index.ToString(CultureInfo.InvariantCulture)}";
+        }
+    }
+
     /// <summary>A field as calibredb's set_metadata takes it ("tags:A,B"); no values clears it.</summary>
     public static string CalibreField(string field, IReadOnlyList<string> values)
     {
@@ -616,6 +633,7 @@ public partial class MetadataFixerService
                 : "pubdate:0101-01-01T00:00:00+00:00",
             MetadataFields.Publisher => $"publisher:{first}",
             MetadataFields.Ids => $"identifiers:{string.Join(",", values)}",
+            MetadataFields.BookSeries => $"series:{BookSeriesText.Parse(first).Name}",
             _ => throw new ArgumentOutOfRangeException(nameof(field), field, "Calibre doesn't keep this field.")
         };
     }

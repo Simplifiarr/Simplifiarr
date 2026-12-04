@@ -36,7 +36,7 @@ public abstract partial class BookSource : IMetadataSource
 
     public IReadOnlyCollection<string> Provides { get; } = MetadataFields.Book.Select(field => field.Key).ToList();
 
-    public string? NotReady(SimplifiarrSettings settings) => null;
+    public virtual string? NotReady(SimplifiarrSettings settings) => null;
 
     /// <summary>The least time between two requests to it.</summary>
     public TimeSpan Gap { get; set; } = TimeSpan.FromMilliseconds(500);
@@ -44,7 +44,17 @@ public abstract partial class BookSource : IMetadataSource
     public abstract Task<MetadataFound?> LookupAsync(MetadataItem item, IReadOnlyList<string> ids, SimplifiarrSettings settings, string? chosenId, CancellationToken cancellationToken);
 
     /// <summary>A JSON answer, kept for a month when <paramref name="cacheName"/> is given; null when there is none.</summary>
-    protected async Task<JsonDocument?> GetAsync(string url, string? cacheName, CancellationToken cancellationToken)
+    protected Task<JsonDocument?> GetAsync(string url, string? cacheName, CancellationToken cancellationToken) =>
+        SendAsync(() => new HttpRequestMessage(HttpMethod.Get, url), cacheName, cancellationToken);
+
+    /// <summary>
+    /// What it refused a request for, as a message to show (a key it won't
+    /// take); null to say only that it answered with an error.
+    /// </summary>
+    protected virtual string? Refused(HttpStatusCode status, string body) => null;
+
+    /// <summary>The JSON answer to a request, kept for a month when <paramref name="cacheName"/> is given; null when there is none.</summary>
+    protected async Task<JsonDocument?> SendAsync(Func<HttpRequestMessage> makeRequest, string? cacheName, CancellationToken cancellationToken)
     {
         var cached = cacheName is not null && _cacheFolder is not null ? Path.Combine(_cacheFolder, cacheName) : null;
 
@@ -79,7 +89,7 @@ public abstract partial class BookSource : IMetadataSource
 
             _lastUtc = DateTime.UtcNow;
 
-            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            using var request = makeRequest();
             request.Headers.UserAgent.ParseAdd($"Simplifiarr ( https://github.com/{UpdateService.Repository} )");
 
             using var response = await _http.SendAsync(request, cancellationToken);
@@ -99,7 +109,9 @@ public abstract partial class BookSource : IMetadataSource
 
             if (!response.IsSuccessStatusCode)
             {
-                throw new InvalidOperationException($"{Name} answered with an error ({(int)response.StatusCode}). Check again later.");
+                var body = await response.Content.ReadAsStringAsync(cancellationToken);
+
+                throw new InvalidOperationException(Refused(response.StatusCode, body) ?? $"{Name} answered with an error ({(int)response.StatusCode}). Check again later.");
             }
 
             var text = await response.Content.ReadAsStringAsync(cancellationToken);
@@ -468,6 +480,7 @@ public sealed class GoogleBooksSource(HttpClient http, string? cacheFolder = nul
         Put(values, MetadataFields.Genres, BookGenres.From(Texts(info, "categories"), keepOthers: true));
         Put(values, MetadataFields.Year, [year]);
         Put(values, MetadataFields.Publisher, [Text(info, "publisher")]);
+        Put(values, MetadataFields.BookSeries, [BookSeriesText.FromTitle(Text(info, "title")) is { } series ? BookSeriesText.Field(series.Name, series.Index) : null]);
         Put(
             values,
             MetadataFields.Ids,
@@ -641,6 +654,12 @@ public sealed class OpenLibrarySource(HttpClient http, string? cacheFolder = nul
         Put(values, MetadataFields.Genres, BookGenres.From(subjects, keepOthers: false));
         Put(values, MetadataFields.Year, [year]);
         Put(values, MetadataFields.Publisher, [edition is null ? null : Texts(edition.RootElement, "publishers").FirstOrDefault()]);
+
+        // The series the edition lists ("Pier Tales, Book 2"), else the one its title names.
+        var listed = edition is null ? null : Texts(edition.RootElement, "series").Select(BookSeriesText.FromListing).FirstOrDefault(series => series is not null);
+        var titled = BookSeriesText.FromTitle(Text(doc, "title"));
+        var series = listed is { Index: not null } || titled is null ? listed : (titled.Value.Name, titled.Value.Index);
+        Put(values, MetadataFields.BookSeries, [series is { } named ? BookSeriesText.Field(named.Name, named.Index) : null]);
         Put(values, MetadataFields.Ids, [workId is null ? null : MetadataIds.Make("openlibrary", workId), isbn is null ? null : MetadataIds.Make("isbn", isbn)]);
         Put(values, MetadataFields.Poster, [doc.TryGetProperty("cover_i", out var cover) && cover.ValueKind == JsonValueKind.Number && cover.GetInt64() > 0 ? $"https://covers.openlibrary.org/b/id/{cover.GetInt64()}-L.jpg" : null]);
 

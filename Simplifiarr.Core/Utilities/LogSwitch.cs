@@ -43,6 +43,7 @@ public static class LogSwitch
         settings.TvdbApiKey,
         settings.TvdbPin,
         settings.GoogleBooksApiKey,
+        settings.HardcoverApiToken,
         settings.OmdbApiKey,
         settings.AcoustIdApiKey,
         settings.AcoustIdUserKey,
