@@ -1192,14 +1192,13 @@ a.stat-card:focus-visible {
 
 .source-counts {
     display: flex;
-    flex-wrap: wrap;
-    column-gap: 1.25rem;
-    row-gap: 0.15rem;
+    flex-direction: column;
+    gap: 0.1rem;
     margin-top: 0.2rem;
 }
 
 .source-count {
-    white-space: nowrap;
+    overflow-wrap: anywhere;
 }
 
 .toolbar-actions {

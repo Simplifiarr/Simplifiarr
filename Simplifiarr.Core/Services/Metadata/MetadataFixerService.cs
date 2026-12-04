@@ -19,6 +19,11 @@ public sealed class MetadataScanState
     /// <summary>Albums whose tracks are all seeding: their tags can't change without breaking the torrent.</summary>
     public int Seeding { get; set; }
 
+    /// <summary>Music: the tracks of the albums checked so far, and of them all.</summary>
+    public int TracksDone { get; set; }
+
+    public int TracksTotal { get; set; }
+
     /// <summary>What it's doing before it starts counting ("Reading tags: 1,200 of 8,000").</summary>
     public string? Status { get; set; }
 
@@ -257,6 +262,8 @@ public partial class MetadataFixerService : IMetadataFixerService
             {
                 Total = state.Total,
                 Done = state.Done,
+                TracksDone = state.TracksDone,
+                TracksTotal = state.TracksTotal,
                 Complete = state.Complete,
                 Seeding = state.Seeding,
                 Error = state.Error,
@@ -307,6 +314,8 @@ public partial class MetadataFixerService : IMetadataFixerService
         state.Error = null;
         state.Done = 0;
         state.Total = 0;
+        state.TracksDone = 0;
+        state.TracksTotal = 0;
         state.Complete = 0;
         state.Seeding = 0;
         state.Decided = 0;

@@ -88,6 +88,7 @@ public partial class MetadataFixerService
 
         state.Status = null;
         state.Total = albums.Count;
+        state.TracksTotal = albums.Sum(album => album.Tracks.Count);
         Changed?.Invoke();
 
         var byFolder = albums.ToDictionary(album => album.Folder, StringComparer.OrdinalIgnoreCase);
@@ -127,6 +128,7 @@ public partial class MetadataFixerService
 
                     lock (state)
                     {
+                        state.TracksDone += byFolder[entry.Id].Tracks.Count;
                         unanswered = lookup.Outcome == MusicOutcome.Unanswered ? unanswered + 1 : 0;
 
                         if (!skip && lookup.MusicBrainzUnanswered is { } notAnswered)

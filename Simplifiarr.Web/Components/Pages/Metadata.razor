@@ -202,7 +202,7 @@ else if (_settings is not null)
         <div class="toolbar-summary">
             @if (state.Running)
             {
-                <span role="status"><i class="bi bi-hourglass-split" aria-hidden="true"></i> @(state.Status ?? $"Checked {state.Done:N0} of {state.Total:N0}")</span>
+                <span role="status"><i class="bi bi-hourglass-split" aria-hidden="true"></i> @(state.Status ?? (state.TracksTotal > 0 ? $"Checked {state.Done:N0} of {state.Total:N0} albums · {state.TracksDone:N0} of {state.TracksTotal:N0} tracks" : $"Checked {state.Done:N0} of {state.Total:N0}"))</span>
                 <SourceCounts Counts="state.Sources()" />
             }
             else if (state.FinishedUtc is { } finished)

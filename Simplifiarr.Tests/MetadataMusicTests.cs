@@ -672,6 +672,8 @@ public class MetadataMusicServiceTests : TempFolderTest
         Assert.AreEqual(0, apple.Searches);
         Assert.AreEqual(1, musicBrainz.Searches);
         Assert.AreEqual(MusicAlbumSources.MusicBrainz, fixer.State(MetadataKind.Music).Reviews.Single().MatchSource);
+        Assert.AreEqual(2, fixer.State(MetadataKind.Music).TracksTotal, "Tracks are counted as well as albums.");
+        Assert.AreEqual(2, fixer.State(MetadataKind.Music).TracksDone);
     }
 
     private sealed class HearsAnotherSong : IAcoustIdClient
