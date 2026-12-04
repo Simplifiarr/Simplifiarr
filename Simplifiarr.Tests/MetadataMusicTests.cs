@@ -345,6 +345,12 @@ public class MetadataMusicServiceTests : TempFolderTest
 
         public int GenreLookups { get; private set; }
 
+        /// <summary>The album's other editions, handed out by its release group.</summary>
+        public List<MbRelease> Editions { get; } = [];
+
+        public Task<IReadOnlyList<MbRelease>> GetEditionsAsync(string releaseGroupId, MusicLookupAnswer? answer = null) =>
+            Task.FromResult<IReadOnlyList<MbRelease>>(Editions.Where(edition => edition.ReleaseGroupId == releaseGroupId).ToList());
+
         public int BarcodeLookups { get; private set; }
 
         public async IAsyncEnumerable<MbRelease> FindByBarcodeAsync(

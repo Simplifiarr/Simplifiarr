@@ -515,6 +515,14 @@ public partial class MetadataFixerService
             hearing = await listener!.HearAsync(writable, cancellationToken);
         }
 
+        // Some tracks aren't on this release: another edition of the same
+        // album (the deluxe, another country's) may have every one. One request.
+        if (!skipMusicBrainz && chosenId is null && !answer.Unanswered &&
+            match is { Release.Source: MusicAlbumSources.MusicBrainz, Unmatched.Count: > 0, Release.ReleaseGroupId: { } editionsOf })
+        {
+            match = await OtherEditionAsync(musicBrainz, album.Tracks, match, editionsOf, hearing, answer);
+        }
+
         var musicBrainzUnanswered = skipMusicBrainz || answer.Unanswered;
 
         if (match is null && musicBrainzUnanswered)
@@ -647,6 +655,31 @@ public partial class MetadataFixerService
         }
 
         return (match, hearing);
+    }
+
+    /// <summary>The edition of the album that fits the folder best: the one it had, unless another fits better.</summary>
+    private static async Task<MusicMatch> OtherEditionAsync(
+        IMusicBrainzClient musicBrainz,
+        IReadOnlyList<MusicTrack> tracks,
+        MusicMatch match,
+        string releaseGroupId,
+        MusicHearing hearing,
+        MusicLookupAnswer answer)
+    {
+        var heard = hearing.Tracks.Count > 0 ? hearing.Recordings : null;
+        var best = match;
+
+        foreach (var edition in await musicBrainz.GetEditionsAsync(releaseGroupId, answer))
+        {
+            if (!string.Equals(edition.Id, match.Release.Id, StringComparison.OrdinalIgnoreCase) &&
+                MusicBrainzMatcher.Match(tracks, edition, heard: heard) is { } other &&
+                other.Unmatched.Count < best.Unmatched.Count)
+            {
+                best = Better(other, best) ?? best;
+            }
+        }
+
+        return best;
     }
 
     /// <summary>The one that fits the whole folder, then the higher score; the one already had on a tie.</summary>
@@ -851,6 +884,218 @@ public partial class MetadataFixerService
         }
 
         return (undo, problems);
+    }
+
+    /// <summary>How many releases a split looks at, at most: each is a MusicBrainz request (kept a month).</summary>
+    private const int SplitReleasesAtMost = 20;
+
+    public async Task<MusicSplit> PlanSplitAsync(MetadataReview review, CancellationToken cancellationToken = default)
+    {
+        var musicBrainz = _musicBrainz ?? throw new InvalidOperationException("MusicBrainz isn't available.");
+
+        if (review.MatchSource != MusicAlbumSources.MusicBrainz || string.IsNullOrWhiteSpace(review.MatchId))
+        {
+            throw new InvalidOperationException("Only an album matched on MusicBrainz can be split. Pick its MusicBrainz release with Not this one first.");
+        }
+
+        var folder = review.Item.Path;
+
+        if (!Directory.Exists(folder))
+        {
+            throw new InvalidOperationException("Its folder isn't there any more.");
+        }
+
+        var settings = await _settings.GetSettingsAsync();
+        var rules = settings.MetadataRules.For(MetadataKind.Music);
+
+        var root =
+            MusicCleanupService.LibraryRoots(settings)
+                .Where(library => PathContainment.IsPathUnderRoot(folder, library))
+                .OrderByDescending(library => library.Length)
+                .FirstOrDefault()
+            ?? throw new InvalidOperationException("Its folder isn't in a music library from Settings.");
+
+        var tracks = await Task.Run(() => ReadAlbumTracks(folder, cancellationToken), cancellationToken);
+        var seeding = await SeedingCheck.CreateAsync(_torrents);
+
+        var unwritable =
+            tracks
+                .Where(track => track.Tags.Problem is not null ||
+                                !MusicTagWriter.CanWrite(track.Extension) ||
+                                seeding.Check(track.Path).State is SeedState.Seeding or SeedState.Unknown)
+                .Select(track => track.Path)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        // Someone is waiting: MusicBrainz's pauses are waited out.
+        var answer = new MusicLookupAnswer { Patient = true };
+
+        var main =
+            await musicBrainz.GetReleaseAsync(review.MatchId, answer)
+            ?? throw new InvalidOperationException(answer.Unanswered ? "MusicBrainz isn't answering right now. Try again later." : "MusicBrainz doesn't have its release any more.");
+
+        var hearing = _listener is null ? MusicHearing.None : await _listener.HearAsync(tracks, cancellationToken);
+        var lengths = _listener is null ? new Dictionary<string, int>() : await _listener.LengthsAsync(tracks, cancellationToken);
+        var heard = hearing.Recordings;
+
+        var leftovers =
+            MusicBrainzMatcher.Match(tracks, main, heard: heard).Unmatched
+                .Where(path => !unwritable.Contains(path))
+                .Select(path => tracks.First(track => track.Path == path))
+                .ToList();
+
+        // Where the leftovers may belong: the releases they were heard on
+        // (those most of them share first), then, for tracks not heard, the
+        // releases a search for their title and artist finds.
+        var ids =
+            leftovers
+                .Where(track => hearing.Tracks.ContainsKey(track.Path))
+                .SelectMany(track => hearing.Tracks[track.Path].Recordings.SelectMany(recording => recording.ReleaseIds).Distinct(StringComparer.OrdinalIgnoreCase))
+                .GroupBy(id => id, StringComparer.OrdinalIgnoreCase)
+                .OrderByDescending(group => group.Count())
+                .Select(group => group.Key)
+                .Take(SplitReleasesAtMost / 2)
+                .ToList();
+
+        foreach (var track in leftovers.Where(track => !hearing.Tracks.ContainsKey(track.Path) && track.Tags.Title is not null))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var hits = await musicBrainz.FindRecordingsAsync(track.Tags.Title!, track.Tags.AlbumArtist ?? track.Tags.Artist ?? main.Artist, answer);
+
+            ids.AddRange(hits.Take(3).SelectMany(hit => hit.ReleaseIds.Take(4)));
+        }
+
+        var releases = new List<MbRelease>();
+
+        foreach (var id in ids.Distinct(StringComparer.OrdinalIgnoreCase).Where(id => !string.Equals(id, main.Id, StringComparison.OrdinalIgnoreCase)).Take(SplitReleasesAtMost))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (await musicBrainz.GetReleaseAsync(id, answer) is { } release)
+            {
+                releases.Add(release);
+            }
+        }
+
+        return MusicSplitPlanner.Plan(folder, root, tracks, unwritable, main, releases, heard, lengths, rules, File.Exists);
+    }
+
+    public async Task<MetadataApplyResult> ApplySplitAsync(MetadataReview review, MusicSplit split)
+    {
+        var problems = new List<string>();
+        var moved = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var made = split.Releases.Count(release => !release.Stays);
+
+        var undo = new MetadataUndo
+        {
+            Kind = MetadataKind.Music,
+            ItemId = split.Folder,
+            Name = $"{review.Item.DisplayName}: " + string.Join(", ", new[] { made > 0 ? $"split into {made + 1} releases" : null, split.ToSort.Count > 0 ? $"{split.ToSort.Count} track(s) to Sort" : null, made == 0 && split.ToSort.Count == 0 ? "tagged" : null }.OfType<string>()),
+            Fields = split.Releases.SelectMany(release => release.Tracks).SelectMany(track => track.Fields).Distinct().ToList()
+        };
+
+        // Moved first, then tagged where they are: undo puts the tags back,
+        // then moves them back.
+        var moves =
+            split.Releases.Where(release => !release.Stays).SelectMany(release => release.Tracks).Where(track => track.Moves).Select(track => (track.Path, track.NewPath))
+                .Concat(split.ToSort.Select(track => (track.Path, track.NewPath)));
+
+        foreach (var (from, to) in moves)
+        {
+            var name = Path.GetFileName(from);
+
+            try
+            {
+                if (!File.Exists(from))
+                {
+                    problems.Add($"{name} isn't there any more.");
+                }
+                else if (File.Exists(to))
+                {
+                    problems.Add($"{name}: there's already a file of that name in {Path.GetDirectoryName(to)}, so it was left.");
+                }
+                else
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+                    File.Move(from, to);
+                    moved[from] = to;
+                    undo.Moves.Add(new MetadataUndoMove { From = from, To = to });
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                problems.Add($"{name} couldn't be moved ({exception.Message}).");
+            }
+        }
+
+        var seeding = await SeedingCheck.CreateAsync(_torrents);
+
+        foreach (var track in split.Releases.SelectMany(release => release.Tracks).Where(track => track.Fields.Count > 0))
+        {
+            var path = track.Moves ? moved.GetValueOrDefault(track.Path) : track.Path;
+
+            if (path is null || !File.Exists(path))
+            {
+                continue;
+            }
+
+            var parts = MusicAlbumPlanner.Parts(track.Fields);
+            var now = MusicTagReader.Read(path);
+
+            if (now.Problem is not null)
+            {
+                problems.Add($"{Path.GetFileName(path)}: {now.Problem}.");
+
+                continue;
+            }
+
+            var tags = now.Copy();
+            MusicAlbumPlanner.Take(tags, track.New, parts);
+
+            if (await MusicTagWriter.WriteAsync(path, tags, seeding, parts) is { } problem)
+            {
+                problems.Add($"{Path.GetFileName(path)}: {problem}");
+            }
+            else
+            {
+                undo.Tags.Add(new MetadataUndoTags { Path = path, Parts = parts, Old = now });
+            }
+        }
+
+        if (undo.Moves.Count > 0 || undo.Tags.Count > 0)
+        {
+            await SaveUndoAsync(undo);
+        }
+
+        try
+        {
+            await _jellyfin.FoldersChangedAsync(split.Releases.Select(release => release.Folder).Distinct(StringComparer.OrdinalIgnoreCase).ToList());
+        }
+        catch (InvalidOperationException exception)
+        {
+            AppLog.Info($"Jellyfin wasn't told about the split of {split.Folder}: {exception.Message}");
+        }
+
+        AppLog.Info($"Split {split.Folder}: {moved.Count} track(s) moved, {undo.Tags.Count} tagged, {problems.Count} problem(s).");
+
+        // Its card, looked at again: what's left in the folder should now be one release.
+        try
+        {
+            await RecheckMusicAsync(split.Folder, review.MatchId);
+        }
+        catch (InvalidOperationException)
+        {
+            var state = State(MetadataKind.Music);
+
+            lock (state)
+            {
+                state.Reviews.RemoveAll(existing => existing.Item.Id == split.Folder);
+            }
+
+            Changed?.Invoke();
+        }
+
+        return new MetadataApplyResult(problems.Count == 0 ? 1 : 0, problems);
     }
 
     /// <summary>Puts the tags an apply changed back as they were.</summary>

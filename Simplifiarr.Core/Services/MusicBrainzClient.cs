@@ -36,7 +36,19 @@ public sealed record MbRelease(
 
     /// <summary>Its barcode (UPC/EAN), when the source lists one: the surest way to find it on MusicBrainz.</summary>
     public string? Barcode { get; init; }
+
+    /// <summary>What kind of release its album is: "Album", "Single", "EP" (MusicBrainz only).</summary>
+    public string? PrimaryType { get; init; }
+
+    /// <summary>"Compilation", "Live", "Soundtrack" and the like (MusicBrainz only).</summary>
+    public IReadOnlyList<string> SecondaryTypes { get; init; } = [];
+
+    /// <summary>"Official", "Promotion", "Bootleg" (MusicBrainz only).</summary>
+    public string? Status { get; init; }
 }
+
+/// <summary>A recording a search by title found, and the releases it's on.</summary>
+public sealed record MbRecordingHit(string Id, string Title, string Artist, int? LengthMs, IReadOnlyList<string> ReleaseIds);
 
 public sealed record MbMedium(int Position, string? Format, IReadOnlyList<MbTrack> Tracks);
 
@@ -50,6 +62,9 @@ public sealed record MbTrack(int Position, string Title, string Artist)
 
     /// <summary>The first credited artist's id.</summary>
     public string? ArtistId { get; init; }
+
+    /// <summary>How long it is on this release, in milliseconds, when MusicBrainz knows.</summary>
+    public int? LengthMs { get; init; }
 }
 
 public interface IMusicBrainzClient : IMusicAlbumSource
@@ -62,6 +77,14 @@ public interface IMusicBrainzClient : IMusicAlbumSource
 
     /// <summary>The releases with this barcode, the closest track count first (two requests at most, not a search by name).</summary>
     IAsyncEnumerable<MbRelease> FindByBarcodeAsync(string barcode, int trackCount, MusicLookupAnswer? answer = null, CancellationToken cancellationToken = default);
+
+    /// <summary>Every edition of an album (release group), with their tracks: one request.</summary>
+    Task<IReadOnlyList<MbRelease>> GetEditionsAsync(string releaseGroupId, MusicLookupAnswer? answer = null) =>
+        Task.FromResult<IReadOnlyList<MbRelease>>([]);
+
+    /// <summary>Recordings of this title by this artist, with their lengths and the releases they're on.</summary>
+    Task<IReadOnlyList<MbRecordingHit>> FindRecordingsAsync(string title, string artist, MusicLookupAnswer? answer = null) =>
+        Task.FromResult<IReadOnlyList<MbRecordingHit>>([]);
 }
 
 /// <summary>
@@ -212,6 +235,56 @@ public sealed class MusicBrainzClient : IMusicBrainzClient
         return detail is null ? null : Parse(detail.RootElement);
     }
 
+    public async Task<IReadOnlyList<MbRelease>> GetEditionsAsync(string releaseGroupId, MusicLookupAnswer? answer = null)
+    {
+        if (!Guid.TryParse(releaseGroupId, out var guid))
+        {
+            return [];
+        }
+
+        using var editions = await GetAsync($"release?release-group={guid:D}&inc=recordings+artist-credits+release-groups&limit=50&fmt=json", cache: true, answer: answer);
+
+        return editions is not null && editions.RootElement.TryGetProperty("releases", out var releases)
+            ? releases.EnumerateArray().Select(Parse).Where(release => release.Id.Length > 0).ToList()
+            : [];
+    }
+
+    public async Task<IReadOnlyList<MbRecordingHit>> FindRecordingsAsync(string title, string artist, MusicLookupAnswer? answer = null)
+    {
+        var query = $"recording:\"{Escape(title)}\"" + (string.IsNullOrWhiteSpace(artist) ? string.Empty : $" AND artist:\"{Escape(artist)}\"");
+
+        using var search = await GetAsync($"recording/?query={Uri.EscapeDataString(query)}&limit=10&fmt=json", answer: answer);
+
+        if (search is null || !search.RootElement.TryGetProperty("recordings", out var recordings))
+        {
+            return [];
+        }
+
+        return recordings.EnumerateArray()
+            .Where(recording => !recording.TryGetProperty("score", out var score) || score.ValueKind != JsonValueKind.Number || !score.TryGetInt32(out var value) || value >= 80)
+            .Select(recording => new MbRecordingHit(
+                Text(recording, "id"),
+                Text(recording, "title"),
+                Credit(recording) ?? string.Empty,
+                recording.TryGetProperty("length", out var length) && length.ValueKind == JsonValueKind.Number && length.TryGetInt32(out var ms) ? ms : null,
+                recording.TryGetProperty("releases", out var on)
+                    ? on.EnumerateArray()
+                        // The likeliest home first: official, then an album before an EP before a single, then not a compilation or live.
+                        .OrderBy(release => Text(release, "status") == "Official" ? 0 : 1)
+                        .ThenBy(release => release.TryGetProperty("release-group", out var group)
+                            ? Text(group, "primary-type") switch { "Album" => 0, "EP" => 1, "Single" => 2, _ => 3 }
+                            : 3)
+                        .ThenBy(release => release.TryGetProperty("release-group", out var group) && group.TryGetProperty("secondary-types", out var types) && types.ValueKind == JsonValueKind.Array
+                            ? types.GetArrayLength()
+                            : 0)
+                        .Select(release => Text(release, "id"))
+                        .Where(id => id.Length > 0)
+                        .ToList()
+                    : []))
+            .Where(hit => hit.Id.Length > 0)
+            .ToList();
+    }
+
     public async Task<IReadOnlyList<string>> GetReleaseGroupGenresAsync(string id)
     {
         if (!Guid.TryParse(id, out var guid))
@@ -256,7 +329,10 @@ public sealed class MusicBrainzClient : IMusicBrainzClient
                                 {
                                     Id = Text(track, "id") is { Length: > 0 } trackId ? trackId : null,
                                     RecordingId = track.TryGetProperty("recording", out var recording) && Text(recording, "id") is { Length: > 0 } recordingId ? recordingId : null,
-                                    ArtistId = FirstArtistId(track) ?? FirstArtistId(release)
+                                    ArtistId = FirstArtistId(track) ?? FirstArtistId(release),
+                                    LengthMs = track.TryGetProperty("length", out var length) && length.ValueKind == JsonValueKind.Number && length.TryGetInt32(out var ms) ? ms
+                                        : track.TryGetProperty("recording", out var heard) && heard.TryGetProperty("length", out var heardLength) && heardLength.ValueKind == JsonValueKind.Number && heardLength.TryGetInt32(out var heardMs) ? heardMs
+                                        : null
                                 })
                                 .ToList()
                             : []))
@@ -276,7 +352,12 @@ public sealed class MusicBrainzClient : IMusicBrainzClient
         {
             ReleaseGroupId = release.TryGetProperty("release-group", out var group) && Text(group, "id") is { Length: > 0 } groupId ? groupId : null,
             ArtistId = FirstArtistId(release),
-            Genres = Genres(release) is { Count: > 0 } genres ? genres : group.ValueKind == JsonValueKind.Object ? Genres(group) : []
+            Genres = Genres(release) is { Count: > 0 } genres ? genres : group.ValueKind == JsonValueKind.Object ? Genres(group) : [],
+            PrimaryType = group.ValueKind == JsonValueKind.Object && Text(group, "primary-type") is { Length: > 0 } type ? type : null,
+            SecondaryTypes = group.ValueKind == JsonValueKind.Object && group.TryGetProperty("secondary-types", out var types) && types.ValueKind == JsonValueKind.Array
+                ? types.EnumerateArray().Select(kind => kind.GetString() ?? string.Empty).Where(kind => kind.Length > 0).ToList()
+                : [],
+            Status = Text(release, "status") is { Length: > 0 } status ? status : null
         };
     }
 
@@ -420,8 +501,14 @@ public sealed class MusicBrainzClient : IMusicBrainzClient
     }
 
     // "release/0b6b...?inc=...": the kind and id, which is all that differs between lookups.
-    private static string CacheName(string path) =>
-        string.Concat(path.Split('?')[0].Select(character => char.IsLetterOrDigit(character) || character == '-' ? character : '_')) + ".json";
+    // A browse ("release?release-group=...") is told apart by what it browses.
+    private static string CacheName(string path)
+    {
+        var parts = path.Split('?');
+        var name = parts[0].Contains('/') || parts.Length == 1 ? parts[0] : parts[0] + "-" + parts[1].Split('&')[0];
+
+        return string.Concat(name.Select(character => char.IsLetterOrDigit(character) || character == '-' ? character : '_')) + ".json";
+    }
 
     // Lucene's special characters, escaped.
     private static string Escape(string text) =>

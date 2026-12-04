@@ -147,9 +147,11 @@ public static class MusicAlbumPlanner
                 Link = release.Url,
                 MatchSource = source,
                 MatchId = release.Id,
+                Partial = true,
                 Problem =
                     $"{missing.Count} of its {tracks.Count} tracks aren't on this release ({named}), so nothing is changed: " +
-                    "half an album with new tags would split in two. If it's fine as it is, choose Leave as is; otherwise pick the right release with Not this one."
+                    "half an album with new tags would split in two. If it's fine as it is, choose Leave as is; pick the right release with Not this one; " +
+                    (fromMusicBrainz ? "or, if the folder holds tracks of more than one release, use Split into releases." : "or find it on MusicBrainz to split it into releases.")
             };
         }
 

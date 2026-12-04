@@ -250,6 +250,70 @@ public sealed class MusicListener
         return new MusicHearing(heard, heard.Count == 0 ? problem : null);
     }
 
+    /// <summary>
+    /// How long each track is, in seconds, from its fingerprint (made now
+    /// when it has none; no AcoustID key needed). Empty when ffmpeg can't.
+    /// </summary>
+    public async Task<IReadOnlyDictionary<string, int>> LengthsAsync(IReadOnlyList<MusicTrack> tracks, CancellationToken cancellationToken = default)
+    {
+        var lengths = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+        if (_findFfmpeg() is not { } ffmpeg || !_supported(ffmpeg))
+        {
+            return lengths;
+        }
+
+        var changed = false;
+
+        foreach (var track in tracks)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            FileInfo file;
+
+            try
+            {
+                file = new FileInfo(track.Path);
+
+                if (!file.Exists)
+                {
+                    continue;
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                continue;
+            }
+
+            var entry = Known(track.Path);
+
+            if (entry is null || entry.Size != file.Length || entry.WriteUtc != file.LastWriteTimeUtc)
+            {
+                entry = new MusicFingerprint { Size = file.Length, WriteUtc = file.LastWriteTimeUtc };
+
+                if (await Task.Run(() => _fingerprint(ffmpeg, track.Path), cancellationToken) is { } made)
+                {
+                    (entry.Fingerprint, entry.Seconds) = made;
+                }
+
+                Remember(track.Path, entry);
+                changed = true;
+            }
+
+            if (entry.Seconds > 0)
+            {
+                lengths[track.Path] = entry.Seconds;
+            }
+        }
+
+        if (changed)
+        {
+            Save();
+        }
+
+        return lengths;
+    }
+
     private MusicFingerprint? Known(string path)
     {
         lock (_sync)

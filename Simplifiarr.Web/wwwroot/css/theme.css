@@ -2430,3 +2430,21 @@ tr.is-left-out > td {
         margin-bottom: .15rem;
     }
 }
+
+.metadata-split {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 0.75rem;
+    border: 1px solid var(--app-border);
+    border-radius: 0.5rem;
+}
+
+.metadata-split-tracks {
+    margin: 0.25rem 0 0;
+    padding-left: 1.25rem;
+}
+
+.metadata-split-tracks li {
+    overflow-wrap: anywhere;
+}

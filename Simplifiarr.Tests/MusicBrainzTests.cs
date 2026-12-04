@@ -194,6 +194,25 @@ public class MusicBrainzMatcherTests
         Assert.AreEqual("Low Tide & Gulls", release.Media[0].Tracks[0].Artist, "A track without its own credit is the release's.");
         Assert.AreEqual("Gulls", release.Media[0].Tracks[1].Artist);
     }
+
+    [TestMethod]
+    public void A_releases_kind_and_track_lengths_are_read_and_a_missing_length_is_none()
+    {
+        var json =
+            """
+            {"id":"abc","title":"Yesterday","status":"Official","date":"2023",
+             "release-group":{"id":"g","primary-type":"Single","secondary-types":["Live"]},
+             "media":[{"position":1,"tracks":[{"position":1,"title":"Yesterday","length":210500},{"position":2,"title":"B-side","length":null,"recording":{"id":"r","length":null}}]}]}
+            """;
+
+        var release = MusicBrainzClient.Parse(JsonDocument.Parse(json).RootElement);
+
+        Assert.AreEqual("Single", release.PrimaryType);
+        CollectionAssert.AreEqual(new[] { "Live" }, release.SecondaryTypes.ToList());
+        Assert.AreEqual("Official", release.Status);
+        Assert.AreEqual(210500, release.Media[0].Tracks[0].LengthMs);
+        Assert.IsNull(release.Media[0].Tracks[1].LengthMs);
+    }
 }
 
 [TestClass]

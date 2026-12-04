@@ -430,6 +430,12 @@ public sealed class MetadataReview
 
     /// <summary>Tracks whose sound (AcoustID) says they're another song than their tags do.</summary>
     public IReadOnlyList<MetadataSoundMismatch> SoundMismatches { get; set; } = [];
+
+    /// <summary>
+    /// Only part of the folder is on the release it matched: its other
+    /// tracks may belong to other releases (Split into releases).
+    /// </summary>
+    public bool Partial { get; init; }
 }
 
 /// <summary>"Your track says it's this, but it sounds like that."</summary>

@@ -6,6 +6,7 @@
 @using Simplifiarr.Core.Models
 @using Simplifiarr.Core.Services
 @using Simplifiarr.Core.Services.Metadata
+@using Simplifiarr.Core.Utilities
 
 @inject IMetadataFixerService Fixer
 @inject ISettingsService SettingsService
@@ -559,6 +560,192 @@ else if (_settings is not null)
     private List<MetadataReview>? _confirm;
     private bool _applying;
     private string? _message;
+
+    // Splitting a folder of more than one release: whose, the plan, and while it's worked out or applied.
+    private string? _splitting;
+    private MusicSplit? _split;
+    private string? _splitProblem;
+    private bool _splitBusy;
+    private CancellationTokenSource? _splitStop;
+
+    private async Task ToggleSplitAsync(MetadataReview review)
+    {
+        _splitStop?.Cancel();
+
+        if (_splitting == review.Item.Id)
+        {
+            _splitting = null;
+
+            return;
+        }
+
+        _splitting = review.Item.Id;
+        _split = null;
+        _splitProblem = null;
+        _splitBusy = true;
+
+        var stop = _splitStop = new CancellationTokenSource();
+
+        try
+        {
+            var split = await Fixer.PlanSplitAsync(review, stop.Token);
+
+            if (_splitting == review.Item.Id && !stop.IsCancellationRequested)
+            {
+                _split = split;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (InvalidOperationException exception)
+        {
+            _splitProblem = exception.Message;
+        }
+        finally
+        {
+            if (_splitStop == stop)
+            {
+                _splitBusy = false;
+            }
+        }
+    }
+
+    private async Task CreateReleasesAsync(MetadataReview review)
+    {
+        if (_split is not { } split)
+        {
+            return;
+        }
+
+        _splitBusy = true;
+
+        try
+        {
+            var result = await Fixer.ApplySplitAsync(review, split);
+            var made = split.Releases.Count(release => !release.Stays);
+
+            _messageOk = result.Problems.Count == 0;
+            _message = $"{review.Item.DisplayName}: " + string.Join(", ", new[] { made > 0 ? $"split into {made + 1} releases" : null, split.ToSort.Count > 0 ? $"{split.ToSort.Count} track(s) moved to Sort" : null, made == 0 && split.ToSort.Count == 0 ? "tagged" : null }.OfType<string>()) + ". Undo it under Handled.";
+            _problems = result.Problems.ToList();
+            _splitting = null;
+            _split = null;
+        }
+        finally
+        {
+            _splitBusy = false;
+        }
+    }
+
+    // "Music\Artist\Album (2023)", or "Music Sort\...": from its library's folder on; the whole path when it's under none.
+    private string LibraryRelative(string path) =>
+        _settings is null
+            ? path
+            : MusicCleanupService.LibraryRoots(_settings)
+                  .SelectMany(root => new[] { root, MusicSplitPlanner.SortRoot(root) })
+                  .Where(root => PathContainment.IsPathUnderRoot(path, root))
+                  .Select(root => Path.GetRelativePath(Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(root)) ?? root, path))
+                  .FirstOrDefault() ?? path;
+
+    private static string HowFound(MusicTrackMatchedBy by) =>
+        by switch
+        {
+            MusicTrackMatchedBy.Sound => "by its sound",
+            MusicTrackMatchedBy.Title => "by title and length",
+            _ => "by its title"
+        };
+
+    private RenderFragment SplitPanel(MetadataReview review) => __builder =>
+    {
+        <div class="metadata-split metadata-choose">
+            @if (_splitBusy && _split is null)
+            {
+                <div role="status" class="cell-note">
+                    <i class="bi bi-hourglass-split" aria-hidden="true"></i>
+                    Listening to its tracks and looking them up on MusicBrainz. This can take a minute when MusicBrainz is busy.
+                    <button type="button" class="btn btn-link btn-sm p-0 ms-1 align-baseline" @onclick="() => ToggleSplitAsync(review)">Cancel</button>
+                </div>
+            }
+            else if (_splitProblem is not null)
+            {
+                <div class="cell-note status-warn">@_splitProblem</div>
+            }
+            else if (_split is { } split)
+            {
+                <div class="detail-label mt-0">Split into releases</div>
+
+                @foreach (var release in split.Releases)
+                {
+                    var moving = release.Tracks.Where(track => track.Moves).ToList();
+                    var tagged = release.Tracks.Count(track => track.Fields.Count > 0);
+
+                    <div class="metadata-split-release">
+                        @if (release.Stays)
+                        {
+                            <div>
+                                <strong>Stays here:</strong> @release.Tracks.Count of @release.Release.TrackCount tracks of
+                                <a href="@release.Release.Url" target="_blank" rel="noreferrer noopener">@release.FoundAs</a>
+                                @if (tagged > 0)
+                                {
+                                    <span class="cell-note">· @tagged tagged by your rules</span>
+                                }
+                            </div>
+                        }
+                        else
+                        {
+                            <div>
+                                <strong>To @LibraryRelative(release.Folder):</strong> @release.Tracks.Count of @release.Release.TrackCount tracks of
+                                <a href="@release.Release.Url" target="_blank" rel="noreferrer noopener">@release.FoundAs</a>
+                                @if (release.Release.PrimaryType is { } type)
+                                {
+                                    <span class="cell-note">· @type.ToLowerInvariant()</span>
+                                }
+                            </div>
+                            <ul class="metadata-split-tracks">
+                                @foreach (var track in moving)
+                                {
+                                    <li>
+                                        @Path.GetFileName(track.Path)
+                                        <span class="cell-note">→ @(track.New.Track is { } number ? $"{number:00} " : null)@track.New.Title (@HowFound(track.By))</span>
+                                    </li>
+                                }
+                            </ul>
+                        }
+                    </div>
+                }
+
+                @if (split.ToSort.Count > 0)
+                {
+                    <div class="metadata-split-release">
+                        <div><strong>To Sort</strong> <span class="cell-note">(@LibraryRelative(Path.GetDirectoryName(split.ToSort[0].NewPath)!)), to sort or tag by hand:</span></div>
+                        <ul class="metadata-split-tracks">
+                            @foreach (var track in split.ToSort)
+                            {
+                                <li>@Path.GetFileName(track.Path) <span class="cell-note">· @track.Why</span></li>
+                            }
+                        </ul>
+                    </div>
+                }
+
+                @foreach (var note in split.Notes)
+                {
+                    <div class="cell-note">@note</div>
+                }
+
+                <div class="d-flex flex-wrap gap-2 mt-2">
+                    <button type="button" class="btn btn-primary btn-sm" disabled="@(_splitBusy || !split.AnythingToDo)" @onclick="() => CreateReleasesAsync(review)">
+                        <i class="bi bi-diagram-2" aria-hidden="true"></i>
+                        @(_splitBusy ? "Moving..." : split.Releases.Count > 1 ? "Create releases" : "Move to Sort")
+                    </button>
+                    <button type="button" class="btn btn-secondary btn-sm" disabled="@_splitBusy" @onclick="() => ToggleSplitAsync(review)">Cancel</button>
+                </div>
+                @if (!split.AnythingToDo)
+                {
+                    <div class="cell-note">Nothing to move: no track could be placed on another release, and none goes to Sort.</div>
+                }
+            }
+        </div>
+    };
     private bool _messageOk;
     private List<string> _problems = [];
 
@@ -1164,6 +1351,12 @@ else if (_settings is not null)
                         @(review.Match == MetadataMatch.None ? "Find it..." : item.Level == MetadataLevel.Series ? "Wrong show..." : "Not this one...")
                     </button>
                 }
+                @if (review.Partial && review.MatchSource == MusicAlbumSources.MusicBrainz)
+                {
+                    <button type="button" class="btn btn-link btn-sm" title="The folder holds tracks of more than one release: move each to its own release's folder, and what can't be checked to a Sort folder" @onclick="() => ToggleSplitAsync(review)">
+                        <i class="bi bi-diagram-2" aria-hidden="true"></i> Split into releases...
+                    </button>
+                }
                 @EditButton(item.Id)
                 <button type="button" class="btn btn-link btn-sm" title="@(item.Level == MetadataLevel.Series ? "It's right as it is: never suggest changes to this show or its episodes. Undo it under Handled." : "It's right as it is: never suggest changes to it. Undo it under Handled.")" @onclick="() => LockItem(item)">
                     <i class="bi bi-check2-circle" aria-hidden="true"></i> Leave as is
@@ -1206,6 +1399,11 @@ else if (_settings is not null)
         @if (_editing == item.Id)
         {
             @EditForm(item.Id)
+        }
+
+        @if (_splitting == item.Id)
+        {
+            @SplitPanel(review)
         }
 
         @if (review.Problem is not null)

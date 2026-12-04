@@ -126,6 +126,15 @@ public interface IMetadataFixerService
     Task<(bool Done, string Message)> UndoAsync(string undoId);
 
     /// <summary>
+    /// What splitting an album folder into the releases its tracks are on
+    /// would do (Music only). Looks things up, but changes nothing.
+    /// </summary>
+    Task<MusicSplit> PlanSplitAsync(MetadataReview review, CancellationToken cancellationToken = default);
+
+    /// <summary>Moves and tags the tracks as the split says; it can be undone like any change.</summary>
+    Task<MetadataApplyResult> ApplySplitAsync(MetadataReview review, MusicSplit split);
+
+    /// <summary>
     /// Moves a film that was kept among a show's episodes (and the files
     /// named after it) into the Movies library on the same drive.
     /// </summary>
@@ -1450,6 +1459,7 @@ public partial class MetadataFixerService : IMetadataFixerService
                 }
                 else if (File.Exists(move.To))
                 {
+                    Directory.CreateDirectory(Path.GetDirectoryName(move.From)!);
                     File.Move(move.To, move.From);
                 }
             }
@@ -1461,7 +1471,24 @@ public partial class MetadataFixerService : IMetadataFixerService
 
         if (undo.Moves.Count > 0)
         {
-            DeleteIfEmpty(Path.GetDirectoryName(undo.Moves[0].To)!);
+            // The folders they were moved into, a disc folder before its album's.
+            // and the artist and Sort folders above them, when nothing else is in them.
+            foreach (var folder in undo.Moves.Select(move => Path.GetDirectoryName(move.To)!).Distinct(StringComparer.OrdinalIgnoreCase).OrderByDescending(folder => folder.Length))
+            {
+                var emptied = folder;
+
+                for (var up = 0; up < 3 && emptied is not null && Directory.Exists(emptied) && !Directory.EnumerateFileSystemEntries(emptied).Any(); up++)
+                {
+                    DeleteIfEmpty(emptied);
+                    emptied = Path.GetDirectoryName(emptied);
+
+                    // Never a drive's own folder.
+                    if (emptied is null || Path.GetPathRoot(emptied) == emptied)
+                    {
+                        break;
+                    }
+                }
+            }
 
             try
             {
