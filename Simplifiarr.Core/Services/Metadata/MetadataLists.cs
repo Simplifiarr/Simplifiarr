@@ -23,7 +23,7 @@ public static class MetadataLists
 {
     public static MetadataList Of(MetadataReview review) =>
         review.WaitingForMusicBrainz ? MetadataList.Waiting
-        : review.Changes.Count > 0 || review.Film is not null || review.Questions.Count > 0 ? MetadataList.ToReview
+        : review.Changes.Count > 0 || review.Film is not null || review.Questions.Count > 0 || review.SoundMismatches.Count > 0 ? MetadataList.ToReview
         : MetadataList.NotFound;
 
     public static IEnumerable<MetadataReview> On(IEnumerable<MetadataReview> reviews, MetadataList list) =>

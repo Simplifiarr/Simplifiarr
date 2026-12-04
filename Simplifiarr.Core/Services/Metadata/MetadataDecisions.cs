@@ -154,7 +154,8 @@ public sealed class MetadataDecisions
                 return review;
             }
 
-            if (left.Count == 0)
+            // Every change decided, but a track sounds like another song: that's still to look at.
+            if (left.Count == 0 && review.SoundMismatches.Count == 0)
             {
                 return null;
             }
@@ -172,7 +173,8 @@ public sealed class MetadataDecisions
                 Found = review.Found,
                 Film = review.Film,
                 Album = review.Album,
-                Questions = review.Questions
+                Questions = review.Questions,
+                SoundMismatches = review.SoundMismatches
             };
         }
     }

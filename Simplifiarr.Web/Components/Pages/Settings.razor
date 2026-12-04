@@ -765,6 +765,19 @@ else
                 <div class="cell-note mt-1">
                     AcoustID asks for this as well from 1 January 2027. It's on your <a href="https://acoustid.org/api-key" target="_blank" rel="noreferrer noopener">AcoustID account's API key page</a>.
                 </div>
+
+                <div class="form-check mt-3">
+                    <input class="form-check-input"
+                           type="checkbox"
+                           id="acoustid-every-track"
+                           @bind="_settings.ListenToEveryTrack" />
+                    <label class="form-check-label" for="acoustid-every-track">
+                        Listen to every track
+                    </label>
+                    <div class="cell-note">
+                        Without this, only tracks names couldn't settle are listened to. With it, each music check listens to every track, even on albums that look finished, and lists a track that sounds like another song than its tags say. The first check takes about a second a track (roughly 5 minutes for 300 tracks); after that only new or changed tracks are listened to. Nothing is changed by it alone.
+                    </div>
+                </div>
             </div>
         </div>
 

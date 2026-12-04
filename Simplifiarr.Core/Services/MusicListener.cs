@@ -100,6 +100,49 @@ public sealed class MusicListener
             : null;
     }
 
+    /// <summary>Whether every track is to be listened to (Settings), and can be.</summary>
+    public async Task<bool> EveryTrackAsync() =>
+        (await _settings.GetSettingsAsync()).ListenToEveryTrack && await CantListenAsync() is null;
+
+    /// <summary>
+    /// Tracks whose sound says they're another song than their tags: heard
+    /// as recordings that aren't the one in their tags, or none with their
+    /// title. A track without a title, or one about to get the title it was
+    /// heard as (<paramref name="newTitles"/>), isn't one.
+    /// </summary>
+    public static List<MetadataSoundMismatch> Mismatches(IReadOnlyList<MusicTrack> tracks, MusicHearing hearing, IReadOnlyDictionary<string, string?>? newTitles = null)
+    {
+        var mismatches = new List<MetadataSoundMismatch>();
+
+        foreach (var track in tracks)
+        {
+            if (!hearing.Tracks.TryGetValue(track.Path, out var heard) || track.Tags.Title is not { Length: > 0 } title)
+            {
+                continue;
+            }
+
+            var titles = heard.Recordings.Select(recording => recording.Title).OfType<string>().ToList();
+
+            bool Same(string one) =>
+                titles.Any(other => MusicAnalyzer.NameMatches(other, one) || MusicAnalyzer.NameMatches(one, other) ||
+                                    MusicAnalyzer.Key(MusicAnalyzer.WithoutEdition(other)) == MusicAnalyzer.Key(MusicAnalyzer.WithoutEdition(one)));
+
+            var differs =
+                track.Tags.MbRecordingId is { Length: > 0 } recording
+                    ? heard.Recordings.All(heardAs => !string.Equals(heardAs.Id, recording, StringComparison.OrdinalIgnoreCase)) && !Same(title)
+                    : titles.Count > 0 && !Same(title);
+
+            if (differs && !(newTitles?.GetValueOrDefault(track.Path) is { } becoming && Same(becoming)))
+            {
+                var best = heard.Recordings.FirstOrDefault(heardAs => heardAs.Title is not null) ?? heard.Recordings[0];
+
+                mismatches.Add(new MetadataSoundMismatch(track.Path, title, best.Artist is { } artist ? $"{best.Title} ({artist})" : best.Title ?? best.Id));
+            }
+        }
+
+        return mismatches;
+    }
+
     /// <summary>What the tracks sound like they are. Tracks it can't tell are left out.</summary>
     public async Task<MusicHearing> HearAsync(IReadOnlyList<MusicTrack> tracks, CancellationToken cancellationToken = default)
     {

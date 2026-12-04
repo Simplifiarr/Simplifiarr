@@ -388,8 +388,21 @@ public partial class MetadataFixerService
 
         var needed = MusicAlbumPlanner.Needed(writable, rules);
 
+        // Listening to every track (Settings): even an album with nothing
+        // missing is listened to, for a track that's another song than its
+        // tags say. Each track is listened to once, so a check stays quick.
+        var everyTrack = listener is not null && await listener.EveryTrackAsync();
+
         if (chosenId is null && needed.Count == 0)
         {
+            if (everyTrack && MusicListener.Mismatches(writable, await listener!.HearAsync(writable, cancellationToken)) is { Count: > 0 } wrong)
+            {
+                return new MusicLookup(
+                    new MetadataReview { Item = item, Match = MetadataMatch.Unsure, SoundMismatches = wrong },
+                    MusicOutcome.Listed,
+                    false);
+            }
+
             return new MusicLookup(null, MusicOutcome.Complete, false);
         }
 
@@ -485,9 +498,11 @@ public partial class MetadataFixerService
         // Where names couldn't settle it (not found, part of the folder, a
         // track lined up only by its number), the tracks' sound can: the
         // recordings they're heard as, and the releases those are on.
-        if (listener is not null && !skipMusicBrainz && chosenId is null && !answer.Unanswered && NeedsListening(match))
+        var hearing = MusicHearing.None;
+
+        if (listener is not null && !skipMusicBrainz && chosenId is null && !answer.Unanswered && (everyTrack || NeedsListening(match)))
         {
-            match = await ListenAsync(musicBrainz, listener, album.Tracks, ToListenTo(match, writable), match, byId, answer, cancellationToken);
+            (match, hearing) = await ListenAsync(musicBrainz, listener, album.Tracks, everyTrack ? writable : ToListenTo(match, writable), match, byId, answer, cancellationToken);
         }
 
         var musicBrainzUnanswered = skipMusicBrainz || answer.Unanswered;
@@ -537,6 +552,13 @@ public partial class MetadataFixerService
 
         var review = MusicAlbumPlanner.Plan(item, album.Tracks, unwritable, match, genres, rules, byId, note, answers);
 
+        if (hearing.Tracks.Count > 0)
+        {
+            var newTitles = (review.Album?.Tracks ?? []).ToDictionary(track => track.Path, track => track.New.Title, StringComparer.OrdinalIgnoreCase);
+
+            review.SoundMismatches = MusicListener.Mismatches(writable, hearing, newTitles);
+        }
+
         bool? musicBrainzAnswer = askedMusicBrainz ? musicBrainzUnanswered : null;
         var later = chosenId is null && musicBrainzUnanswered && (wantsIds || match is not { FitsWholeFolder: true });
 
@@ -546,7 +568,7 @@ public partial class MetadataFixerService
         // notes say. Unless it's waiting for MusicBrainz, or the release fits
         // only part of the folder (that needs someone to say what it is).
         var nothingToDo =
-            review.Changes.Count == 0 && review.Match != MetadataMatch.None && review.Questions.Count == 0 &&
+            review.Changes.Count == 0 && review.Match != MetadataMatch.None && review.Questions.Count == 0 && review.SoundMismatches.Count == 0 &&
             !review.WaitingForMusicBrainz && match is { FitsWholeFolder: true };
 
         return nothingToDo
@@ -576,7 +598,7 @@ public partial class MetadataFixerService
     /// up again by the recordings heard; or a release most of the tracks
     /// were heard on, when that fits better.
     /// </summary>
-    private static async Task<MusicMatch?> ListenAsync(
+    private static async Task<(MusicMatch? Match, MusicHearing Hearing)> ListenAsync(
         IMusicBrainzClient musicBrainz,
         MusicListener listener,
         IReadOnlyList<MusicTrack> tracks,
@@ -590,7 +612,7 @@ public partial class MetadataFixerService
 
         if (hearing.Tracks.Count == 0)
         {
-            return match;
+            return (match, hearing);
         }
 
         var recordings = hearing.Recordings;
@@ -614,7 +636,7 @@ public partial class MetadataFixerService
             }
         }
 
-        return match;
+        return (match, hearing);
     }
 
     /// <summary>The one that fits the whole folder, then the higher score; the one already had on a tie.</summary>

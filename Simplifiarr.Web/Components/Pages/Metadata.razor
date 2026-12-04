@@ -1205,6 +1205,34 @@ else if (_settings is not null)
             </div>
         }
 
+        @if (review.SoundMismatches.Count > 0)
+        {
+            <div class="cell-note status-warn metadata-choose">
+                @(review.SoundMismatches.Count == 1 ? "A track sounds" : $"{review.SoundMismatches.Count} tracks sound") like another song than its tags say (heard by AcoustID). Check @(review.SoundMismatches.Count == 1 ? "it" : "them"): Edit shows what each sounds like, one click to use it.
+            </div>
+            <div class="table-scroll">
+                <table class="table metadata-changes">
+                    <thead>
+                        <tr>
+                            <th>File</th>
+                            <th>Its tags say</th>
+                            <th>It sounds like</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var mismatch in review.SoundMismatches)
+                        {
+                            <tr @key="mismatch.Path">
+                                <td class="metadata-value" data-label="File">@Path.GetFileName(mismatch.Path)</td>
+                                <td class="metadata-value" data-label="Its tags say">@mismatch.Tagged</td>
+                                <td class="metadata-value" data-label="It sounds like">@mismatch.Heard</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+
         @if (review.Changes.Count > 0)
         {
             <div class="table-scroll">

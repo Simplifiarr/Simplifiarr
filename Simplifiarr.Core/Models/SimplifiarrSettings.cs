@@ -121,6 +121,13 @@ public class SimplifiarrSettings
         string.Empty;
 
     /// <summary>
+    /// Each music check listens to every track, not only the ones names
+    /// couldn't settle: a track that sounds like another song than its tags
+    /// say is listed. Each track is still listened to once.
+    /// </summary>
+    public bool ListenToEveryTrack { get; set; }
+
+    /// <summary>
     /// The OMDb key has the Poster API (a Patreon tier): its pictures are
     /// offered on Posters, and used when IMDb's own copy can't be fetched.
     /// </summary>

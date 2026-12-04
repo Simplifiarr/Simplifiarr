@@ -419,7 +419,13 @@ public sealed class MetadataReview
     /// what it lacks: not "not found", just not finished.
     /// </summary>
     public bool WaitingForMusicBrainz { get; set; }
+
+    /// <summary>Tracks whose sound (AcoustID) says they're another song than their tags do.</summary>
+    public IReadOnlyList<MetadataSoundMismatch> SoundMismatches { get; set; } = [];
 }
+
+/// <summary>"Your track says it's this, but it sounds like that."</summary>
+public sealed record MetadataSoundMismatch(string Path, string Tagged, string Heard);
 
 /// <summary>"Is your track 3, this title, the release's track 3, that title?"</summary>
 public sealed record MetadataTrackQuestion(string Path, int? Disc, int Number, string Yours, string Theirs);

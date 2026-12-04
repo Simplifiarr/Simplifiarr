@@ -1,5 +1,6 @@
 using Simplifiarr.Core.Models;
 using Simplifiarr.Core.Services;
+using Simplifiarr.Core.Services.Metadata;
 using Simplifiarr.Core.Utilities;
 
 namespace Simplifiarr.Tests;
@@ -164,5 +165,51 @@ public class MusicListenerTests : TempFolderTest
         Assert.AreEqual(284, Chromaprint.Length("Input #0, flac, from 'x.flac':\n  Duration: 00:04:44.40, start: 0.000000, bitrate: 900 kb/s"));
         Assert.AreEqual(3725, Chromaprint.Length("  Duration: 01:02:04.60, bitrate"));
         Assert.IsNull(Chromaprint.Length("nothing here"));
+    }
+
+    [TestMethod]
+    public void A_track_that_sounds_like_another_song_is_listed_and_nothing_else_is()
+    {
+        MusicTrack Tagged(string name, string? title, string? recording = null) =>
+            new() { Path = Path.Combine(Folder, name), Folder = Folder, Tags = new MusicTags { Title = title, MbRecordingId = recording } };
+
+        var wrong = Tagged("01.flac", "Airbag");
+        var remaster = Tagged("02.flac", "Paranoid Android (Remastered)");
+        var byId = Tagged("03.flac", "Lucky (Live)", recording: "rec-lucky-live");
+        var untitled = Tagged("04.flac", null);
+        var fixing = Tagged("05.flac", "Let Do");
+
+        HeardTrack As(string id, string title) => new(0.95, [new HeardRecording(id, title, "Radiohead", [])]);
+
+        var hearing = new MusicHearing(new Dictionary<string, HeardTrack>
+        {
+            [wrong.Path] = As("rec-lucky", "Lucky"),
+            [remaster.Path] = As("rec-pa", "Paranoid Android"),
+            [byId.Path] = new(0.9, [new HeardRecording("rec-lucky-live", "Lucky", "Radiohead", []), new HeardRecording("rec-other", "Something", null, [])]),
+            [untitled.Path] = As("rec-x", "Exit Music (For A Film)"),
+            [fixing.Path] = As("rec-ld", "Let Down")
+        });
+
+        var mismatches = MusicListener.Mismatches([wrong, remaster, byId, untitled, fixing], hearing, new Dictionary<string, string?> { [fixing.Path] = "Let Down" });
+
+        Assert.HasCount(1, mismatches, "Same song in other words, its own recording, no title, or about to get the heard title: none of those.");
+        Assert.AreEqual(wrong.Path, mismatches[0].Path);
+        Assert.AreEqual("Airbag", mismatches[0].Tagged);
+        Assert.AreEqual("Lucky (Radiohead)", mismatches[0].Heard);
+    }
+
+    [TestMethod]
+    public void A_sound_mismatch_is_to_review_and_never_applied_by_the_nightly_run()
+    {
+        var review = new MetadataReview
+        {
+            Item = new MetadataItem { Id = "a", Kind = MetadataKind.Music, Name = "a", Path = "a" },
+            Match = MetadataMatch.Exact,
+            Changes = [new MetadataChange(MetadataFields.Year, [], ["1997"], "MusicBrainz")],
+            SoundMismatches = [new MetadataSoundMismatch("a/01.flac", "Airbag", "Lucky")]
+        };
+
+        Assert.AreEqual(MetadataList.ToReview, MetadataLists.Of(review));
+        Assert.IsEmpty(NightlyApply.Exact([review]));
     }
 }
