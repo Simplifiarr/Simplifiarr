@@ -170,11 +170,11 @@ public partial class MetadataFixerService
         return path;
     }
 
-    public async Task<(bool Done, string Message)> MoveBookOutAsync(MetadataReview review)
+    public async Task<(bool Done, string Message)> MoveBookOutAsync(MetadataReview review, string? folder = null)
     {
-        if (review.MoveTo is not { } name)
+        if ((folder ?? review.MoveTo) is not { } name || name is not (RecipesFolder or SortFolder))
         {
-            return (false, "It isn't marked to move.");
+            return (false, "Say where it goes: Recipes, or Sort for anything else that isn't a book.");
         }
 
         var settings = await _settings.GetSettingsAsync();
@@ -194,9 +194,9 @@ public partial class MetadataFixerService
             return (false, "Its book library couldn't be found.");
         }
 
-        var (folder, problem) = BesideLibrary(library, name);
+        var (target, problem) = BesideLibrary(library, name);
 
-        if (folder is null)
+        if (target is null)
         {
             return (false, problem!);
         }
@@ -211,7 +211,7 @@ public partial class MetadataFixerService
 
         try
         {
-            Directory.CreateDirectory(folder);
+            Directory.CreateDirectory(target);
 
             if (book.InCalibre)
             {
@@ -232,7 +232,7 @@ public partial class MetadataFixerService
 
                 foreach (var file in files)
                 {
-                    var copy = FreePath(folder, Path.GetFileName(file));
+                    var copy = FreePath(target, Path.GetFileName(file));
 
                     File.Copy(file, copy);
                     copies.Add(copy);
@@ -241,7 +241,7 @@ public partial class MetadataFixerService
                 if (await _calibre.RemoveAsync(book.Library!, book.CalibreId!.Value) is { } removeProblem)
                 {
                     copies.ForEach(TryDelete);
-                    DeleteIfEmpty(folder);
+                    DeleteIfEmpty(target);
 
                     return (false, removeProblem);
                 }
@@ -260,11 +260,11 @@ public partial class MetadataFixerService
                         .Where(File.Exists)
                         .ToList();
 
-                var stem = Path.GetFileNameWithoutExtension(FreePath(folder, Path.GetFileName(book.Path)));
+                var stem = Path.GetFileNameWithoutExtension(FreePath(target, Path.GetFileName(book.Path)));
 
                 foreach (var file in files)
                 {
-                    var to = Path.Combine(folder, stem + Path.GetExtension(file));
+                    var to = Path.Combine(target, stem + Path.GetExtension(file));
 
                     File.Move(file, to);
                     undo.Moves.Add(new MetadataUndoMove { From = file, To = to });
@@ -300,7 +300,7 @@ public partial class MetadataFixerService
         _books.TryRemove(review.Item.Path, out _);
         await TellJellyfinAsync(library);
 
-        var message = $"Moved {review.Item.DisplayName} to {folder}.";
+        var message = $"Moved {review.Item.DisplayName} to {target}.";
 
         await _history.AddRecordAsync(
             new HistoryRecord

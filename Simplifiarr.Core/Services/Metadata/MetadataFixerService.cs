@@ -145,8 +145,11 @@ public interface IMetadataFixerService
     /// </summary>
     Task<(bool Done, string Message)> MoveToMoviesAsync(MetadataReview review);
 
-    /// <summary>A "book" that isn't one (a recipe, a read-me) moved to the folder beside its library that its card names.</summary>
-    Task<(bool Done, string Message)> MoveBookOutAsync(MetadataReview review);
+    /// <summary>
+    /// A "book" that isn't one (a recipe, a read-me) moved to a folder beside
+    /// its library: <paramref name="folder"/> (Recipes or Sort), else the one its card suggests.
+    /// </summary>
+    Task<(bool Done, string Message)> MoveBookOutAsync(MetadataReview review, string? folder = null);
 
     /// <summary>
     /// An "episode" taken for a film is an episode after all: it's never

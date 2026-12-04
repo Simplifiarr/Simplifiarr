@@ -1357,39 +1357,60 @@ else if (_settings is not null)
                         <i class="bi bi-diagram-2" aria-hidden="true"></i> Split into releases...
                     </button>
                 }
-                @if (review.MoveTo is { } moveTo && _movingBook != item.Id)
-                {
-                    <button type="button" class="btn btn-secondary btn-sm" disabled="@_applying" title="@($"It isn't a book: move it to the {moveTo} folder beside the library")" @onclick="() => _movingBook = item.Id">
-                        <i class="bi bi-folder-symlink" aria-hidden="true"></i> Move to @moveTo...
-                    </button>
-                }
                 @EditButton(item.Id)
                 <button type="button" class="btn btn-link btn-sm" title="@(item.Level == MetadataLevel.Series ? "It's right as it is: never suggest changes to this show or its episodes. Undo it under Handled." : "It's right as it is: never suggest changes to it. Undo it under Handled.")" @onclick="() => LockItem(item)">
                     <i class="bi bi-check2-circle" aria-hidden="true"></i> Leave as is
                 </button>
             </div>
-            @if (review.MoveTo is { } confirmTo && _movingBook == item.Id)
+            @if (_kind == MetadataKind.Books && review.Match == MetadataMatch.None)
             {
-                <div class="d-flex flex-wrap align-items-center gap-2 metadata-choose">
-                    <span class="cell-note">
-                        Moves its file to the @confirmTo folder beside the book library@(item.Path.EndsWith(')') ? ", and takes it out of Calibre (Calibre keeps it in its trash; Calibre must be closed)" : ", with its .opf and cover"). Undo puts it back.
-                    </span>
-                    <button type="button" class="btn btn-primary btn-sm" disabled="@_applying" @onclick="() => MoveBookAsync(review)">@(_applying ? "Moving..." : "Yes, move")</button>
-                    <button type="button" class="btn btn-secondary btn-sm" disabled="@_applying" @onclick="() => _movingBook = null">Cancel</button>
-                </div>
+                @if (_movingBook == item.Id && _moveTarget is { } moveTarget)
+                {
+                    <div class="d-flex flex-wrap align-items-center gap-2 metadata-choose">
+                        <span class="cell-note">
+                            Moves its file to the @moveTarget folder beside the book library@(item.Path.EndsWith(')') ? ", and takes it out of Calibre (Calibre keeps it in its trash; Calibre must be closed)" : ", with its .opf and cover"). Undo puts it back.
+                        </span>
+                        <button type="button" class="btn btn-primary btn-sm" disabled="@_applying" @onclick="() => MoveBookAsync(review, moveTarget)">@(_applying ? "Moving..." : "Yes, move")</button>
+                        <button type="button" class="btn btn-secondary btn-sm" disabled="@_applying" @onclick="() => _movingBook = null">Cancel</button>
+                    </div>
+                }
+                else
+                {
+                    // What it is, when no book site knows it: the guess (if any) is the main button.
+                    <div class="d-flex flex-wrap align-items-center gap-2 metadata-choose">
+                        <span class="cell-note">What is it?</span>
+                        <button type="button" class="btn @(review.MoveTo == MetadataFixerService.RecipesFolder ? "btn-primary" : "btn-secondary") btn-sm" disabled="@_applying" title="A recipe: move it to the Recipes folder beside the book library" @onclick="() => AskMove(item.Id, MetadataFixerService.RecipesFolder)">
+                            <i class="bi bi-egg-fried" aria-hidden="true"></i> A recipe
+                        </button>
+                        <button type="button" class="btn @(review.MoveTo == MetadataFixerService.SortFolder ? "btn-primary" : "btn-secondary") btn-sm" disabled="@_applying" title="Not a book (a read-me, a flyer, a receipt): move it to the Sort folder beside the book library" @onclick="() => AskMove(item.Id, MetadataFixerService.SortFolder)">
+                            <i class="bi bi-file-earmark-x" aria-hidden="true"></i> Not a book
+                        </button>
+                        <button type="button" class="btn @(review.MoveTo is null ? "btn-primary" : "btn-secondary") btn-sm" title="A book: fix its title or author, or add its ISBN, and it's looked up again" @onclick="() => _editing = item.Id">
+                            <i class="bi bi-book" aria-hidden="true"></i> A book...
+                        </button>
+                    </div>
+                }
             }
         </div>
     };
 
     private string? _movingBook;
 
-    private async Task MoveBookAsync(MetadataReview review)
+    private string? _moveTarget;
+
+    private void AskMove(string itemId, string folder)
+    {
+        _movingBook = itemId;
+        _moveTarget = folder;
+    }
+
+    private async Task MoveBookAsync(MetadataReview review, string folder)
     {
         _applying = true;
 
         try
         {
-            var (done, message) = await Fixer.MoveBookOutAsync(review);
+            var (done, message) = await Fixer.MoveBookOutAsync(review, folder);
 
             _messageOk = done;
             _message = message;

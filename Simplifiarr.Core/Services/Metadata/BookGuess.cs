@@ -15,7 +15,7 @@ public static partial class BookGuess
         new(["unknown", "unknownauthor", "humblebundle", "various", "variousauthors", "anonymous", "calibre", "author", "none"], StringComparer.Ordinal);
 
     /// <summary>An author that names nobody: "Unknown", or the bundle the book came in.</summary>
-    public static bool IsPlaceholderAuthor(string author) => Placeholders.Contains(MusicAnalyzer.Key(author));
+    public static bool IsPlaceholderAuthor(string author) => Placeholders.Contains(MusicAnalyzer.Key(author)) || author.Contains('@');
 
     /// <summary>The authors that name somebody.</summary>
     public static List<string> RealAuthors(MetadataItem item) =>
@@ -37,6 +37,12 @@ public static partial class BookGuess
         if (title.Length == 0)
         {
             return null;
+        }
+
+        // "Title (Author Name)", with no real author: the name in brackets is it.
+        if (authors.Count == 0 && TrailingName().Match(title) is { Success: true } bracketed && LooksLikePerson(bracketed.Groups[2].Value))
+        {
+            return (bracketed.Groups[1].Value.Trim(), [bracketed.Groups[2].Value.Trim()]);
         }
 
         // "Title - Author": the side that's one of its authors, or (with no
@@ -139,6 +145,9 @@ public static partial class BookGuess
     /// <summary>"QuietPier" as "Quiet Pier", "Lantern101" as "Lantern 101", underscores as spaces.</summary>
     public static string Spaced(string text) =>
         Regex.Replace(CamelBreak().Replace(text.Replace('_', ' '), " "), @"\s+", " ").Trim();
+
+    [GeneratedRegex(@"^(.+?)\s*\(([^()]+)\)\s*$")]
+    private static partial Regex TrailingName();
 
     [GeneratedRegex(@"^\p{Lu}\p{Ll}{2,}(?:\p{Lu}\p{Ll}{2,})+\d*$")]
     private static partial Regex RunTogether();

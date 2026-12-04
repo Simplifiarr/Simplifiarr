@@ -138,10 +138,7 @@ public abstract partial class BookSource : IMetadataSource
     public static MetadataMatch Fit(MetadataItem item, string title, IReadOnlyList<string> authors)
     {
         var ours = item.Get(MetadataFields.Title).FirstOrDefault() ?? string.Empty;
-        var theirAuthors = authors.ToList();
-        var ourAuthors = item.Get(MetadataFields.Authors);
-
-        var sameAuthor = ourAuthors.Count > 0 && ourAuthors.Any(author => theirAuthors.Any(their => SamePerson(author, their)));
+        var sameAuthor = SameAuthor(item, authors);
 
         if (SameTitle(ours, title))
         {
@@ -149,8 +146,43 @@ public abstract partial class BookSource : IMetadataSource
         }
 
         // By the same author, a title that's ours with more after it (a
-        // subtitle without its colon) is likely it, but worth a look.
-        return sameAuthor && StartsTheOther(ours, title) ? MetadataMatch.Unsure : MetadataMatch.None;
+        // subtitle without its colon, or the end cut off the way a file
+        // name cuts it: "The Way of the Ap") is likely it, but worth a look.
+        return sameAuthor && TitleForms(ours).Any(form => TitleForms(title).Any(theirs => StartsTheOther(form, theirs)))
+            ? MetadataMatch.Unsure
+            : MetadataMatch.None;
+    }
+
+    /// <summary>
+    /// How well a book found by its ISBN fits: its ISBN says which book it
+    /// is, so its author agreeing (or its title, even cut short or spelled
+    /// differently) is enough; a different author and title isn't it.
+    /// </summary>
+    public static MetadataMatch IsbnFit(MetadataItem item, string title, IReadOnlyList<string> authors)
+    {
+        var ours = item.Get(MetadataFields.Title).FirstOrDefault() ?? string.Empty;
+
+        if (ours.Length == 0 || SameAuthor(item, authors) || SameTitle(ours, title) ||
+            TitleForms(ours).Any(form => TitleForms(title).Any(theirs => StartsTheOther(form, theirs))))
+        {
+            return MetadataMatch.Exact;
+        }
+
+        return MetadataMatch.None;
+    }
+
+    /// <summary>An author in common. A site's "A Name,B Name" is two people.</summary>
+    public static bool SameAuthor(MetadataItem item, IReadOnlyList<string> authors)
+    {
+        var ourAuthors = item.Get(MetadataFields.Authors);
+        var theirAuthors =
+            authors.SelectMany(author =>
+                    author.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries) is { Length: > 1 } parts && parts.All(part => part.Contains(' '))
+                        ? parts
+                        : [author])
+                .ToList();
+
+        return ourAuthors.Count > 0 && ourAuthors.Any(author => theirAuthors.Any(their => SamePerson(author, their)));
     }
 
     /// <summary>
@@ -163,7 +195,16 @@ public abstract partial class BookSource : IMetadataSource
         var b = Words(other);
         var (shorter, longer) = a.Count <= b.Count ? (a, b) : (b, a);
 
-        return shorter.Count >= 2 && shorter.Count < longer.Count && shorter.SequenceEqual(longer.Take(shorter.Count));
+        if (shorter.Count < 2 || shorter.Count > longer.Count)
+        {
+            return false;
+        }
+
+        // The same words, the last maybe cut short ("Showdo" of "Showdown").
+        var last = shorter.Count - 1;
+
+        return shorter.Take(last).SequenceEqual(longer.Take(last)) &&
+               (shorter[last] == longer[last] ? shorter.Count < longer.Count : shorter[last].Length >= 2 && longer[last].StartsWith(shorter[last], StringComparison.Ordinal));
 
         static List<string> Words(string title) =>
             Regex.Split(Brackets().Replace(title, string.Empty), @"[\s\-:;,./]+")
@@ -241,11 +282,22 @@ public abstract partial class BookSource : IMetadataSource
             forms.Add(whole[..whole.IndexOf(':')]);
         }
 
-        return forms
+        // Without its edition: "Sewing Basics, 3rd Edition" is listed as "Sewing Basics".
+        forms.AddRange(forms.Select(form => Edition().Replace(form, string.Empty)).ToList());
+
+
+        var distinct = forms
             .Select(form => form.Trim())
             .Where(form => MusicAnalyzer.Key(form).Length > 2)
             .DistinctBy(MusicAnalyzer.Key)
             .ToList();
+
+        // Without "The" in front, as a search of its own: "The Guide to Piers"
+        // is often listed as "Guide to Piers", which a site's title search
+        // doesn't find by the first.
+        var bare = distinct.Select(form => Article().Replace(form, string.Empty)).Where(form => !distinct.Contains(form) && MusicAnalyzer.Key(form).Length > 2).ToList();
+
+        return [.. distinct.Take(1), .. bare.Take(1), .. distinct.Skip(1), .. bare.Skip(1)];
     }
 
     /// <summary>"J. R. Tide", "J.R. Tide" and "Tide, J. R." are one person.</summary>
@@ -301,6 +353,12 @@ public abstract partial class BookSource : IMetadataSource
             values[field] = list;
         }
     }
+
+    [GeneratedRegex(@"[\s,:\-]*\b(?:\d+(?:st|nd|rd|th)|first|second|third|fourth|fifth|sixth|revised|updated|new|expanded)\s+edition\s*$", RegexOptions.IgnoreCase)]
+    private static partial Regex Edition();
+
+    [GeneratedRegex(@"^(?:the|a|an)\s+", RegexOptions.IgnoreCase)]
+    private static partial Regex Article();
 
     [GeneratedRegex(@"\s*[\(\[][^\)\]]*[\)\]]")]
     private static partial Regex Brackets();
@@ -371,7 +429,9 @@ public sealed class GoogleBooksSource(HttpClient http, string? cacheFolder = nul
                             ? MetadataMatch.Exact
                             : byId && title.Length == 0
                                 ? MetadataMatch.Unsure
-                                : Fit(item, Text(Info(volume), "title"), Texts(Info(volume), "authors"))))
+                                : byId
+                                    ? IsbnFit(item, Text(Info(volume), "title"), Texts(Info(volume), "authors"))
+                                    : Fit(item, Text(Info(volume), "title"), Texts(Info(volume), "authors"))))
                     .Where(entry => entry.Fit != MetadataMatch.None)
                     .OrderBy(entry => entry.Fit)
                     .ThenByDescending(entry => Text(Info(entry.Volume), "description").Length)
@@ -525,7 +585,11 @@ public sealed class OpenLibrarySource(HttpClient http, string? cacheFolder = nul
 
                 best =
                     docs.EnumerateArray()
-                        .Select(doc => (Doc: doc, Fit: chosenId is not null || isId && title.Length == 0 ? MetadataMatch.Unsure : Fit(item, Text(doc, "title"), Texts(doc, "author_name"))))
+                        .Select(doc => (Doc: doc, Fit: chosenId is not null || isId && title.Length == 0
+                            ? MetadataMatch.Unsure
+                            : isId
+                                ? IsbnFit(item, Text(doc, "title"), Texts(doc, "author_name"))
+                                : Fit(item, Text(doc, "title"), Texts(doc, "author_name"))))
                         .Where(entry => entry.Fit != MetadataMatch.None)
                         .OrderBy(entry => entry.Fit)
                         .FirstOrDefault();

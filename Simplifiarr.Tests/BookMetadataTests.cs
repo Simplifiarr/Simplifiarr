@@ -456,6 +456,30 @@ public class BookFixerTests : TempFolderTest
     }
 
     [TestMethod]
+    public async Task Any_book_no_site_knows_can_be_said_to_be_a_recipe_or_not_a_book()
+    {
+        var library = Path.Combine(Folder, "books");
+        var file = BookIsbnTests.Epub(Path.Combine(library, "Downloads", "Lantern Notes.epub"), string.Empty, ("text.xhtml", $"<p>{string.Join(' ', Enumerable.Repeat("pier", 6000))}</p>"));
+
+        var (fixer, _) = Fixer(library, new FakeCalibre(), [new FakeBookSite("Book Site", "Gulls", Found)]);
+
+        await fixer.ScanAsync(MetadataKind.Books);
+
+        var review = fixer.State(MetadataKind.Books).Reviews.Single();
+        Assert.AreEqual(MetadataMatch.None, review.Match);
+        Assert.IsNull(review.MoveTo, "Long enough to be a book: nothing guessed.");
+
+        var (refused, why) = await fixer.MoveBookOutAsync(review, "Elsewhere");
+        Assert.IsFalse(refused);
+        StringAssert.Contains(why, "Recipes");
+
+        var (done, message) = await fixer.MoveBookOutAsync(review, MetadataFixerService.RecipesFolder);
+        Assert.IsTrue(done, message);
+        Assert.IsTrue(File.Exists(Path.Combine(Folder, "Recipes", "Lantern Notes.epub")));
+        Assert.IsFalse(File.Exists(file));
+    }
+
+    [TestMethod]
     public void The_folder_beside_the_library_is_its_parents_and_a_drive_root_has_none()
     {
         Assert.AreEqual(Path.Combine(@"D:\Media", "Recipes"), MetadataFixerService.BesideLibrary(@"D:\Media\Books\", "Recipes").Folder);

@@ -92,3 +92,50 @@ public class BookContentTests
         Assert.IsNull(BookContent.Problem(BookNature.Book, 90000));
     }
 }
+
+[TestClass]
+public class BookMatchTests
+{
+    private static MetadataItem Book(string title, params string[] authors) =>
+        new BookRecord { Path = "x", Title = title, Authors = [.. authors] }.ToItem();
+
+    [TestMethod]
+    public void An_email_for_an_author_is_none_and_a_name_in_brackets_is_the_author()
+    {
+        var guess = BookGuess.Guess(Book("[Pier Tales] - 01 - The Rising Tide (Ann Tide)", "someone@example.com"));
+
+        Assert.IsNotNull(guess);
+        Assert.AreEqual("[Pier Tales] - 01 - The Rising Tide", guess.Value.Title);
+        CollectionAssert.AreEqual(new[] { "Ann Tide" }, guess.Value.Authors);
+        Assert.IsNull(BookGuess.Guess(Book("The Rising Tide (Pier Tales 1)", "Ann Tide")), "With a real author, brackets are left alone.");
+    }
+
+    [TestMethod]
+    public void A_book_found_by_isbn_needs_only_its_author_or_part_of_its_title_to_agree()
+    {
+        var cut = Book("Pier Tales 2: The Trail of the", "Ann Tide");
+
+        Assert.AreEqual(MetadataMatch.Exact, BookSource.IsbnFit(cut, "Something Else Entirely", ["Ann Tide"]), "The same author.");
+        Assert.AreEqual(MetadataMatch.Exact, BookSource.IsbnFit(cut, "The Trail of the Lantern", ["Someone Else"]), "Its title, cut short.");
+        Assert.AreEqual(MetadataMatch.None, BookSource.IsbnFit(cut, "Gulls", ["Someone Else"]));
+        Assert.AreEqual(MetadataMatch.Exact, BookSource.IsbnFit(Book("Harbour Academy 0: Origins", "Ann Tide"), "Harbour Academy", ["Low Moss,Ann Tide"]), "\"A Name,B Name\" is two people.");
+    }
+
+    [TestMethod]
+    public void A_title_cut_short_by_a_file_name_still_fits_by_the_same_author()
+    {
+        Assert.IsTrue(BookSource.StartsTheOther("The Dangerous Gam", "The Dangerous Games"));
+        Assert.IsTrue(BookSource.StartsTheOther("The Way of the Ap", "The Way of the Apprentice"));
+        Assert.IsFalse(BookSource.StartsTheOther("The Way of the Ap", "The Way of the Gulls"));
+        Assert.AreEqual(MetadataMatch.Unsure, BookSource.Fit(Book("Pier Tales 10: The Final Showdo", "Ann Tide"), "Pier Tales - The Final Showdown", ["Ann Tide"]));
+    }
+
+    [TestMethod]
+    public void A_title_is_also_searched_without_its_edition_or_a_leading_the()
+    {
+        CollectionAssert.Contains(BookSource.TitleForms("Sewing Basics, 3rd Edition"), "Sewing Basics");
+        CollectionAssert.Contains(BookSource.TitleForms("The Guide to Piers"), "Guide to Piers");
+        Assert.AreEqual("The Guide to Piers", BookSource.TitleForms("The Guide to Piers")[0], "As it is, first.");
+        Assert.IsTrue(BookSource.SameTitle("The Guide to Piers", "Guide to Piers"));
+    }
+}
