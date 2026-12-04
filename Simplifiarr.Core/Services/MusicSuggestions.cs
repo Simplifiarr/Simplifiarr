@@ -218,7 +218,7 @@ public static class MusicSuggester
                 if (lined.TryGetValue(track.Path, out var proposal))
                 {
                     // Lined up by number only: the titles differ, so less sure.
-                    var trackSure = sure * (proposal.By == MusicTrackMatchedBy.Number ? 0.7 : 1.0);
+                    var trackSure = proposal.By == MusicTrackMatchedBy.Sound ? Math.Max(sure, 0.9) : sure * (proposal.By == MusicTrackMatchedBy.Number ? 0.7 : 1.0);
 
                     Found(suggestions.TrackList(track.Path, MusicFields.Title), proposal.NewTags.Title, from, trackSure);
                     Found(suggestions.TrackList(track.Path, MusicFields.Artist), proposal.NewTags.Artist, from, trackSure * 0.95);
@@ -258,6 +258,22 @@ public static class MusicSuggester
                     list[index] = suggestion with { Score = suggestion.Score * (1 - best * 0.5) };
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// Adds what each track sounds like: the title and artist of the
+    /// recording AcoustID heard it as, as sure as the sound is alike.
+    /// </summary>
+    public static void AddHeard(MusicSuggestions suggestions, MusicHearing hearing)
+    {
+        foreach (var (path, heard) in hearing.Tracks)
+        {
+            var recording = heard.Recordings[0];
+            var sure = Math.Clamp(heard.Score, 0, 1) * 0.9;
+
+            Add(suggestions.TrackList(path, MusicFields.Title), recording.Title, "AcoustID, by its sound", sure);
+            Add(suggestions.TrackList(path, MusicFields.Artist), recording.Artist, "AcoustID, by its sound", sure * 0.95);
         }
     }
 

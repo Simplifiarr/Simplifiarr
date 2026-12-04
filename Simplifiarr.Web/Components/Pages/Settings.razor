@@ -740,6 +740,36 @@ else
 
         <div class="group-card">
             <div class="group-card-header">
+                <div class="group-card-title">AcoustID</div>
+                <div class="group-card-meta" style="white-space: normal">Optional. Knows a song by its sound, for the Metadata Fixer's music where names fail: albums it couldn't find, titles that don't line up, cut-off file names</div>
+            </div>
+
+            <div style="padding: 0 1.1rem 1.1rem">
+                <label class="form-label" for="acoustid-key">Application key</label>
+                <input id="acoustid-key"
+                       class="form-control"
+                       type="password"
+                       autocomplete="off"
+                       @bind="_settings.AcoustIdApiKey" />
+                <div class="cell-note mt-1">
+                    Free for non-commercial use: sign in at <a href="https://acoustid.org/new-application" target="_blank" rel="noreferrer noopener">acoustid.org</a> and register an application.
+                    Each track is listened to by ffmpeg once (it needs a build with Chromaprint, as most have) and looked up once; both are kept until the file changes.
+                </div>
+
+                <label class="form-label mt-3" for="acoustid-user-key">User key</label>
+                <input id="acoustid-user-key"
+                       class="form-control"
+                       type="password"
+                       autocomplete="off"
+                       @bind="_settings.AcoustIdUserKey" />
+                <div class="cell-note mt-1">
+                    AcoustID asks for this as well from 1 January 2027. It's on your <a href="https://acoustid.org/api-key" target="_blank" rel="noreferrer noopener">AcoustID account's API key page</a>.
+                </div>
+            </div>
+        </div>
+
+        <div class="group-card">
+            <div class="group-card-header">
                 <div class="group-card-title">TVDB</div>
                 <div class="group-card-meta" style="white-space: normal">For the Metadata Fixer's TV, asked before TMDB: the episode numbering Sonarr and Jellyfin use</div>
             </div>

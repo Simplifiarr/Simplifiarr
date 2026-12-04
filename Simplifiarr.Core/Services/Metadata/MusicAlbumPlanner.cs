@@ -285,7 +285,7 @@ public static class MusicAlbumPlanner
         var plain = MusicAnalyzer.WithoutEdition(album);
 
         return match.Unmatched.Count == 0 &&
-               match.Tracks.All(track => track.By == MusicTrackMatchedBy.Title) &&
+               match.Tracks.All(track => track.By is MusicTrackMatchedBy.Title or MusicTrackMatchedBy.Sound) &&
                match.Release.TrackCount == tracks.Count &&
                tracks.All(track => track.Tags.Title is not null) &&
                (MusicAnalyzer.NameMatches(match.Release.Title, plain) || MusicAnalyzer.NameMatches(plain, match.Release.Title)) &&

@@ -19,7 +19,10 @@ public enum MusicTrackMatchedBy
     /// The same disc and number on a release its other tracks proved right,
     /// though the titles differ: someone should say it's the same track.
     /// </summary>
-    Number
+    Number,
+
+    /// <summary>Its sound: AcoustID heard it as this very recording, whatever its name says.</summary>
+    Sound
 }
 
 /// <summary>What MusicBrainz would change on one track.</summary>
@@ -53,7 +56,12 @@ public sealed record MusicMatch(
 /// </summary>
 public static partial class MusicBrainzMatcher
 {
-    public static MusicMatch Match(IReadOnlyList<MusicTrack> tracks, MbRelease release, bool chosen = false)
+    /// <summary>
+    /// Lines the tracks up with the release. <paramref name="heard"/>: the
+    /// recordings each track was heard as (by its fingerprint), which line
+    /// it up before any name does.
+    /// </summary>
+    public static MusicMatch Match(IReadOnlyList<MusicTrack> tracks, MbRelease release, bool chosen = false, IReadOnlyDictionary<string, IReadOnlySet<string>>? heard = null)
     {
         var all =
             release.Media
@@ -83,6 +91,11 @@ public static partial class MusicBrainzMatcher
         // title always wins over a looser one.
         var passes = new List<(MusicTrackMatchedBy By, Func<MusicTrack, (int Medium, MbTrack Track)?> Find)>
         {
+            // 0. Its sound: the recording it was heard as.
+            (MusicTrackMatchedBy.Sound, track => heard?.GetValueOrDefault(track.Path) is { Count: > 0 } recordings
+                ? Pick(track, candidate => candidate.Track.RecordingId is { } id && recordings.Contains(id))
+                : null),
+
             // 1. The same title.
             (MusicTrackMatchedBy.Title, track => Pick(track, candidate => MusicAnalyzer.Key(candidate.Track.Title) == MusicAnalyzer.TrackKey(track))),
 

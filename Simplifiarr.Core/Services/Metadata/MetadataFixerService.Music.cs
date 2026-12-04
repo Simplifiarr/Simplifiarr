@@ -115,7 +115,7 @@ public partial class MetadataFixerService
                         skip = musicBrainzDown;
                     }
 
-                    var lookup = await MusicReviewAsync(musicBrainz, _musicBackups, byFolder[entry.Id], rules, seeding, null, skip, token, _trackAnswers.GetValueOrDefault(entry.Id));
+                    var lookup = await MusicReviewAsync(musicBrainz, _musicBackups, _listener, byFolder[entry.Id], rules, seeding, null, skip, token, _trackAnswers.GetValueOrDefault(entry.Id));
 
                     if (lookup.MusicBrainzLater)
                     {
@@ -263,7 +263,7 @@ public partial class MetadataFixerService
                         continue;
                     }
 
-                    var lookup = await MusicReviewAsync(musicBrainz, _musicBackups, album, rules, seeding, null, false, token, _trackAnswers.GetValueOrDefault(folder), patient: true);
+                    var lookup = await MusicReviewAsync(musicBrainz, _musicBackups, _listener, album, rules, seeding, null, false, token, _trackAnswers.GetValueOrDefault(folder), patient: true);
 
                     if (lookup.MusicBrainzLater)
                     {
@@ -360,6 +360,7 @@ public partial class MetadataFixerService
     private static async Task<MusicLookup> MusicReviewAsync(
         IMusicBrainzClient musicBrainz,
         IReadOnlyList<IMusicAlbumSource> backups,
+        MusicListener? listener,
         MusicAlbum album,
         MetadataKindRules rules,
         SeedingCheck seeding,
@@ -481,6 +482,14 @@ public partial class MetadataFixerService
             match = other;
         }
 
+        // Where names couldn't settle it (not found, part of the folder, a
+        // track lined up only by its number), the tracks' sound can: the
+        // recordings they're heard as, and the releases those are on.
+        if (listener is not null && !skipMusicBrainz && chosenId is null && !answer.Unanswered && NeedsListening(match))
+        {
+            match = await ListenAsync(musicBrainz, listener, album.Tracks, ToListenTo(match, writable), match, byId, answer, cancellationToken);
+        }
+
         var musicBrainzUnanswered = skipMusicBrainz || answer.Unanswered;
 
         if (match is null && musicBrainzUnanswered)
@@ -544,6 +553,80 @@ public partial class MetadataFixerService
             ? new MusicLookup(null, MusicOutcome.Complete, musicBrainzAnswer, later)
             : new MusicLookup(review, MusicOutcome.Listed, musicBrainzAnswer, later);
     }
+
+    /// <summary>Not found, found for only part of the folder, or a track lined up only by its number.</summary>
+    private static bool NeedsListening(MusicMatch? match) =>
+        match is null || !match.FitsWholeFolder || match.Unmatched.Count > 0 || match.Tracks.Any(track => track.By == MusicTrackMatchedBy.Number);
+
+    /// <summary>Every track when nothing was found; otherwise only the ones names didn't settle.</summary>
+    private static List<MusicTrack> ToListenTo(MusicMatch? match, List<MusicTrack> writable)
+    {
+        if (match is null || !match.FitsWholeFolder)
+        {
+            return writable;
+        }
+
+        var unsure = match.Unmatched.Concat(match.Tracks.Where(track => track.By == MusicTrackMatchedBy.Number).Select(track => track.Path)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        return writable.Where(track => unsure.Contains(track.Path)).ToList();
+    }
+
+    /// <summary>
+    /// The match made surer by the tracks' sound: the release it had, lined
+    /// up again by the recordings heard; or a release most of the tracks
+    /// were heard on, when that fits better.
+    /// </summary>
+    private static async Task<MusicMatch?> ListenAsync(
+        IMusicBrainzClient musicBrainz,
+        MusicListener listener,
+        IReadOnlyList<MusicTrack> tracks,
+        IReadOnlyList<MusicTrack> listenTo,
+        MusicMatch? match,
+        bool byId,
+        MusicLookupAnswer answer,
+        CancellationToken cancellationToken)
+    {
+        var hearing = await listener.HearAsync(listenTo, cancellationToken);
+
+        if (hearing.Tracks.Count == 0)
+        {
+            return match;
+        }
+
+        var recordings = hearing.Recordings;
+
+        // Only MusicBrainz's releases carry recording ids.
+        if (match is { Release.Source: MusicAlbumSources.MusicBrainz } had)
+        {
+            match = Better(MusicBrainzMatcher.Match(tracks, had.Release, byId, recordings), had);
+        }
+
+        foreach (var id in hearing.Releases.Where(id => !string.Equals(id, match?.Release.Id, StringComparison.OrdinalIgnoreCase)).Take(2))
+        {
+            if (match is { FitsWholeFolder: true, Unmatched.Count: 0 } && match.Tracks.All(track => track.By != MusicTrackMatchedBy.Number))
+            {
+                break;
+            }
+
+            if (await musicBrainz.GetReleaseAsync(id, answer) is { } release)
+            {
+                match = Better(MusicBrainzMatcher.Match(tracks, release, heard: recordings), match);
+            }
+        }
+
+        return match;
+    }
+
+    /// <summary>The one that fits the whole folder, then the higher score; the one already had on a tie.</summary>
+    private static MusicMatch? Better(MusicMatch candidate, MusicMatch? had) =>
+        // At least a third of the folder, as for a search, to be worth showing.
+        had is null ? (candidate.Tracks.Count > 0 && candidate.Tracks.Count * 3 >= candidate.Tracks.Count + candidate.Unmatched.Count ? candidate : null)
+        : candidate.FitsWholeFolder != had.FitsWholeFolder ? (candidate.FitsWholeFolder ? candidate : had)
+        : candidate.Score > had.Score || (candidate.Score == had.Score && Sure(candidate) > Sure(had)) ? candidate
+        : had;
+
+    // Tracks lined up by more than their number.
+    private static int Sure(MusicMatch match) => match.Tracks.Count(track => track.By != MusicTrackMatchedBy.Number);
 
     /// <summary>Every album folder in these music libraries, with its tracks' tags.</summary>
     private List<MusicAlbum> ReadAlbums(IReadOnlyList<string> roots, MetadataScanState? state, CancellationToken cancellationToken) =>
@@ -635,7 +718,7 @@ public partial class MetadataFixerService
 
         var seeding = await SeedingCheck.CreateAsync(_torrents);
         // Someone is waiting on this one: MusicBrainz's pauses are waited out.
-        var (review, outcome, _, _) = await MusicReviewAsync(musicBrainz, _musicBackups, album, rules, seeding, chosenId, false, CancellationToken.None, _trackAnswers.GetValueOrDefault(folder), patient: true);
+        var (review, outcome, _, _) = await MusicReviewAsync(musicBrainz, _musicBackups, _listener, album, rules, seeding, chosenId, false, CancellationToken.None, _trackAnswers.GetValueOrDefault(folder), patient: true);
 
         if (outcome == MusicOutcome.Unanswered)
         {

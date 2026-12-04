@@ -143,6 +143,8 @@ builder.Services.AddSingleton<ISupportBundleService, SupportBundleService>();
 builder.Services.AddSingleton<IMusicCleanupService, MusicCleanupService>();
 builder.Services.AddSingleton<IMusicConvertService, MusicConvertService>();
 builder.Services.AddHttpClient<IMusicBrainzClient, MusicBrainzClient>();
+builder.Services.AddHttpClient<IAcoustIdClient, AcoustIdClient>();
+builder.Services.AddSingleton(services => new MusicListener(services.GetRequiredService<IAcoustIdClient>(), services.GetRequiredService<ISettingsService>()));
 builder.Services.AddHttpClient<AppleMusicClient>();
 builder.Services.AddHttpClient<DeezerMusicClient>();
 builder.Services.AddHttpClient(nameof(CoverService));
@@ -159,7 +161,8 @@ builder.Services.AddSingleton<IMusicEditorService>(services =>
         services.GetRequiredService<IJellyfinClient>(),
         services.GetRequiredService<ITorrentClient>(),
         musicBrainz: services.GetRequiredService<IMusicBrainzClient>(),
-        backups: [services.GetRequiredService<DeezerMusicClient>(), services.GetRequiredService<AppleMusicClient>()]));
+        backups: [services.GetRequiredService<DeezerMusicClient>(), services.GetRequiredService<AppleMusicClient>()],
+        listener: services.GetRequiredService<MusicListener>()));
 builder.Services.AddHttpClient(nameof(MetadataFixerService));
 builder.Services.AddSingleton<IMetadataFixerService>(services =>
 {
@@ -192,7 +195,8 @@ builder.Services.AddSingleton<IMetadataFixerService>(services =>
         torrents: services.GetRequiredService<ITorrentClient>(),
         musicBrainz: services.GetRequiredService<IMusicBrainzClient>(),
         // Deezer first: it allows far more requests than Apple.
-        musicBackups: [services.GetRequiredService<DeezerMusicClient>(), services.GetRequiredService<AppleMusicClient>()]);
+        musicBackups: [services.GetRequiredService<DeezerMusicClient>(), services.GetRequiredService<AppleMusicClient>()],
+        listener: services.GetRequiredService<MusicListener>());
 });
 
 var app = builder.Build();

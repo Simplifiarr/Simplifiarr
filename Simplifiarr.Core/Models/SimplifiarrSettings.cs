@@ -110,6 +110,17 @@ public class SimplifiarrSettings
         string.Empty;
 
     /// <summary>
+    /// An AcoustID application key (free for non-commercial use), so the
+    /// Metadata Fixer can know a track by its sound where its name fails.
+    /// </summary>
+    public string AcoustIdApiKey { get; set; } =
+        string.Empty;
+
+    /// <summary>An AcoustID user key: AcoustID asks for one as well from 2027.</summary>
+    public string AcoustIdUserKey { get; set; } =
+        string.Empty;
+
+    /// <summary>
     /// The OMDb key has the Poster API (a Patreon tier): its pictures are
     /// offered on Posters, and used when IMDb's own copy can't be fetched.
     /// </summary>

@@ -145,6 +145,9 @@ public partial class MetadataFixerService : IMetadataFixerService
     private readonly ITorrentClient? _torrents;
     private readonly IMusicBrainzClient? _musicBrainz;
     private readonly IReadOnlyList<IMusicAlbumSource> _musicBackups;
+
+    /// <summary>Knows tracks by their sound (AcoustID), when a key is set.</summary>
+    private readonly MusicListener? _listener;
     private readonly ICalibre _calibre;
     private readonly string _musicTagCache;
     private readonly string _lockedFile;
@@ -168,8 +171,10 @@ public partial class MetadataFixerService : IMetadataFixerService
         ITorrentClient? torrents = null,
         IMusicBrainzClient? musicBrainz = null,
         IEnumerable<IMusicAlbumSource>? musicBackups = null,
-        ICalibre? calibre = null)
+        ICalibre? calibre = null,
+        MusicListener? listener = null)
     {
+        _listener = listener;
         _calibre = calibre ?? new Calibre();
         _torrents = torrents;
         _musicBrainz = musicBrainz;

@@ -65,6 +65,7 @@ public sealed class MusicEditorService : IMusicEditorService
     private readonly ITorrentClient? _torrents;
     private readonly IMusicBrainzClient? _musicBrainz;
     private readonly IReadOnlyList<IMusicAlbumSource> _backups;
+    private readonly MusicListener? _listener;
     private readonly string _undoFile;
     private readonly object _sync = new();
 
@@ -77,8 +78,10 @@ public sealed class MusicEditorService : IMusicEditorService
         ITorrentClient? torrents = null,
         string? dataFolder = null,
         IMusicBrainzClient? musicBrainz = null,
-        IReadOnlyList<IMusicAlbumSource>? backups = null)
+        IReadOnlyList<IMusicAlbumSource>? backups = null,
+        MusicListener? listener = null)
     {
+        _listener = listener;
         _settings = settings;
         _jellyfin = jellyfin;
         _torrents = torrents;
@@ -294,11 +297,11 @@ public sealed class MusicEditorService : IMusicEditorService
             return suggestions;
         }
 
+        // The release already in its tags first: someone chose it.
+        var known = album.Select(track => track.Tags.MbAlbumId?.Trim()).Where(id => !string.IsNullOrEmpty(id)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
         if (_musicBrainz is { } musicBrainz)
         {
-            // The release already in its tags first: someone chose it.
-            var known = album.Select(track => track.Tags.MbAlbumId?.Trim()).Where(id => !string.IsNullOrEmpty(id)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-
             if (known.Count == 1 && await musicBrainz.GetReleaseAsync(known[0]!, answer) is { } release)
             {
                 matches.Add(MusicBrainzMatcher.Match(album, release, chosen: true));
@@ -340,10 +343,40 @@ public sealed class MusicEditorService : IMusicEditorService
             }
         }
 
-        MusicSuggester.AddOnline(suggestions, album, matches);
+        // The tracks' sound: each track's own recording, and the releases most of them are on.
+        var hearing = MusicHearing.None;
+
+        if (_listener is not null && await _listener.CantListenAsync() is null)
+        {
+            hearing = await _listener.HearAsync(album, cancellationToken);
+
+            if (hearing.Tracks.Count > 0 && _musicBrainz is { } brainz)
+            {
+                var recordings = hearing.Recordings;
+
+                for (var index = 0; index < matches.Count; index++)
+                {
+                    if (matches[index].Release.Source == MusicAlbumSources.MusicBrainz)
+                    {
+                        matches[index] = MusicBrainzMatcher.Match(album, matches[index].Release, chosen: index == 0 && known.Count == 1, recordings);
+                    }
+                }
+
+                foreach (var id in hearing.Releases.Where(id => matches.All(match => !string.Equals(match.Release.Id, id, StringComparison.OrdinalIgnoreCase))).Take(2))
+                {
+                    if (await brainz.GetReleaseAsync(id, answer) is { } release && MusicBrainzMatcher.Match(album, release, heard: recordings) is { Tracks.Count: > 0 } heardOn)
+                    {
+                        matches.Add(heardOn);
+                    }
+                }
+            }
+        }
+
+        MusicSuggester.AddOnline(suggestions, album, matches.OrderByDescending(match => match.Score).ToList());
+        MusicSuggester.AddHeard(suggestions, hearing);
 
         suggestions.OnlineNote =
-            matches.Count > 0 ? null
+            matches.Count > 0 || hearing.Tracks.Count > 0 ? hearing.Problem is { } trouble ? $"Not listened to: {trouble}" : null
             : _musicBrainz is null ? "MusicBrainz isn't available."
             : answer.Unanswered ? "MusicBrainz didn't answer, so these are only what the files say. Try again later."
             : "It wasn't found online, so these are only what the files say.";
