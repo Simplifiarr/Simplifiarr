@@ -4,6 +4,7 @@
 
 @inject IMusicEditorService Editor
 @inject IMetadataFixerService Fixer
+@implements IDisposable
 
 @* An album's tags by hand, on its Metadata card: the same form as a show's or a book's. *@
 <div class="metadata-edit panel p-3">
@@ -31,13 +32,24 @@
                 <span class="status-warn"> @(_rows.Count - writable.Count) track@(_rows.Count - writable.Count == 1 ? " is" : "s are") left alone (seeding, or can't be written).</span>
             }
         </div>
+        <div class="cell-note mb-2" role="status">
+            Suggestions under a box fill it in with one click; nothing is saved until you press Save.
+            @if (_suggestions is { Online: false })
+            {
+                <span><span class="spinner-border spinner-border-sm ms-1 me-1" aria-hidden="true"></span>Looking online for more...</span>
+            }
+            else if (_suggestions?.OnlineNote is { } note)
+            {
+                <span class="status-warn"> @note</span>
+            }
+        </div>
 
         <form @onsubmit="SaveAsync">
             <div class="row g-2">
-                @AlbumField("Album", "album", tags => tags.Album, (tags, value) => tags.Album = value)
-                @AlbumField("Album artist", "albumartist", tags => tags.AlbumArtist, (tags, value) => tags.AlbumArtist = value)
-                @AlbumField("Year", "year", tags => tags.Year, (tags, value) => tags.Year = value)
-                @AlbumField("Genre", "genre", tags => tags.Genre, (tags, value) => tags.Genre = value)
+                @AlbumField("Album", MusicFields.Album, tags => tags.Album, (tags, value) => tags.Album = value)
+                @AlbumField("Album artist", MusicFields.AlbumArtist, tags => tags.AlbumArtist, (tags, value) => tags.AlbumArtist = value)
+                @AlbumField("Year", MusicFields.Year, tags => tags.Year, (tags, value) => tags.Year = value)
+                @AlbumField("Genre", MusicFields.Genre, tags => tags.Genre, (tags, value) => tags.Genre = value)
 
                 <div class="col-12 col-md-6">
                     @{
@@ -50,6 +62,10 @@
                            value="@(releases.Count == 1 ? releases[0] : string.Empty)"
                            placeholder="@(releases.Count > 1 ? "Differs" : "Its id, or https://musicbrainz.org/release/...")"
                            @onchange="e => SetRelease(writable, e.Value?.ToString())" />
+                    @if (writable.Count > 0)
+                    {
+                        <SuggestionChips Items="@(_suggestions?.For(MusicFields.Release, releases.Count == 1 ? releases[0] : null) ?? [])" OnPick="@((string value) => SetRelease(writable, value))" Disabled="_saving" />
+                    }
                     @if (_releaseProblem is not null)
                     {
                         <div class="cell-note status-warn">@_releaseProblem</div>
@@ -71,19 +87,35 @@
                     <div class="col-3 col-md-1">
                         <label class="form-label cell-note mb-1 visually-hidden" for="@($"{id}-disc")">Disc</label>
                         <input id="@($"{id}-disc")" class="form-control form-control-sm" type="number" min="1" placeholder="Disc" disabled="@locked" value="@row.Tags.Disc" @onchange="e => row.Tags.Disc = Number(e.Value)" />
+                        @if (!locked)
+                        {
+                            <SuggestionChips Items="@(TrackSuggestions(row, MusicFields.Disc, row.Tags.Disc?.ToString()))" OnPick="@((string value) => row.Tags.Disc = Number(value))" Disabled="_saving" />
+                        }
                     </div>
                     <div class="col-3 col-md-1">
                         <label class="form-label cell-note mb-1 visually-hidden" for="@($"{id}-track")">Track</label>
                         <input id="@($"{id}-track")" class="form-control form-control-sm" type="number" min="1" placeholder="#" disabled="@locked" value="@row.Tags.Track" @onchange="e => row.Tags.Track = Number(e.Value)" />
+                        @if (!locked)
+                        {
+                            <SuggestionChips Items="@(TrackSuggestions(row, MusicFields.Track, row.Tags.Track?.ToString()))" OnPick="@((string value) => row.Tags.Track = Number(value))" Disabled="_saving" />
+                        }
                     </div>
                     <div class="col-12 col-md-6">
                         <label class="form-label cell-note mb-1 visually-hidden" for="@($"{id}-title")">Title</label>
                         <input id="@($"{id}-title")" class="form-control form-control-sm" placeholder="Title" disabled="@locked" value="@row.Tags.Title" @onchange="e => row.Tags.Title = e.Value?.ToString()" />
+                        @if (!locked)
+                        {
+                            <SuggestionChips Items="@(TrackSuggestions(row, MusicFields.Title, row.Tags.Title))" OnPick="@((string value) => row.Tags.Title = value)" Disabled="_saving" />
+                        }
                         <div class="cell-note text-truncate @(locked ? "status-warn" : null)">@(row.CantWrite ?? System.IO.Path.GetFileName(row.Path))</div>
                     </div>
                     <div class="col-12 col-md-4">
                         <label class="form-label cell-note mb-1 visually-hidden" for="@($"{id}-artist")">Artist</label>
                         <input id="@($"{id}-artist")" class="form-control form-control-sm" placeholder="Artist" disabled="@locked" value="@row.Tags.Artist" @onchange="e => row.Tags.Artist = e.Value?.ToString()" />
+                        @if (!locked)
+                        {
+                            <SuggestionChips Items="@(TrackSuggestions(row, MusicFields.Artist, row.Tags.Artist))" OnPick="@((string value) => row.Tags.Artist = value)" Disabled="_saving" />
+                        }
                     </div>
                 </div>
             }
@@ -132,6 +164,8 @@
     private bool _ok;
     private bool _saving;
     private string? _loaded;
+    private MusicSuggestions? _suggestions;
+    private CancellationTokenSource? _lookup;
 
     protected override async Task OnParametersSetAsync()
     {
@@ -141,8 +175,59 @@
         }
 
         _loaded = Folder;
+        _suggestions = null;
         await ReadAsync();
+
+        if (_tracks is { Count: > 0 } tracks)
+        {
+            // What the files say straight away; what's found online when it comes.
+            _suggestions = Editor.Suggest(Folder, tracks);
+            _ = LookOnlineAsync(Folder, tracks);
+        }
     }
+
+    private IReadOnlyList<MusicEditorTrack>? _tracks;
+
+    private async Task LookOnlineAsync(string folder, IReadOnlyList<MusicEditorTrack> tracks)
+    {
+        _lookup?.Cancel();
+        _lookup = new CancellationTokenSource();
+        var token = _lookup.Token;
+
+        MusicSuggestions found;
+
+        try
+        {
+            found = await Editor.SuggestOnlineAsync(folder, tracks, token);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or HttpRequestException or IOException)
+        {
+            found = Editor.Suggest(folder, tracks);
+            found.Online = true;
+            found.OnlineNote = $"It couldn't be looked up online ({exception.Message}).";
+        }
+
+        if (token.IsCancellationRequested || folder != Folder)
+        {
+            return;
+        }
+
+        _suggestions = found;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    public void Dispose()
+    {
+        _lookup?.Cancel();
+        _lookup?.Dispose();
+    }
+
+    private IReadOnlyList<FieldSuggestion> TrackSuggestions(Row row, string field, string? current) =>
+        _suggestions?.For(row.Path, field, current) ?? [];
 
     private async Task ReadAsync()
     {
@@ -151,7 +236,8 @@
 
         try
         {
-            _rows = (await Editor.ReadAsync(Folder)).Select(track => new Row(track.Path, track.Tags, track.CantWrite)).ToList();
+            _tracks = await Editor.ReadAsync(Folder);
+            _rows = _tracks.Select(track => new Row(track.Path, track.Tags, track.CantWrite)).ToList();
         }
         catch (Exception exception) when (exception is InvalidOperationException or IOException or UnauthorizedAccessException)
         {
@@ -173,6 +259,10 @@
                    value="@(values.Count == 1 ? values[0] : string.Empty)"
                    placeholder="@(values.Count > 1 ? "Differs" : null)"
                    @onchange="e => { foreach (var row in writable) set(row.Tags, e.Value?.ToString()); }" />
+            @if (writable.Count > 0)
+            {
+                <SuggestionChips Items="@(_suggestions?.For(key, values.Count == 1 ? values[0] : null) ?? [])" OnPick="@((string value) => { foreach (var row in writable) set(row.Tags, value); })" Disabled="_saving" />
+            }
         </div>
     };
 

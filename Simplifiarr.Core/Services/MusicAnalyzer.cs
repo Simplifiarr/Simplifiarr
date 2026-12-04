@@ -625,6 +625,14 @@ public static partial class MusicAnalyzer
 
     // --------------------------------------------------------------- Helpers
 
+    /// <summary>The disc a disc folder is ("CD2" is 2); null for any other folder.</summary>
+    public static int? DiscNumber(string folder)
+    {
+        var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(folder));
+
+        return DiscFolder().IsMatch(name) && int.TryParse(new string(name.Where(char.IsDigit).ToArray()), out var disc) && disc > 0 ? disc : null;
+    }
+
     /// <summary>"…\Album\CD1" is part of "…\Album".</summary>
     public static string AlbumFolder(string folder) =>
         DiscFolder().IsMatch(Path.GetFileName(folder)) && Path.GetDirectoryName(folder) is { } parent

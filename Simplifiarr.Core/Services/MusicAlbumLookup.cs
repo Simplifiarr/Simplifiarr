@@ -51,7 +51,8 @@ public static class MusicAlbumLookup
     /// searched. <paramref name="firstFit"/>: stop at the first release that
     /// is exactly the folder (every track, no more), which usually takes one
     /// search and one track list; otherwise every candidate is fetched, for
-    /// a choice to pick from.
+    /// a choice to pick from. <paramref name="searchFor"/>: another artist,
+    /// album and year to search by than the tags'.
     /// </summary>
     public static async Task<IReadOnlyList<MusicMatch>> FindAsync(
         IMusicAlbumSource source,
@@ -60,9 +61,11 @@ public static class MusicAlbumLookup
         int max = 4,
         MusicLookupAnswer? answer = null,
         bool firstFit = false,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        (string Artist, string Album, string? Year)? searchFor = null)
     {
-        var (artist, album, year) = Guess(tracks, albumFolder);
+        // What to search for: by default what the tags (or folder) agree on.
+        var (artist, album, year) = searchFor ?? Guess(tracks, albumFolder);
 
         // "Album (Remastered) (Deluxe Edition)" is listed as "Album": only
         // brackets at the end are editions, "(Something)" at the

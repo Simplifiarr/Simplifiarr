@@ -264,7 +264,8 @@ public static partial class MusicBrainzMatcher
         return Words(one).SetEquals(Words(other));
     }
 
-    private static int? NumberInName(string path)
+    /// <summary>The track number a file name starts with ("03 - Pier" is 3); null when there's none.</summary>
+    public static int? NumberInName(string path)
     {
         var name = Path.GetFileNameWithoutExtension(path);
         var digits = new string(name.TakeWhile(char.IsDigit).ToArray());

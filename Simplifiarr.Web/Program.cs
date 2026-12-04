@@ -157,7 +157,9 @@ builder.Services.AddSingleton<IMusicEditorService>(services =>
     new MusicEditorService(
         services.GetRequiredService<ISettingsService>(),
         services.GetRequiredService<IJellyfinClient>(),
-        services.GetRequiredService<ITorrentClient>()));
+        services.GetRequiredService<ITorrentClient>(),
+        musicBrainz: services.GetRequiredService<IMusicBrainzClient>(),
+        backups: [services.GetRequiredService<DeezerMusicClient>(), services.GetRequiredService<AppleMusicClient>()]));
 builder.Services.AddHttpClient(nameof(MetadataFixerService));
 builder.Services.AddSingleton<IMetadataFixerService>(services =>
 {

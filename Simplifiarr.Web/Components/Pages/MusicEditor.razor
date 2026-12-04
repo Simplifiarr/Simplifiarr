@@ -5,6 +5,7 @@
 @using Simplifiarr.Core.Services
 
 @inject IMusicEditorService Editor
+@implements IDisposable
 
 <PageTitle>Edit an album - Simplifiarr</PageTitle>
 
@@ -82,13 +83,24 @@
         {
             <div class="panel p-3 mb-3">
                 <div class="row g-2">
-                    @AlbumField("Album", tags => tags.Album, (tags, value) => tags.Album = value)
-                    @AlbumField("Album artist", tags => tags.AlbumArtist, (tags, value) => tags.AlbumArtist = value)
-                    @AlbumField("Year", tags => tags.Year, (tags, value) => tags.Year = value)
-                    @AlbumField("Genre", tags => tags.Genre, (tags, value) => tags.Genre = value)
+                    @AlbumField("Album", MusicFields.Album, tags => tags.Album, (tags, value) => tags.Album = value)
+                    @AlbumField("Album artist", MusicFields.AlbumArtist, tags => tags.AlbumArtist, (tags, value) => tags.AlbumArtist = value)
+                    @AlbumField("Year", MusicFields.Year, tags => tags.Year, (tags, value) => tags.Year = value)
+                    @AlbumField("Genre", MusicFields.Genre, tags => tags.Genre, (tags, value) => tags.Genre = value)
                     @ReleaseField()
                 </div>
-                <div class="cell-note mt-2">These go on every track. "Differs" means the tracks don't agree; typing a value sets it on all of them.</div>
+                <div class="cell-note mt-2">
+                    These go on every track. "Differs" means the tracks don't agree; typing a value sets it on all of them.
+                    Suggestions under a box fill it in with one click; nothing is saved until you press Save.
+                    @if (_suggestions is { Online: false })
+                    {
+                        <span><span class="spinner-border spinner-border-sm ms-1 me-1" aria-hidden="true"></span>Looking online for more...</span>
+                    }
+                    else if (_suggestions?.OnlineNote is { } note)
+                    {
+                        <span class="status-warn"> @note</span>
+                    }
+                </div>
             </div>
 
             <div class="table-scroll">
@@ -107,10 +119,24 @@
                             var locked = row.CantWrite is not null;
 
                             <tr @key="row.Path" class="@(locked ? "row-disabled" : null)" title="@(row.CantWrite ?? System.IO.Path.GetFileName(row.Path))">
-                                <td data-label="Disc"><input class="form-control form-control-sm" type="number" min="1" disabled="@locked" value="@row.Tags.Disc" @onchange="e => row.Tags.Disc = Number(e.Value)" aria-label="Disc" /></td>
-                                <td data-label="Track"><input class="form-control form-control-sm" type="number" min="1" disabled="@locked" value="@row.Tags.Track" @onchange="e => row.Tags.Track = Number(e.Value)" aria-label="Track number" /></td>
+                                <td data-label="Disc"><input class="form-control form-control-sm" type="number" min="1" disabled="@locked" value="@row.Tags.Disc" @onchange="e => row.Tags.Disc = Number(e.Value)" aria-label="Disc" />
+                                    @if (!locked)
+                                    {
+                                        <SuggestionChips Items="@(TrackSuggestions(row, MusicFields.Disc, row.Tags.Disc?.ToString()))" OnPick="@((string value) => row.Tags.Disc = Number(value))" Disabled="_saving" />
+                                    }
+                                </td>
+                                <td data-label="Track"><input class="form-control form-control-sm" type="number" min="1" disabled="@locked" value="@row.Tags.Track" @onchange="e => row.Tags.Track = Number(e.Value)" aria-label="Track number" />
+                                    @if (!locked)
+                                    {
+                                        <SuggestionChips Items="@(TrackSuggestions(row, MusicFields.Track, row.Tags.Track?.ToString()))" OnPick="@((string value) => row.Tags.Track = Number(value))" Disabled="_saving" />
+                                    }
+                                </td>
                                 <td data-label="Title" class="album-track-title">
                                     <input class="form-control form-control-sm" disabled="@locked" value="@row.Tags.Title" @onchange="e => row.Tags.Title = e.Value?.ToString()" aria-label="Title" />
+                                    @if (!locked)
+                                    {
+                                        <SuggestionChips Items="@(TrackSuggestions(row, MusicFields.Title, row.Tags.Title))" OnPick="@((string value) => row.Tags.Title = value)" Disabled="_saving" />
+                                    }
                                     @if (locked)
                                     {
                                         <span class="cell-note status-warn">@row.CantWrite</span>
@@ -120,7 +146,12 @@
                                         <span class="cell-note">@System.IO.Path.GetFileName(row.Path)</span>
                                     }
                                 </td>
-                                <td data-label="Artist" class="album-track-artist"><input class="form-control form-control-sm" disabled="@locked" value="@row.Tags.Artist" @onchange="e => row.Tags.Artist = e.Value?.ToString()" aria-label="Artist" /></td>
+                                <td data-label="Artist" class="album-track-artist"><input class="form-control form-control-sm" disabled="@locked" value="@row.Tags.Artist" @onchange="e => row.Tags.Artist = e.Value?.ToString()" aria-label="Artist" />
+                                    @if (!locked)
+                                    {
+                                        <SuggestionChips Items="@(TrackSuggestions(row, MusicFields.Artist, row.Tags.Artist))" OnPick="@((string value) => row.Tags.Artist = value)" Disabled="_saving" />
+                                    }
+                                </td>
                             </tr>
                         }
                     </tbody>
@@ -181,7 +212,7 @@
 
     private int Changed => _rows.Count(row => row.CantWrite is null && MusicEditorService.Differs(row.Original, row.Tags) != MusicTagParts.None);
 
-    private RenderFragment AlbumField(string label, Func<MusicTags, string?> get, Action<MusicTags, string?> set) => __builder =>
+    private RenderFragment AlbumField(string label, string key, Func<MusicTags, string?> get, Action<MusicTags, string?> set) => __builder =>
     {
         var writable = _rows.Where(row => row.CantWrite is null).ToList();
         var values = writable.Select(row => get(row.Tags)?.Trim() ?? string.Empty).Distinct(StringComparer.Ordinal).ToList();
@@ -195,6 +226,10 @@
                    value="@(values.Count == 1 ? values[0] : string.Empty)"
                    placeholder="@(values.Count > 1 ? "Differs" : null)"
                    @onchange="e => { foreach (var row in writable) set(row.Tags, e.Value?.ToString()); }" />
+            @if (writable.Count > 0)
+            {
+                <SuggestionChips Items="@(_suggestions?.For(key, values.Count == 1 ? values[0] : null) ?? [])" OnPick="@((string value) => { foreach (var row in writable) set(row.Tags, value); })" Disabled="_saving" />
+            }
         </div>
     };
 
@@ -217,6 +252,10 @@
                    value="@(values.Count == 1 ? values[0] : string.Empty)"
                    placeholder="@(values.Count > 1 ? "Differs" : "Its id, or https://musicbrainz.org/release/...")"
                    @onchange="e => SetRelease(writable, e.Value?.ToString())" />
+            @if (writable.Count > 0)
+            {
+                <SuggestionChips Items="@(_suggestions?.For(MusicFields.Release, values.Count == 1 ? values[0] : null) ?? [])" OnPick="@((string value) => SetRelease(writable, value))" Disabled="_saving" />
+            }
             @if (_releaseProblem is not null)
             {
                 <div class="cell-note status-warn">@_releaseProblem</div>
@@ -298,7 +337,20 @@
 
         try
         {
-            _rows = (await Editor.ReadAsync(album.Folder)).Select(track => new Row(track.Path, track.Tags, track.Tags.Copy(), track.CantWrite)).ToList();
+            var tracks = await Editor.ReadAsync(album.Folder);
+            _rows = tracks.Select(track => new Row(track.Path, track.Tags, track.Tags.Copy(), track.CantWrite)).ToList();
+
+            // Opened again after a save: the suggestions it has still stand.
+            if (_suggestedFor != album.Folder)
+            {
+                _suggestedFor = album.Folder;
+                _suggestions = tracks.Count > 0 ? Editor.Suggest(album.Folder, tracks) : null;
+
+                if (tracks.Count > 0)
+                {
+                    _ = LookOnlineAsync(album.Folder, tracks);
+                }
+            }
         }
         catch (InvalidOperationException exception)
         {
@@ -362,6 +414,53 @@
         {
             _saving = false;
         }
+    }
+
+    private MusicSuggestions? _suggestions;
+    private string? _suggestedFor;
+    private CancellationTokenSource? _lookup;
+
+    private IReadOnlyList<FieldSuggestion> TrackSuggestions(Row row, string field, string? current) =>
+        _suggestions?.For(row.Path, field, current) ?? [];
+
+    /// <summary>What the files say is shown straight away; this adds what's found online when it comes.</summary>
+    private async Task LookOnlineAsync(string folder, IReadOnlyList<MusicEditorTrack> tracks)
+    {
+        _lookup?.Cancel();
+        _lookup = new CancellationTokenSource();
+        var token = _lookup.Token;
+
+        MusicSuggestions found;
+
+        try
+        {
+            found = await Editor.SuggestOnlineAsync(folder, tracks, token);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or HttpRequestException or IOException)
+        {
+            found = Editor.Suggest(folder, tracks);
+            found.Online = true;
+            found.OnlineNote = $"It couldn't be looked up online ({exception.Message}).";
+        }
+
+        if (token.IsCancellationRequested || _suggestedFor != folder)
+        {
+            return;
+        }
+
+        _suggestions = found;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    public void Dispose()
+    {
+        _lookup?.Cancel();
+        _lookup?.Dispose();
+        _typing?.Cancel();
     }
 
     private void Refresh()

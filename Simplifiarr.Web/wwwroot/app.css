@@ -25,3 +25,38 @@
 .blazor-error-boundary::after {
     content: "Something went wrong showing this part of the page.";
 }
+
+/* Edit form: suggestions under a box, one click fills it in. */
+.field-suggestions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem;
+    margin-top: 0.25rem;
+}
+
+.field-suggestion {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: 0.05rem 0.5rem;
+    border: 1px dashed var(--app-border);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--app-muted);
+    font-size: 0.78rem;
+    line-height: 1.4;
+}
+
+.field-suggestion.sure {
+    border-style: solid;
+    border-color: var(--app-primary);
+    color: var(--bs-body-color);
+}
+
+.field-suggestion:hover:not(:disabled),
+.field-suggestion:focus-visible {
+    background: var(--app-primary);
+    border-color: var(--app-primary);
+    color: #fff;
+}

@@ -43,6 +43,12 @@ public interface IMusicEditorService
 
     /// <summary>Forgets the album list, so the next search walks the libraries again.</summary>
     void Refresh();
+
+    /// <summary>What the tracks' tags, file names and folders suggest for each field; nothing is looked up.</summary>
+    MusicSuggestions Suggest(string folder, IReadOnlyList<MusicEditorTrack> tracks);
+
+    /// <summary>The same, made surer (or less sure) by what MusicBrainz, or a backup source, has.</summary>
+    Task<MusicSuggestions> SuggestOnlineAsync(string folder, IReadOnlyList<MusicEditorTrack> tracks, CancellationToken cancellationToken = default);
 }
 
 /// <summary>
@@ -57,17 +63,27 @@ public sealed class MusicEditorService : IMusicEditorService
     private readonly ISettingsService _settings;
     private readonly IJellyfinClient? _jellyfin;
     private readonly ITorrentClient? _torrents;
+    private readonly IMusicBrainzClient? _musicBrainz;
+    private readonly IReadOnlyList<IMusicAlbumSource> _backups;
     private readonly string _undoFile;
     private readonly object _sync = new();
 
     private List<MusicEditorAlbum>? _albums;
     private List<MusicEditorUndo>? _undos;
 
-    public MusicEditorService(ISettingsService settings, IJellyfinClient? jellyfin = null, ITorrentClient? torrents = null, string? dataFolder = null)
+    public MusicEditorService(
+        ISettingsService settings,
+        IJellyfinClient? jellyfin = null,
+        ITorrentClient? torrents = null,
+        string? dataFolder = null,
+        IMusicBrainzClient? musicBrainz = null,
+        IReadOnlyList<IMusicAlbumSource>? backups = null)
     {
         _settings = settings;
         _jellyfin = jellyfin;
         _torrents = torrents;
+        _musicBrainz = musicBrainz;
+        _backups = backups ?? [];
         _undoFile = Path.Combine(dataFolder ?? AppPaths.DataDirectory, "music-editor-undo.json");
     }
 
@@ -260,6 +276,115 @@ public sealed class MusicEditorService : IMusicEditorService
 
         return problems;
     }
+
+    public MusicSuggestions Suggest(string folder, IReadOnlyList<MusicEditorTrack> tracks) =>
+        MusicSuggester.Local(folder, AsTracks(tracks));
+
+    public async Task<MusicSuggestions> SuggestOnlineAsync(string folder, IReadOnlyList<MusicEditorTrack> tracks, CancellationToken cancellationToken = default)
+    {
+        var album = AsTracks(tracks);
+        var suggestions = MusicSuggester.Local(folder, album);
+        var matches = new List<MusicMatch>();
+        var answer = new MusicLookupAnswer();
+
+        if (album.Count == 0)
+        {
+            suggestions.Online = true;
+
+            return suggestions;
+        }
+
+        if (_musicBrainz is { } musicBrainz)
+        {
+            // The release already in its tags first: someone chose it.
+            var known = album.Select(track => track.Tags.MbAlbumId?.Trim()).Where(id => !string.IsNullOrEmpty(id)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+            if (known.Count == 1 && await musicBrainz.GetReleaseAsync(known[0]!, answer) is { } release)
+            {
+                matches.Add(MusicBrainzMatcher.Match(album, release, chosen: true));
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            foreach (var searchFor in Searches(suggestions, album, folder))
+            {
+                if (answer.Unanswered || matches.Count > (known.Count == 1 ? 1 : 0))
+                {
+                    break;
+                }
+
+                matches.AddRange((await MusicAlbumLookup.FindAsync(musicBrainz, album, folder, max: 4, answer, cancellationToken: cancellationToken, searchFor: searchFor))
+                    .Where(match => matches.All(had => had.Release.Id != match.Release.Id)));
+            }
+        }
+
+        // Nothing from MusicBrainz: the backups, the first that has it.
+        if (matches.Count == 0)
+        {
+            foreach (var backup in _backups)
+            {
+                foreach (var searchFor in Searches(suggestions, album, folder))
+                {
+                    matches.AddRange(await MusicAlbumLookup.FindAsync(backup, album, folder, max: 3, new MusicLookupAnswer(), cancellationToken: cancellationToken, searchFor: searchFor));
+
+                    if (matches.Count > 0)
+                    {
+                        break;
+                    }
+                }
+
+                if (matches.Count > 0)
+                {
+                    break;
+                }
+            }
+        }
+
+        MusicSuggester.AddOnline(suggestions, album, matches);
+
+        suggestions.OnlineNote =
+            matches.Count > 0 ? null
+            : _musicBrainz is null ? "MusicBrainz isn't available."
+            : answer.Unanswered ? "MusicBrainz didn't answer, so these are only what the files say. Try again later."
+            : "It wasn't found online, so these are only what the files say.";
+
+        return suggestions;
+    }
+
+    /// <summary>
+    /// What to search for, in turn, until something is found: what the tags
+    /// agree on, then the likeliest other names the local guesses give (a
+    /// misspelt tag hides the album; the folder's name often has it right).
+    /// Three searches at most.
+    /// </summary>
+    private static IEnumerable<(string Artist, string Album, string? Year)> Searches(MusicSuggestions suggestions, IReadOnlyList<MusicTrack> album, string folder)
+    {
+        var first = MusicAlbumLookup.Guess(album, folder);
+        var tried = new HashSet<string>(StringComparer.Ordinal) { MusicAnalyzer.Key(first.Artist) + "|" + MusicAnalyzer.Key(first.Album) };
+
+        yield return first;
+
+        var artists = suggestions.For(MusicFields.AlbumArtist).Select(suggestion => suggestion.Value).Take(2).DefaultIfEmpty(first.Artist).ToList();
+        var count = 1;
+
+        foreach (var name in suggestions.For(MusicFields.Album).Select(suggestion => suggestion.Value).Take(3))
+        {
+            foreach (var artist in artists)
+            {
+                if (count < 3 && tried.Add(MusicAnalyzer.Key(artist) + "|" + MusicAnalyzer.Key(name)))
+                {
+                    count++;
+
+                    yield return (artist, name, first.Year);
+                }
+            }
+        }
+    }
+
+    private static List<MusicTrack> AsTracks(IReadOnlyList<MusicEditorTrack> tracks) =>
+        tracks.Where(track => track.Tags.Problem is null)
+            .Select(track => new MusicTrack { Path = track.Path, Folder = Path.GetDirectoryName(track.Path) ?? string.Empty, Extension = Path.GetExtension(track.Path), Tags = track.Tags })
+            .ToList();
 
     /// <summary>The tag parts that differ: blank and missing are the same.</summary>
     public static MusicTagParts Differs(MusicTags now, MusicTags wanted)
