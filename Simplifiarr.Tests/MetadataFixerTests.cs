@@ -601,6 +601,48 @@ public class MetadataFixerServiceTests : TempFolderTest
     }
 
     [TestMethod]
+    public async Task A_folders_own_id_is_used_before_any_search()
+    {
+        var folder = Path.Combine(Folder, "Lantern Bay Directors Cut [tmdbid-42]");
+        Directory.CreateDirectory(folder);
+        _web.Items["9"]["Path"] = Path.Combine(folder, "Lantern Bay Directors Cut.mkv");
+        _web.Items["9"]["Name"] = "Lantern Bay Directors Cut";
+
+        await _fixer.ScanAsync(MetadataKind.Movies);
+
+        var review = _fixer.State(MetadataKind.Movies).Reviews.Single();
+
+        Assert.AreEqual(MetadataMatch.Exact, review.Match);
+        Assert.AreEqual("TMDB", review.MatchSource);
+        Assert.IsFalse(_web.Requests.Any(request => request.Contains("search/movie")), "Its id said which film: no search.");
+        Assert.IsTrue(review.Changes.Single(change => change.Field == MetadataFields.Ids).New.Contains("tmdb:42"));
+    }
+
+    [TestMethod]
+    public async Task A_folders_id_wins_over_a_different_one_the_server_has()
+    {
+        var folder = Path.Combine(Folder, "Lantern Bay (2019) [tmdbid-42]");
+        Directory.CreateDirectory(folder);
+        _web.Items["9"]["Path"] = Path.Combine(folder, "Lantern Bay (2019).mkv");
+        _web.Items["9"]["ProviderIds"] = new JsonObject { ["Tmdb"] = "99", ["Imdb"] = "tt0000099" };
+
+        // Every field on is filled: it'd be skipped, but for the ids disagreeing.
+        _settings.Settings.MetadataRules.For(MetadataKind.Movies).Off =
+            MetadataFields.Movie.Select(field => field.Key).Where(key => key != MetadataFields.Genres && key != MetadataFields.Ids).ToList();
+
+        await _fixer.ScanAsync(MetadataKind.Movies);
+
+        var review = _fixer.State(MetadataKind.Movies).Reviews.Single();
+
+        Assert.AreEqual(MetadataMatch.Exact, review.Match);
+        Assert.IsFalse(_web.Requests.Any(request => request.Contains("movie/99")), "The server's id is the wrong film's.");
+
+        var ids = review.Changes.Single(change => change.Field == MetadataFields.Ids);
+        Assert.IsTrue(ids.New.Contains("tmdb:42"));
+        Assert.IsFalse(ids.New.Contains("tmdb:99"));
+    }
+
+    [TestMethod]
     public async Task Without_a_tmdb_key_the_check_says_what_to_do()
     {
         _settings.Settings.TmdbApiKey = string.Empty;

@@ -284,6 +284,55 @@ public class BookFixerTests : TempFolderTest
         return (library, calibre);
     }
 
+    /// <summary>A book site that only knows its book by ISBN, and remembers the ids it was asked with.</summary>
+    private sealed class IsbnSite : IMetadataSource
+    {
+        public string Name => "Isbn Site";
+
+        public bool IsBackup => false;
+
+        public List<string> Asked { get; } = [];
+
+        public MetadataKind Kind => MetadataKind.Books;
+
+        public bool IsMatcher => true;
+
+        public IReadOnlyCollection<string> Provides { get; } = MetadataFields.Book.Select(field => field.Key).ToList();
+
+        public string? NotReady(SimplifiarrSettings settings) => null;
+
+        public Task<MetadataFound?> LookupAsync(MetadataItem item, IReadOnlyList<string> ids, SimplifiarrSettings settings, string? chosenId, CancellationToken cancellationToken)
+        {
+            Asked.AddRange(ids);
+
+            return Task.FromResult<MetadataFound?>(
+                MetadataIds.Get(ids, "isbn") == "9780306406157"
+                    ? new MetadataFound { Source = Name, Match = MetadataMatch.Exact, FoundAs = "Harbour Lights", Link = "https://books.example/1", Values = Found }
+                    : new MetadataFound { Source = Name, Match = MetadataMatch.None });
+        }
+    }
+
+    [TestMethod]
+    public async Task A_book_is_looked_up_by_the_isbn_inside_its_epub_when_calibre_has_none()
+    {
+        var (library, calibre) = CalibreLibrary();
+        BookIsbnTests.Epub(
+            calibre.Books[7].Formats[0],
+            string.Empty,
+            ("copyright.xhtml", "<p>ISBN 978-0-306-40615-7</p>"));
+
+        var site = new IsbnSite();
+        var (fixer, _) = Fixer(library, calibre, [site]);
+
+        await fixer.ScanAsync(MetadataKind.Books);
+
+        var review = fixer.State(MetadataKind.Books).Reviews.Single();
+
+        CollectionAssert.Contains(site.Asked, "isbn:9780306406157");
+        Assert.AreEqual(MetadataMatch.Exact, review.Match);
+        CollectionAssert.Contains(review.Changes.Single(change => change.Field == MetadataFields.Ids).New.ToList(), "isbn:9780306406157", "The ISBN is offered for Calibre to keep.");
+    }
+
     [TestMethod]
     public async Task A_backup_source_is_only_asked_when_the_others_found_nothing()
     {

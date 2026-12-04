@@ -232,7 +232,7 @@ public static partial class BookShelf
             read = Opf.ReadFromEpub(file);
         }
 
-        var (title, author) = FromName(System.IO.Path.GetFileNameWithoutExtension(file));
+        var (title, author) = FromName(System.IO.Path.GetFileNameWithoutExtension(file), FoldersAbove(file));
         var folder = System.IO.Path.GetDirectoryName(file)!;
 
         return new BookRecord
@@ -255,13 +255,69 @@ public static partial class BookShelf
         };
     }
 
-    /// <summary>"Title - Author" (how Calibre names its files), or just a title.</summary>
-    public static (string Title, string? Author) FromName(string name)
+    /// <summary>
+    /// A title and author from a file name: "Title - Author" (how Calibre
+    /// names its files) or "Author - Title" (how most others do), or just a
+    /// title. Which side is the author is told by the folders it's in (the
+    /// nearest first): an "Author" folder, or "Author\Title" folders; else
+    /// by a "Last, First" name; else Calibre's way.
+    /// </summary>
+    public static (string Title, string? Author) FromName(string name, IReadOnlyList<string>? folders = null)
     {
         var parts = name.Split(" - ", 2, StringSplitOptions.TrimEntries);
 
-        return parts.Length == 2 && parts[1].Length > 0 ? (parts[0], parts[1]) : (name.Trim(), null);
+        if (parts.Length != 2 || parts[0].Length == 0 || parts[1].Length == 0)
+        {
+            return (name.Trim(), null);
+        }
+
+        var (first, second) = (parts[0], parts[1]);
+        var keys = (folders ?? []).Select(folder => MusicAnalyzer.Key(FolderTail().Replace(folder, string.Empty))).Where(key => key.Length > 0).ToList();
+
+        int Where(string part) => keys.IndexOf(MusicAnalyzer.Key(part));
+
+        var (atFirst, atSecond) = (Where(first), Where(second));
+
+        // The one in the farther folder is the author's ("Author\Title\...").
+        if (atFirst >= 0 && atSecond >= 0)
+        {
+            return atFirst > atSecond ? (second, first) : (first, second);
+        }
+
+        // One folder named for one side: an author's folder.
+        if (atFirst >= 0)
+        {
+            return (second, first);
+        }
+
+        if (atSecond >= 0)
+        {
+            return (first, second);
+        }
+
+        static bool LastFirst(string part) => part.Count(character => character == ',') == 1 && part.Split(' ').Length <= 4;
+
+        return LastFirst(first) && !LastFirst(second) ? (second, first) : (first, second);
     }
+
+    /// <summary>The names of the two folders a file is in, the nearest first.</summary>
+    public static List<string> FoldersAbove(string file)
+    {
+        var names = new List<string>();
+        var folder = System.IO.Path.GetDirectoryName(file);
+
+        while (names.Count < 2 && !string.IsNullOrEmpty(folder) && System.IO.Path.GetFileName(folder) is { Length: > 0 } name)
+        {
+            names.Add(name);
+            folder = System.IO.Path.GetDirectoryName(folder);
+        }
+
+        return names;
+    }
+
+    // "Title (12)", "Title (2019)": a folder's id or year isn't part of its name.
+    [GeneratedRegex(@"\s*\(\d+\)\s*$")]
+    private static partial Regex FolderTail();
 
     /// <summary>The .opf beside a loose book: "Book.opf" for "Book.epub".</summary>
     public static string SidecarOf(string file) => System.IO.Path.ChangeExtension(file, ".opf");
@@ -382,6 +438,19 @@ public static class Opf
         {
             using var zip = ZipFile.OpenRead(path);
 
+            return ReadFromEpub(zip);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or System.Xml.XmlException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The details inside an EPUB that's open.</summary>
+    public static OpfBook? ReadFromEpub(ZipArchive zip)
+    {
+        try
+        {
             var container = zip.GetEntry("META-INF/container.xml");
 
             if (container is null)
@@ -456,6 +525,15 @@ public static class Opf
                 (scheme, value) = (urn[1].ToLowerInvariant(), string.Join(':', urn[2..]));
             }
 
+            // No scheme, but an ISBN all the same: by its id ("isbn", "pub-id")
+            // or because it reads as one, its check digit right.
+            if (scheme is null &&
+                (identifier.Attribute("id")?.Value.Contains("isbn", StringComparison.OrdinalIgnoreCase) == true || value.All(character => char.IsAsciiDigit(character) || character is '-' or 'X' or 'x')) &&
+                BookIsbn.Valid(value) is { } isbn)
+            {
+                (scheme, value) = ("isbn", isbn);
+            }
+
             if (scheme is null || value.Length == 0)
             {
                 continue;
@@ -511,5 +589,130 @@ public static class Opf
     private sealed class Utf8StringWriter : StringWriter
     {
         public override System.Text.Encoding Encoding => System.Text.Encoding.UTF8;
+    }
+}
+
+/// <summary>ISBNs: checking one, and finding a book's own inside its EPUB.</summary>
+public static partial class BookIsbn
+{
+    /// <summary>The digits of a real ISBN-10 or ISBN-13 (its check digit right), or null.</summary>
+    public static string? Valid(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return null;
+        }
+
+        var digits = new string(text.Where(character => char.IsAsciiDigit(character) || character is 'X' or 'x').ToArray()).ToUpperInvariant();
+
+        if (digits.Length == 13 && digits.All(char.IsAsciiDigit) && (digits.StartsWith("978", StringComparison.Ordinal) || digits.StartsWith("979", StringComparison.Ordinal)))
+        {
+            var sum = digits.Select((digit, index) => (digit - '0') * (index % 2 == 0 ? 1 : 3)).Sum();
+
+            return sum % 10 == 0 ? digits : null;
+        }
+
+        if (digits.Length == 10 && digits[..9].All(char.IsAsciiDigit) && (char.IsAsciiDigit(digits[9]) || digits[9] == 'X'))
+        {
+            var sum = digits.Select((digit, index) => (digit == 'X' ? 10 : digit - '0') * (10 - index)).Sum();
+
+            return sum % 11 == 0 ? digits : null;
+        }
+
+        return null;
+    }
+
+    [GeneratedRegex(@"ISBN(?:-?1[03])?[\s:#]*((?:97[89][\s\-]?)?(?:\d[\s\-]?){9}[\dXx])", RegexOptions.IgnoreCase)]
+    private static partial Regex Labelled();
+
+    /// <summary>
+    /// The ISBN an EPUB carries: in its package details, else printed on
+    /// its copyright page (near the front or the back). A print ISBN-13 is
+    /// preferred. Null when there's none, or it can't be read.
+    /// </summary>
+    public static string? FromEpub(string path)
+    {
+        try
+        {
+            using var zip = ZipFile.OpenRead(path);
+
+            if (Opf.ReadFromEpub(zip) is { } opf &&
+                opf.Identifiers.TryGetValue("isbn", out var listed) &&
+                Valid(listed) is { } fromDetails)
+            {
+                return fromDetails;
+            }
+
+            var pages =
+                zip.Entries
+                    .Where(entry => entry.Length is > 0 and < 400_000 &&
+                                    (entry.FullName.EndsWith(".xhtml", StringComparison.OrdinalIgnoreCase) ||
+                                     entry.FullName.EndsWith(".html", StringComparison.OrdinalIgnoreCase) ||
+                                     entry.FullName.EndsWith(".htm", StringComparison.OrdinalIgnoreCase)))
+                    .ToList();
+
+            // The copyright page: by its name first, then the first and last few pages.
+            var likely =
+                pages.Where(entry => Regex.IsMatch(entry.Name, "copyright|imprint|colophon|isbn", RegexOptions.IgnoreCase))
+                    .Concat(pages.Take(6))
+                    .Concat(pages.TakeLast(4))
+                    .Distinct();
+
+            foreach (var page in likely)
+            {
+                string text;
+
+                using (var reader = new StreamReader(page.Open()))
+                {
+                    text = reader.ReadToEnd();
+                }
+
+                var found =
+                    Labelled().Matches(text)
+                        .Select(match => Valid(match.Groups[1].Value))
+                        .OfType<string>()
+                        .ToList();
+
+                if (found.Count > 0)
+                {
+                    return found.FirstOrDefault(isbn => isbn.Length == 13) ?? found[0];
+                }
+            }
+
+            return null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or System.Xml.XmlException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The ISBN a book without one in its details carries in its own EPUB
+    /// (a loose book's file, or the EPUB in a Calibre book's folder), as
+    /// "isbn:978..."; empty when it has one already, or there's none.
+    /// </summary>
+    public static List<string> LocalIds(BookRecord book)
+    {
+        if (book.Identifiers.TryGetValue("isbn", out var known) && known.Length > 0)
+        {
+            return [];
+        }
+
+        string? epub = null;
+
+        try
+        {
+            epub = File.Exists(book.Path)
+                ? System.IO.Path.GetExtension(book.Path).Equals(".epub", StringComparison.OrdinalIgnoreCase) ? book.Path : null
+                : Directory.Exists(book.Path)
+                    ? Directory.EnumerateFiles(book.Path, "*.epub").FirstOrDefault()
+                    : null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+        }
+
+        return epub is not null && FromEpub(epub) is { } isbn ? [MetadataIds.Make("isbn", isbn)] : [];
     }
 }

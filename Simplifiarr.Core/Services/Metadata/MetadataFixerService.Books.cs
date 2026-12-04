@@ -58,7 +58,9 @@ public partial class MetadataFixerService
                 return;
             }
 
-            var (review, _) = await ReviewAsync(item, rules, MetadataFields.Book, sources, settings, null, token);
+            // Looked up by the ISBN inside its EPUB when its details have none.
+            var local = _books.TryGetValue(item.Path, out var book) ? BookIsbn.LocalIds(book) : [];
+            var (review, _) = await ReviewAsync(item, rules, MetadataFields.Book, sources, settings, null, token, local);
 
             if (review.Changes.Count > 0 || review.Match == MetadataMatch.None || review.Problem is not null)
             {
@@ -87,7 +89,7 @@ public partial class MetadataFixerService
 
         _books[book.Path] = book;
 
-        var (review, _) = await ReviewAsync(book.ToItem(), rules, MetadataFields.Book, Ready(MetadataKind.Books, settings), settings, chosenId, CancellationToken.None);
+        var (review, _) = await ReviewAsync(book.ToItem(), rules, MetadataFields.Book, Ready(MetadataKind.Books, settings), settings, chosenId, CancellationToken.None, BookIsbn.LocalIds(book));
         var state = State(MetadataKind.Books);
 
         lock (state)

@@ -392,7 +392,8 @@ public partial class MetadataFixerService : IMetadataFixerService
             await EachAsync(state, parents, cancellationToken, async (item, token) =>
             {
                 var fields = MetadataFields.For(kind, item.Level);
-                var picked = ChosenFor(kind, item.Path);
+                // An id picked by hand, else the folder's own when the server's disagrees.
+                var picked = ChosenFor(kind, item.Path) ?? FolderIds.Disagreeing(item);
 
                 if (picked is null && MetadataPlanner.Needed(item, rules, fields).Count == 0)
                 {
@@ -451,7 +452,7 @@ public partial class MetadataFixerService : IMetadataFixerService
                     return;
                 }
 
-                var context = await contexts.GetOrAdd(show.Id, _ => ContextAsync(show, rules, sources, settings, ChosenFor(kind, show.Path), token));
+                var context = await contexts.GetOrAdd(show.Id, _ => ContextAsync(show, rules, sources, settings, ChosenFor(kind, show.Path) ?? FolderIds.Disagreeing(show), token));
 
                 if (context.Match == MetadataMatch.None)
                 {
@@ -938,7 +939,7 @@ public partial class MetadataFixerService : IMetadataFixerService
         if (item.Level == MetadataLevel.Episode)
         {
             var show = await ItemAsync(item.SeriesId, kind) ?? throw new InvalidOperationException("Jellyfin doesn't have this episode's show any more.");
-            var context = await ContextAsync(show, rules, sources, settings, ChosenFor(kind, show.Path), CancellationToken.None);
+            var context = await ContextAsync(show, rules, sources, settings, ChosenFor(kind, show.Path) ?? FolderIds.Disagreeing(show), CancellationToken.None);
 
             item.SeriesIds = context.Ids;
             review = (await ReviewAsync(item, rules, MetadataFields.Episode, sources, settings, null, CancellationToken.None)).Review;
@@ -951,7 +952,7 @@ public partial class MetadataFixerService : IMetadataFixerService
                 Choose(kind, item.Path, chosenId);
             }
 
-            chosenId ??= ChosenFor(kind, item.Path);
+            chosenId ??= ChosenFor(kind, item.Path) ?? FolderIds.Disagreeing(item);
 
             (review, var ids) = await ReviewAsync(item, rules, MetadataFields.For(kind, item.Level), sources, settings, chosenId, CancellationToken.None);
 
@@ -1074,7 +1075,8 @@ public partial class MetadataFixerService : IMetadataFixerService
         IReadOnlyList<IMetadataSource> sources,
         SimplifiarrSettings settings,
         string? chosenId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyList<string>? localIds = null)
     {
         // A film's or show's id picked by hand ("tvdb:12345") stands in for
         // the ids it has, which may be another title's: the site it's from
@@ -1083,6 +1085,21 @@ public partial class MetadataFixerService : IMetadataFixerService
         var needed = MetadataPlanner.Needed(item, rules, fields, chosen: byId).Select(field => field.Key).ToHashSet();
         var found = new List<MetadataFound>();
         var ids = byId ? [chosenId!] : item.Get(MetadataFields.Ids).ToList();
+
+        // Its own ids, found locally, fill in any it hasn't, so it's looked
+        // up by id rather than by name: a folder's "[tvdbid-81189]", the
+        // ISBN inside a book's EPUB.
+        if (!byId)
+        {
+            foreach (var id in localIds ?? FolderIds.For(item))
+            {
+                if (MetadataIds.Get(ids, id.Split(MetadataFields.IdSeparator)[0]).Length == 0)
+                {
+                    ids.Add(id);
+                }
+            }
+        }
+
         var matched = false;
         var firstMatcher = true;
 
