@@ -502,8 +502,10 @@ public sealed class MusicDefinition : MediaTypeDefinition
             };
     }
 
-    // Library layout: Artist\Album\NN - Title.ext (skipping whichever of
-    // artist and album isn't known).
+    // Library layout: the same folders it has below the downloads folder,
+    // with its own file name. Only a loose file straight in the downloads
+    // folder is placed by its tags: Artist\Album\NN - Title.ext (skipping
+    // whichever of artist and album isn't known).
     public override LibraryTarget ResolveTarget(
         MediaFileMetadata metadata,
         string format,
@@ -514,6 +516,14 @@ public sealed class MusicDefinition : MediaTypeDefinition
         if (string.IsNullOrWhiteSpace(libraryPath))
         {
             return new LibraryTarget();
+        }
+
+        if (!string.IsNullOrWhiteSpace(metadata.SourceFolder) && !string.IsNullOrWhiteSpace(originalFileName))
+        {
+            var folder = Path.Combine(
+                [libraryPath, .. metadata.SourceFolder.Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries).Select(SanitizeForPath)]);
+
+            return BuildTarget(folder, originalFileName, originalFileName, preserveOriginalFileName: true);
         }
 
         var targetDirectory = libraryPath;

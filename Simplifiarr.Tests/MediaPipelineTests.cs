@@ -135,6 +135,28 @@ public class MediaTypeDefinitionTests : TempFolderTest
     }
 
     [TestMethod]
+    public void Music_from_a_download_folder_keeps_its_folders_and_file_name()
+    {
+        var library = Path.Combine(Folder, "music");
+        var downloads = Path.Combine(Folder, "downloads");
+        var file = Path.Combine(downloads, "Band", "Albums", "2005 - Record (Deluxe)", "CD 2", "07 Song.flac");
+
+        var folder = MediaPromotionService.FolderBelow(downloads, file);
+        Assert.AreEqual(@"Band\Albums\2005 - Record (Deluxe)\CD 2", folder);
+        Assert.IsNull(MediaPromotionService.FolderBelow(downloads, Path.Combine(downloads, "Loose.flac")));
+
+        var target =
+            MediaTypeDefinitions.Music.ResolveTarget(
+                new MediaFileMetadata { Title = "Song", Author = "Someone Else", Album = "Record", TrackNumber = 7, SourceFolder = folder },
+                "flac",
+                library,
+                "07 Song.flac",
+                false);
+
+        Assert.AreEqual(@"Band\Albums\2005 - Record (Deluxe)\CD 2\07 Song.flac", Relative(target, library), "Not rebuilt from the tags.");
+    }
+
+    [TestMethod]
     [DataRow(1.0, @"Saga\Saga #001.cbz")]
     [DataRow(12.0, @"Saga\Saga #012.cbz")]
     [DataRow(0.5, @"Saga\Saga #000.5.cbz")]

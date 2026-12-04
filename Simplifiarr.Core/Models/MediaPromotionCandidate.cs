@@ -18,6 +18,13 @@ public class MediaFileMetadata
     public string? Narrator { get; set; }
 
     /// <summary>
+    /// The folder it's in below the downloads folder (music only), or null
+    /// when it sits straight in the downloads folder. Music is linked into
+    /// the same folders.
+    /// </summary>
+    public string? SourceFolder { get; set; }
+
+    /// <summary>
     /// Album for music; series for comics.
     /// </summary>
     public string? Album { get; set; }

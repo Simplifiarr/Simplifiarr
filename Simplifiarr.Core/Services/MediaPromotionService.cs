@@ -268,16 +268,18 @@ public class MediaPromotionService
 
         var metadata = ReadMetadata(definition, file);
 
+        // Music keeps the folders it came in, below the downloads folder.
+        if (definition is MusicDefinition)
+        {
+            metadata.SourceFolder = FolderBelow(definition.GetDownloadPath(profile), file.FullPath);
+        }
+
         // A plain video keeps the folder it came in, below the downloads folder.
         if (definition is VideoDefinition)
         {
             var downloads = definition.GetDownloadPath(profile);
-            var folder = Path.GetDirectoryName(file.FullPath) ?? string.Empty;
 
-            metadata.Album =
-                PathContainment.IsPathUnderRoot(folder, downloads) && !string.Equals(folder.TrimEnd('\\', '/'), downloads.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase)
-                    ? Path.GetRelativePath(downloads, folder)
-                    : null;
+            metadata.Album = FolderBelow(downloads, file.FullPath);
 
             // Already hardlinked into this library, whatever it's called there.
             if (MoviePromotionCandidateService.FindLibraryLink(file.FullPath, [libraryPath], [downloads]) is not null)
@@ -349,6 +351,19 @@ public class MediaPromotionService
             CanPromote = true,
             Reason = reason
         };
+    }
+
+    /// <summary>
+    /// The folder a file is in below the downloads folder ("Artist\Album\CD 1"),
+    /// or null when it sits straight in the downloads folder.
+    /// </summary>
+    public static string? FolderBelow(string downloads, string filePath)
+    {
+        var folder = Path.GetDirectoryName(filePath) ?? string.Empty;
+
+        return PathContainment.IsPathUnderRoot(folder, downloads) && !string.Equals(folder.TrimEnd('\\', '/'), downloads.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase)
+            ? Path.GetRelativePath(downloads, folder)
+            : null;
     }
 
     private MediaFileMetadata ReadMetadata(
