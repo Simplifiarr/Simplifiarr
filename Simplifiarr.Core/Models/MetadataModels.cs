@@ -436,6 +436,9 @@ public sealed class MetadataReview
     /// tracks may belong to other releases (Split into releases).
     /// </summary>
     public bool Partial { get; init; }
+
+    /// <summary>A book that isn't one: the folder beside the library it belongs in ("Recipes", "Sort").</summary>
+    public string? MoveTo { get; init; }
 }
 
 /// <summary>"Your track says it's this, but it sounds like that."</summary>
@@ -512,6 +515,9 @@ public sealed class MetadataUndo
 
     /// <summary>A copy of the Calibre book's cover from before.</summary>
     public string? CoverBackup { get; set; }
+
+    /// <summary>A book moved out of its Calibre library: its files now, to add back on undo (with Old's title and authors).</summary>
+    public List<string> RemovedFromCalibre { get; set; } = [];
 }
 
 public sealed class MetadataUndoTags

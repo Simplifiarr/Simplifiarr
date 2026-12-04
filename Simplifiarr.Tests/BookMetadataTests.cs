@@ -213,6 +213,25 @@ public class BookFixerTests : TempFolderTest
 
             return Task.FromResult<string?>(null);
         }
+
+        public List<int> Removed { get; } = [];
+
+        public List<(List<string> Files, string Title, List<string> Authors)> Added { get; } = [];
+
+        public Task<string?> RemoveAsync(string library, int id, CancellationToken cancellationToken = default)
+        {
+            Removed.Add(id);
+            Books.Remove(id);
+
+            return Task.FromResult<string?>(null);
+        }
+
+        public Task<(int? Id, string? Problem)> AddAsync(string library, IReadOnlyList<string> files, string title, IReadOnlyList<string> authors, CancellationToken cancellationToken = default)
+        {
+            Added.Add(([.. files], title, [.. authors]));
+
+            return Task.FromResult<(int?, string?)>((500, null));
+        }
     }
 
     /// <summary>A book site that has one book, found by its title.</summary>
@@ -331,6 +350,118 @@ public class BookFixerTests : TempFolderTest
         CollectionAssert.Contains(site.Asked, "isbn:9780306406157");
         Assert.AreEqual(MetadataMatch.Exact, review.Match);
         CollectionAssert.Contains(review.Changes.Single(change => change.Field == MetadataFields.Ids).New.ToList(), "isbn:9780306406157", "The ISBN is offered for Calibre to keep.");
+    }
+
+    [TestMethod]
+    public async Task A_bundles_messy_title_and_author_are_looked_up_as_the_book_and_offered_fixed()
+    {
+        var (library, calibre) = CalibreLibrary();
+        calibre.Books[7] = calibre.Books[7] with { Title = "Harbour Lights - Low Tide", Authors = ["Humble Bundle"] };
+
+        var (fixer, _) = Fixer(library, calibre);
+
+        await fixer.ScanAsync(MetadataKind.Books);
+
+        var review = fixer.State(MetadataKind.Books).Reviews.Single();
+
+        Assert.AreEqual(MetadataMatch.Exact, review.Match);
+        Assert.AreEqual("Harbour Lights", review.Changes.Single(change => change.Field == MetadataFields.Title).New.Single());
+        Assert.AreEqual("Low Tide", review.Changes.Single(change => change.Field == MetadataFields.Authors).New.Single());
+        Assert.AreEqual("Humble Bundle", review.Changes.Single(change => change.Field == MetadataFields.Authors).Now.Single(), "Undo puts the old one back.");
+    }
+
+    [TestMethod]
+    public async Task A_recipe_no_site_knows_says_its_a_recipe()
+    {
+        var (library, calibre) = CalibreLibrary();
+        calibre.Books[7] = calibre.Books[7] with { Title = "Easy Pizza Dough" };
+        BookIsbnTests.Epub(
+            calibre.Books[7].Formats[0],
+            string.Empty,
+            ("recipe.xhtml", "<p>Ingredients: 4 cups flour, 2 tsp yeast, 1 tbsp salt, 400 ml water. Preheat the oven, knead, then bake.</p>"));
+
+        var (fixer, _) = Fixer(library, calibre);
+
+        await fixer.ScanAsync(MetadataKind.Books);
+
+        var review = fixer.State(MetadataKind.Books).Reviews.Single();
+
+        Assert.AreEqual(MetadataMatch.None, review.Match);
+        StringAssert.Contains(review.Problem, "recipe");
+    }
+
+    [TestMethod]
+    public async Task A_recipe_moves_out_of_calibre_to_the_recipes_folder_beside_the_library_and_undo_adds_it_back()
+    {
+        var (library, calibre) = CalibreLibrary();
+        calibre.Books[7] = calibre.Books[7] with { Title = "Easy Pizza Dough" };
+        BookIsbnTests.Epub(calibre.Books[7].Formats[0], string.Empty, ("recipe.xhtml", "<p>Ingredients: 4 cups flour, 2 tsp yeast, 1 tbsp salt, 400 ml water. Preheat the oven, knead, then bake.</p>"));
+
+        var (fixer, _) = Fixer(library, calibre);
+
+        await fixer.ScanAsync(MetadataKind.Books);
+
+        var review = fixer.State(MetadataKind.Books).Reviews.Single();
+        Assert.AreEqual(MetadataFixerService.RecipesFolder, review.MoveTo);
+
+        calibre.IsOpen = true;
+        var (refused, why) = await fixer.MoveBookOutAsync(review);
+        Assert.IsFalse(refused);
+        StringAssert.Contains(why, "Calibre is open");
+        Assert.IsEmpty(calibre.Removed);
+
+        calibre.IsOpen = false;
+        var (done, message) = await fixer.MoveBookOutAsync(review);
+
+        var moved = Path.Combine(Folder, "Recipes", "Harbour Lights - Low Tide.epub");
+        Assert.IsTrue(done, message);
+        Assert.IsTrue(File.Exists(moved), "Beside the library, not inside it.");
+        CollectionAssert.AreEqual(new[] { 7 }, calibre.Removed);
+        Assert.IsEmpty(fixer.State(MetadataKind.Books).Reviews);
+
+        var (undone, undoMessage) = await fixer.UndoAsync(fixer.Undos(MetadataKind.Books).Single().Id);
+
+        Assert.IsTrue(undone, undoMessage);
+        Assert.AreEqual("Easy Pizza Dough", calibre.Added.Single().Title);
+        CollectionAssert.AreEqual(new[] { "Low Tide" }, calibre.Added.Single().Authors);
+        Assert.IsFalse(File.Exists(moved));
+        Assert.IsFalse(Directory.Exists(Path.Combine(Folder, "Recipes")), "The emptied folder goes too.");
+    }
+
+    [TestMethod]
+    public async Task A_loose_read_me_moves_to_sort_with_its_opf_and_undo_puts_it_back()
+    {
+        var library = Path.Combine(Folder, "books");
+        var file = BookIsbnTests.Epub(Path.Combine(library, "Downloads", "lanternhouse.epub"), string.Empty, ("terms.xhtml", "<p>Terms of use for these printable files.</p>"));
+        File.WriteAllText(BookShelf.SidecarOf(file), Opf.Write(new OpfBook { Title = "lanternhouse" }));
+
+        var (fixer, _) = Fixer(library, new FakeCalibre());
+
+        await fixer.ScanAsync(MetadataKind.Books);
+
+        var review = fixer.State(MetadataKind.Books).Reviews.Single();
+        Assert.AreEqual(MetadataFixerService.SortFolder, review.MoveTo);
+        StringAssert.Contains(review.Problem, "words");
+
+        var (done, message) = await fixer.MoveBookOutAsync(review);
+
+        Assert.IsTrue(done, message);
+        Assert.IsTrue(File.Exists(Path.Combine(Folder, "Sort", "lanternhouse.epub")));
+        Assert.IsTrue(File.Exists(Path.Combine(Folder, "Sort", "lanternhouse.opf")));
+        Assert.IsFalse(File.Exists(file));
+
+        Assert.IsTrue((await fixer.UndoAsync(fixer.Undos(MetadataKind.Books).Single().Id)).Done);
+        Assert.IsTrue(File.Exists(file));
+        Assert.IsTrue(File.Exists(BookShelf.SidecarOf(file)));
+    }
+
+    [TestMethod]
+    public void The_folder_beside_the_library_is_its_parents_and_a_drive_root_has_none()
+    {
+        Assert.AreEqual(Path.Combine(@"D:\Media", "Recipes"), MetadataFixerService.BesideLibrary(@"D:\Media\Books\", "Recipes").Folder);
+        Assert.IsNull(MetadataFixerService.BesideLibrary(@"D:\", "Recipes").Folder);
+        Assert.AreEqual(345, Calibre.AddedId("Added book ids: 345"));
+        Assert.IsNull(Calibre.AddedId("nothing"));
     }
 
     [TestMethod]

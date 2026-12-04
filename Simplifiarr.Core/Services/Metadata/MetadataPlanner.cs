@@ -188,7 +188,9 @@ public static partial class MetadataPlanner
     }
 
     private static bool Blank(MetadataItem item, string field) =>
-        IsBlank(item.Get(field)) || field == MetadataFields.Title && HasPlaceholderTitle(item);
+        IsBlank(item.Get(field)) ||
+        field == MetadataFields.Title && (HasPlaceholderTitle(item) || BookGuess.HasMessyTitle(item)) ||
+        field == MetadataFields.Authors && item.Kind == MetadataKind.Books && BookGuess.RealAuthors(item).Count == 0;
 
     /// <summary>
     /// An episode the server named after its file ("Show.S01E02.1080p") or

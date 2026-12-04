@@ -40,6 +40,12 @@ public interface ICalibre
 
     /// <summary>Rewrites the books' metadata.opf from the library. Null when done; otherwise why not.</summary>
     Task<string?> WriteOpfAsync(string library, IReadOnlyList<int> ids, CancellationToken cancellationToken = default);
+
+    /// <summary>Takes a book out of the library (into Calibre's own trash). Null when done; otherwise why not.</summary>
+    Task<string?> RemoveAsync(string library, int id, CancellationToken cancellationToken = default);
+
+    /// <summary>Adds one book from its files (each a format of it), with this title and these authors: its new id, or why not.</summary>
+    Task<(int? Id, string? Problem)> AddAsync(string library, IReadOnlyList<string> files, string title, IReadOnlyList<string> authors, CancellationToken cancellationToken = default);
 }
 
 public sealed class Calibre : ICalibre
@@ -130,6 +136,56 @@ public sealed class Calibre : ICalibre
 
         return code == 0 ? null : $"Calibre didn't rewrite metadata.opf: {LastLine(error)}";
     }
+
+    public async Task<string?> RemoveAsync(string library, int id, CancellationToken cancellationToken = default)
+    {
+        var (code, _, error) = await RunAsync(["--with-library", library, "remove", id.ToString(System.Globalization.CultureInfo.InvariantCulture)], cancellationToken);
+
+        return code == 0 ? null : $"Calibre didn't remove it: {LastLine(error)}";
+    }
+
+    public async Task<(int? Id, string? Problem)> AddAsync(string library, IReadOnlyList<string> files, string title, IReadOnlyList<string> authors, CancellationToken cancellationToken = default)
+    {
+        if (files.Count == 0)
+        {
+            return (null, "There's no file to add.");
+        }
+
+        List<string> arguments = ["--with-library", library, "add", "--duplicates", "--title", title];
+
+        if (authors.Count > 0)
+        {
+            arguments.AddRange(["--authors", string.Join(" & ", authors)]);
+        }
+
+        arguments.Add(files[0]);
+
+        var (code, output, error) = await RunAsync(arguments, cancellationToken);
+
+        if (code != 0 || AddedId(output) is not { } id)
+        {
+            return (null, $"Calibre didn't add it: {LastLine(code != 0 ? error : output)}");
+        }
+
+        foreach (var file in files.Skip(1))
+        {
+            var (formatCode, _, formatError) =
+                await RunAsync(["--with-library", library, "add_format", id.ToString(System.Globalization.CultureInfo.InvariantCulture), file], cancellationToken);
+
+            if (formatCode != 0)
+            {
+                return (id, $"Calibre didn't take {Path.GetFileName(file)}: {LastLine(formatError)}");
+            }
+        }
+
+        return (id, null);
+    }
+
+    /// <summary>The id in calibredb add's "Added book ids: 345".</summary>
+    public static int? AddedId(string output) =>
+        System.Text.RegularExpressions.Regex.Match(output, @"Added book ids?:\s*(\d+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase) is { Success: true } match
+            ? int.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture)
+            : null;
 
     /// <summary>calibredb's "list --for-machine" answer: JSON, sometimes with a plugin's chatter around it.</summary>
     public static List<CalibreBook> ParseList(string output)

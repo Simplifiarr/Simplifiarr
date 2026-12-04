@@ -62,6 +62,11 @@ public partial class MetadataFixerService
             var local = _books.TryGetValue(item.Path, out var book) ? BookIsbn.LocalIds(book) : [];
             var (review, _) = await ReviewAsync(item, rules, MetadataFields.Book, sources, settings, null, token, local);
 
+            if (book is not null)
+            {
+                review = NotABook(review, book);
+            }
+
             if (review.Changes.Count > 0 || review.Match == MetadataMatch.None || review.Problem is not null)
             {
                 reviews.Add(review);
@@ -90,6 +95,7 @@ public partial class MetadataFixerService
         _books[book.Path] = book;
 
         var (review, _) = await ReviewAsync(book.ToItem(), rules, MetadataFields.Book, Ready(MetadataKind.Books, settings), settings, chosenId, CancellationToken.None, BookIsbn.LocalIds(book));
+        review = NotABook(review, book);
         var state = State(MetadataKind.Books);
 
         lock (state)
@@ -106,6 +112,208 @@ public partial class MetadataFixerService
         Changed?.Invoke();
 
         return review;
+    }
+
+    /// <summary>
+    /// A book no site found, that its own text says isn't one (a recipe, a
+    /// read-me): the card says so instead of just "not found".
+    /// </summary>
+    private static MetadataReview NotABook(MetadataReview review, BookRecord book)
+    {
+        if (review.Match != MetadataMatch.None || review.Problem is not null)
+        {
+            return review;
+        }
+
+        var (nature, words) = BookContent.Of(book);
+
+        return BookContent.Problem(nature, words) is { } problem
+            ? new MetadataReview
+            {
+                Item = review.Item,
+                Match = review.Match,
+                Found = review.Found,
+                Changes = review.Changes,
+                Problem = problem,
+                MoveTo = nature == BookNature.Recipe ? RecipesFolder : SortFolder
+            }
+            : review;
+    }
+
+    public const string RecipesFolder = "Recipes";
+
+    public const string SortFolder = "Sort";
+
+    /// <summary>
+    /// The folder beside a book's library ("Media\Books" gives "Media\Recipes"),
+    /// or why there's none: a library at a drive's root has nothing beside it.
+    /// </summary>
+    public static (string? Folder, string? Problem) BesideLibrary(string library, string name)
+    {
+        var root = Path.TrimEndingDirectorySeparator(library);
+
+        return Path.GetDirectoryName(root) is { Length: > 0 } parent
+            ? (Path.Combine(parent, name), null)
+            : (null, $"The book library is a drive's own folder, so there's no folder beside it for {name}.");
+    }
+
+    /// <summary>A free name in a folder: "Book.epub", else "Book (2).epub".</summary>
+    private static string FreePath(string folder, string name)
+    {
+        var path = Path.Combine(folder, name);
+
+        for (var count = 2; File.Exists(path); count++)
+        {
+            path = Path.Combine(folder, $"{Path.GetFileNameWithoutExtension(name)} ({count}){Path.GetExtension(name)}");
+        }
+
+        return path;
+    }
+
+    public async Task<(bool Done, string Message)> MoveBookOutAsync(MetadataReview review)
+    {
+        if (review.MoveTo is not { } name)
+        {
+            return (false, "It isn't marked to move.");
+        }
+
+        var settings = await _settings.GetSettingsAsync();
+        var book = _books.GetValueOrDefault(review.Item.Path) ?? await BookShelf.ReadOneAsync(review.Item.Path, _calibre, CancellationToken.None);
+
+        if (book is null)
+        {
+            return (false, "It isn't there any more.");
+        }
+
+        var library =
+            book.Library ??
+            BookShelf.LibraryRoots(settings).FirstOrDefault(root => PathContainment.IsPathUnderRoot(book.Path, root));
+
+        if (library is null)
+        {
+            return (false, "Its book library couldn't be found.");
+        }
+
+        var (folder, problem) = BesideLibrary(library, name);
+
+        if (folder is null)
+        {
+            return (false, problem!);
+        }
+
+        var undo = new MetadataUndo
+        {
+            Kind = MetadataKind.Books,
+            ItemId = review.Item.Id,
+            Name = $"{review.Item.DisplayName} (to {name})",
+            Fields = [MetadataFields.Moved]
+        };
+
+        try
+        {
+            Directory.CreateDirectory(folder);
+
+            if (book.InCalibre)
+            {
+                if (CalibreNotReady() is { } why)
+                {
+                    return (false, why);
+                }
+
+                // Copied out first; Calibre then takes it out of the library (into its own trash).
+                var files = Directory.EnumerateFiles(book.Path).Where(file => BookShelf.Extensions.Contains(Path.GetExtension(file))).ToList();
+
+                if (files.Count == 0)
+                {
+                    return (false, "Its folder has no book file to move.");
+                }
+
+                var copies = new List<string>();
+
+                foreach (var file in files)
+                {
+                    var copy = FreePath(folder, Path.GetFileName(file));
+
+                    File.Copy(file, copy);
+                    copies.Add(copy);
+                }
+
+                if (await _calibre.RemoveAsync(book.Library!, book.CalibreId!.Value) is { } removeProblem)
+                {
+                    copies.ForEach(TryDelete);
+                    DeleteIfEmpty(folder);
+
+                    return (false, removeProblem);
+                }
+
+                undo.CalibreLibrary = book.Library;
+                undo.CalibreId = book.CalibreId;
+                undo.RemovedFromCalibre = copies;
+                undo.Old[MetadataFields.Title] = [book.Title];
+                undo.Old[MetadataFields.Authors] = [.. book.Authors];
+            }
+            else
+            {
+                // The book, with its .opf and cover beside it.
+                var files =
+                    new[] { book.Path, BookShelf.SidecarOf(book.Path), Path.ChangeExtension(book.Path, ".jpg") }
+                        .Where(File.Exists)
+                        .ToList();
+
+                var stem = Path.GetFileNameWithoutExtension(FreePath(folder, Path.GetFileName(book.Path)));
+
+                foreach (var file in files)
+                {
+                    var to = Path.Combine(folder, stem + Path.GetExtension(file));
+
+                    File.Move(file, to);
+                    undo.Moves.Add(new MetadataUndoMove { From = file, To = to });
+                }
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            foreach (var move in undo.Moves)
+            {
+                try
+                {
+                    File.Move(move.To, move.From);
+                }
+                catch (Exception back) when (back is IOException or UnauthorizedAccessException)
+                {
+                    AppLog.Warn($"Couldn't move {move.To} back to {move.From}: {back.Message}");
+                }
+            }
+
+            return (false, $"It couldn't be moved ({exception.Message}), so it was left where it was.");
+        }
+
+        await SaveUndoAsync(undo);
+
+        var state = State(MetadataKind.Books);
+
+        lock (state)
+        {
+            state.Reviews.RemoveAll(existing => existing.Item.Id == review.Item.Id);
+        }
+
+        _books.TryRemove(review.Item.Path, out _);
+        await TellJellyfinAsync(library);
+
+        var message = $"Moved {review.Item.DisplayName} to {folder}.";
+
+        await _history.AddRecordAsync(
+            new HistoryRecord
+            {
+                ActionType = HistoryActionType.MetadataFixed,
+                FileName = review.Item.DisplayName,
+                Success = true,
+                Message = message
+            });
+
+        Changed?.Invoke();
+
+        return (true, message);
     }
 
     private async Task<(MetadataUndo Undo, List<string> Problems)> ApplyBookAsync(MetadataReview review, List<MetadataChange> changes)
@@ -314,6 +522,33 @@ public partial class MetadataFixerService
     /// <summary>Puts a Calibre book's fields (and cover) back through Calibre.</summary>
     private async Task UndoBookAsync(MetadataUndo undo, List<string> problems)
     {
+        // A book moved out of Calibre goes back in (as a new book, with its old title and authors).
+        if (undo.RemovedFromCalibre.Count > 0 && undo.CalibreLibrary is { } from)
+        {
+            if (CalibreNotReady() is { } notReady)
+            {
+                problems.Add(notReady);
+
+                return;
+            }
+
+            var files = undo.RemovedFromCalibre.Where(File.Exists).ToList();
+            var (_, addProblem) = await _calibre.AddAsync(from, files, undo.Old.GetValueOrDefault(MetadataFields.Title)?.FirstOrDefault() ?? undo.Name, undo.Old.GetValueOrDefault(MetadataFields.Authors) ?? []);
+
+            if (addProblem is not null)
+            {
+                problems.Add(addProblem);
+
+                return;
+            }
+
+            files.ForEach(TryDelete);
+            files.Select(file => Path.GetDirectoryName(file)!).Distinct(StringComparer.OrdinalIgnoreCase).ToList().ForEach(DeleteIfEmpty);
+            await TellJellyfinAsync(from);
+
+            return;
+        }
+
         if (undo.CalibreLibrary is not { } library || undo.CalibreId is not { } id)
         {
             return;

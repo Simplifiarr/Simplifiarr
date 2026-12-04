@@ -145,6 +145,9 @@ public interface IMetadataFixerService
     /// </summary>
     Task<(bool Done, string Message)> MoveToMoviesAsync(MetadataReview review);
 
+    /// <summary>A "book" that isn't one (a recipe, a read-me) moved to the folder beside its library that its card names.</summary>
+    Task<(bool Done, string Message)> MoveBookOutAsync(MetadataReview review);
+
     /// <summary>
     /// An "episode" taken for a film is an episode after all: it's never
     /// taken for a film again, and it's looked up as an episode straight
@@ -1100,6 +1103,8 @@ public partial class MetadataFixerService : IMetadataFixerService
             }
         }
 
+        // A book is asked about by its likely title and author, when its own are messy.
+        var asked = BookGuess.ForLookup(item);
         var matched = false;
         var firstMatcher = true;
 
@@ -1146,7 +1151,7 @@ public partial class MetadataFixerService : IMetadataFixerService
                     firstMatcher = false;
                 }
 
-                var result = await source.LookupAsync(item, ids, settings, chosen, cancellationToken);
+                var result = await source.LookupAsync(asked, ids, settings, chosen, cancellationToken);
 
                 if (result is null)
                 {

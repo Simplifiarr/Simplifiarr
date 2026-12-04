@@ -1357,13 +1357,50 @@ else if (_settings is not null)
                         <i class="bi bi-diagram-2" aria-hidden="true"></i> Split into releases...
                     </button>
                 }
+                @if (review.MoveTo is { } moveTo && _movingBook != item.Id)
+                {
+                    <button type="button" class="btn btn-secondary btn-sm" disabled="@_applying" title="@($"It isn't a book: move it to the {moveTo} folder beside the library")" @onclick="() => _movingBook = item.Id">
+                        <i class="bi bi-folder-symlink" aria-hidden="true"></i> Move to @moveTo...
+                    </button>
+                }
                 @EditButton(item.Id)
                 <button type="button" class="btn btn-link btn-sm" title="@(item.Level == MetadataLevel.Series ? "It's right as it is: never suggest changes to this show or its episodes. Undo it under Handled." : "It's right as it is: never suggest changes to it. Undo it under Handled.")" @onclick="() => LockItem(item)">
                     <i class="bi bi-check2-circle" aria-hidden="true"></i> Leave as is
                 </button>
             </div>
+            @if (review.MoveTo is { } confirmTo && _movingBook == item.Id)
+            {
+                <div class="d-flex flex-wrap align-items-center gap-2 metadata-choose">
+                    <span class="cell-note">
+                        Moves its file to the @confirmTo folder beside the book library@(item.Path.EndsWith(')') ? ", and takes it out of Calibre (Calibre keeps it in its trash; Calibre must be closed)" : ", with its .opf and cover"). Undo puts it back.
+                    </span>
+                    <button type="button" class="btn btn-primary btn-sm" disabled="@_applying" @onclick="() => MoveBookAsync(review)">@(_applying ? "Moving..." : "Yes, move")</button>
+                    <button type="button" class="btn btn-secondary btn-sm" disabled="@_applying" @onclick="() => _movingBook = null">Cancel</button>
+                </div>
+            }
         </div>
     };
+
+    private string? _movingBook;
+
+    private async Task MoveBookAsync(MetadataReview review)
+    {
+        _applying = true;
+
+        try
+        {
+            var (done, message) = await Fixer.MoveBookOutAsync(review);
+
+            _messageOk = done;
+            _message = message;
+            _problems = [];
+        }
+        finally
+        {
+            _applying = false;
+            _movingBook = null;
+        }
+    }
 
     /// <summary>The box to say which title it really is, by an id or a page's address.</summary>
     private RenderFragment ChooseForm(string itemId, string name, int? year) => __builder =>
