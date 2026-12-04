@@ -21,6 +21,8 @@ public sealed class HttpLogHandler(ILogger<HttpLogHandler> logger) : DelegatingH
             var response = await base.SendAsync(request, cancellationToken);
             var took = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
 
+            SourceTally.Request(request.RequestUri, (int)response.StatusCode);
+
             if ((int)response.StatusCode >= 400)
             {
                 logger.LogWarning("{What} answered {Status} {Reason} after {Ms:0} ms", what, (int)response.StatusCode, response.ReasonPhrase, took);
@@ -35,6 +37,12 @@ public sealed class HttpLogHandler(ILogger<HttpLogHandler> logger) : DelegatingH
         catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException)
         {
             var took = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+
+            // Stopped on purpose isn't a source failing.
+            if (!cancellationToken.IsCancellationRequested)
+            {
+                SourceTally.Request(request.RequestUri, null);
+            }
 
             logger.LogWarning("{What} failed after {Ms:0} ms: {Error}", what, took, exception.Message);
 

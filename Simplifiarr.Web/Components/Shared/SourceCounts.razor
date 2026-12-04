@@ -1,0 +1,55 @@
+@using Simplifiarr.Core.Utilities
+
+@* What each online source answered during a check, one source after another:
+   "MusicBrainz: 205 answered · 13 refused   AcoustID: 25 heard · 180 remembered". *@
+@if (Counts.Count > 0)
+{
+    <span class="source-counts cell-note d-block" aria-live="polite">
+        @foreach (var count in Counts)
+        {
+            <span class="source-count" title="@Explain(count.Source)">
+                <strong>@count.Source:</strong> @string.Join(" · ", Parts(count))
+            </span>
+        }
+    </span>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public IReadOnlyList<SourceCount> Counts { get; set; } = [];
+
+    private static IEnumerable<string> Parts(SourceCount count)
+    {
+        var acoustId = count.Source == SourceTally.AcoustId;
+
+        if (count.Answered > 0 || count.Remembered == 0)
+        {
+            yield return $"{count.Answered:N0} {(acoustId ? "heard" : "answered")}";
+        }
+
+        if (count.Remembered > 0)
+        {
+            yield return $"{count.Remembered:N0} remembered";
+        }
+
+        if (count.Refused > 0)
+        {
+            yield return $"{count.Refused:N0} refused";
+        }
+
+        if (count.NotFound > 0)
+        {
+            yield return $"{count.NotFound:N0} not found";
+        }
+
+        if (count.Failed > 0)
+        {
+            yield return $"{count.Failed:N0} failed";
+        }
+    }
+
+    private static string Explain(string source) =>
+        source == SourceTally.AcoustId
+            ? "Heard: tracks looked up by their sound. Remembered: known from an earlier check, so not asked again."
+            : "Answered: requests it answered. Refused: it was busy or limiting requests (often a shared VPN address); those are asked again later. Failed: an error or no answer.";
+}

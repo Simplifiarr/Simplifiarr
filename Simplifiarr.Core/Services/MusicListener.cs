@@ -203,6 +203,13 @@ public sealed class MusicListener
                 continue;
             }
 
+            var remembered = entry.Heard is not null || entry.AskedUtc is not null && DateTime.UtcNow - entry.AskedUtc <= AskAgain;
+
+            if (remembered)
+            {
+                SourceTally.Add(SourceTally.AcoustId, SourceTally.Remembered);
+            }
+
             if (entry.Heard is null && (entry.AskedUtc is null || DateTime.UtcNow - entry.AskedUtc > AskAgain) && problem is null)
             {
                 var answer = new MusicLookupAnswer();

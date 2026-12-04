@@ -1190,6 +1190,18 @@ a.stat-card:focus-visible {
     color: var(--app-text);
 }
 
+.source-counts {
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: 1.25rem;
+    row-gap: 0.15rem;
+    margin-top: 0.2rem;
+}
+
+.source-count {
+    white-space: nowrap;
+}
+
 .toolbar-actions {
     display: flex;
     flex-wrap: wrap;

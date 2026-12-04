@@ -202,6 +202,7 @@ else if (_settings is not null)
             @if (state.Running)
             {
                 <span role="status"><i class="bi bi-hourglass-split" aria-hidden="true"></i> @(state.Status ?? $"Checked {state.Done:N0} of {state.Total:N0}")</span>
+                <SourceCounts Counts="state.Sources()" />
             }
             else if (state.FinishedUtc is { } finished)
             {
@@ -229,6 +230,7 @@ else if (_settings is not null)
                         <button type="button" class="btn btn-link btn-sm p-0 ms-1 align-baseline" @onclick="Fixer.StopMusicCatchUp">Stop</button>
                     </span>
                 }
+                <SourceCounts Counts="state.Sources()" />
             }
             else
             {

@@ -36,6 +36,14 @@ public sealed class MetadataScanState
 
     /// <summary>Left off the list: decided about before, and unchanged since.</summary>
     public int Decided { get; set; }
+
+    /// <summary>The sources' counts when this check started; what they answer after it is shown live.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyDictionary<string, int>? SourcesAtStart { get; set; }
+
+    /// <summary>What each source answered during the check (and going back to MusicBrainz after it).</summary>
+    public IReadOnlyList<SourceCount> Sources() =>
+        SourcesAtStart is null ? [] : SourceTally.Since(SourcesAtStart);
 }
 
 /// <summary>One item to apply, and which of its changes.</summary>
@@ -286,6 +294,7 @@ public partial class MetadataFixerService : IMetadataFixerService
         }
 
         state.Running = true;
+        state.SourcesAtStart = SourceTally.Snapshot();
         state.Error = null;
         state.Done = 0;
         state.Total = 0;
