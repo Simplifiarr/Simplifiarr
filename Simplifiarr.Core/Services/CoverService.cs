@@ -78,6 +78,8 @@ public sealed partial class CoverService : ICoverService
     private const string OpenLibraryAuthors = "https://openlibrary.org/search/authors.json";
     private const string OpenLibraryAuthorPhotoBase = "https://covers.openlibrary.org/a/id/";
     private const string AudnexusAuthors = "https://api.audnex.us/authors";
+    private const string Wikipedia = "https://en.wikipedia.org/w/api.php";
+    private const string Hardcover = "https://api.hardcover.app/v1/graphql";
 
     private const int FindAtOnce = 4;
     private const int SizeProbeBytes = 128 * 1024;
@@ -99,6 +101,7 @@ public sealed partial class CoverService : ICoverService
     private readonly HttpClient _web;
     private readonly IJellyfinClient _jellyfin;
     private readonly IHistoryService _history;
+    private readonly Func<Task<string>>? _hardcoverToken;
     private readonly string _skippedPath;
     private readonly object _sync = new();
 
@@ -111,8 +114,11 @@ public sealed partial class CoverService : ICoverService
         HttpClient web,
         IJellyfinClient jellyfin,
         IHistoryService history,
-        string userAgent)
+        string userAgent,
+        Func<Task<string>>? hardcoverToken = null)
     {
+        _hardcoverToken = hardcoverToken;
+
         _web = web;
         _web.Timeout = TimeSpan.FromSeconds(30);
 
@@ -274,18 +280,30 @@ public sealed partial class CoverService : ICoverService
 
                     break;
                 case CoverKind.Book:
-                    await FindBookAsync(item, options, cancellation);
+                    var books =
+                        await Task.WhenAll(
+                            FromSiteAsync("Open Library", notes, async () => { var found = new List<CoverOption>(); await FindBookAsync(item, found, cancellation); return found; }, cancellation),
+                            FromSiteAsync("Hardcover", notes, () => HardcoverBookAsync(item, cancellation), cancellation));
+
+                    options.AddRange(books.SelectMany(list => list));
                     break;
                 case CoverKind.Artist:
-                    options.AddRange(await FromSiteAsync("Deezer", notes, () => DeezerArtistAsync(item.Name, cancellation), cancellation));
+                    var artists =
+                        await Task.WhenAll(
+                            FromSiteAsync("Deezer", notes, () => DeezerArtistAsync(item.Name, cancellation), cancellation),
+                            FromSiteAsync("Wikipedia", notes, () => WikipediaPhotoAsync(item.Name, cancellation), cancellation));
+
+                    options.AddRange(artists.SelectMany(list => list));
                     break;
                 case CoverKind.Author:
-                    var found =
+                    var authors =
                         await Task.WhenAll(
                             FromSiteAsync("Audible", notes, () => AudibleAuthorAsync(item.Name, cancellation), cancellation),
-                            FromSiteAsync("Open Library", notes, () => OpenLibraryAuthorAsync(item.Name, cancellation), cancellation));
+                            FromSiteAsync("Open Library", notes, () => OpenLibraryAuthorAsync(item.Name, cancellation), cancellation),
+                            FromSiteAsync("Wikipedia", notes, () => WikipediaPhotoAsync(item.Name, cancellation), cancellation),
+                            FromSiteAsync("Hardcover", notes, () => HardcoverAuthorAsync(item.Name, cancellation), cancellation));
 
-                    options.AddRange(found.SelectMany(list => list));
+                    options.AddRange(authors.SelectMany(list => list));
                     break;
                 default:
                     await FindAudiobookAsync(item, options, cancellation);
@@ -718,6 +736,272 @@ public sealed partial class CoverService : ICoverService
 
     [System.Text.RegularExpressions.GeneratedRegex(@"\._[A-Z]{2}\d*_\.|\._[A-Z0-9_,]+_\.")]
     private static partial System.Text.RegularExpressions.Regex AudibleSize();
+
+    // --------------------------------------------------------- Wikipedia
+
+    /// <summary>Wikipedia's search for a person or band, with each page's main picture.</summary>
+    public static string WikipediaSearchUrl(string name) =>
+        $"{Wikipedia}?action=query&format=json&formatversion=2&redirects=1&generator=search&gsrlimit=4&gsrsearch={Uri.EscapeDataString(CoverNames.Safe(name))}&prop=pageimages%7Cdescription&piprop=original%7Cthumbnail&pithumbsize=500";
+
+    private async Task<IReadOnlyList<CoverOption>> WikipediaPhotoAsync(string name, CancellationToken cancellation)
+    {
+        if (CoverNames.UsableCreator(name).Length == 0)
+        {
+            return [];
+        }
+
+        using var document = await GetJsonAsync(WikipediaSearchUrl(name), cancellation);
+
+        return ParseWikipediaPhotos(document?.RootElement, name);
+    }
+
+    /// <summary>
+    /// The main pictures of the Wikipedia pages named for this person or
+    /// band ("Ada Moss", "Low Tide (band)"), not their albums' or songs' pages.
+    /// </summary>
+    public static IReadOnlyList<CoverOption> ParseWikipediaPhotos(JsonElement? root, string name)
+    {
+        if (root is not { } element ||
+            !element.TryGetProperty("query", out var query) || query.ValueKind != JsonValueKind.Object ||
+            !query.TryGetProperty("pages", out var pages) || pages.ValueKind != JsonValueKind.Array)
+        {
+            return [];
+        }
+
+        var found = new List<(CoverOption Option, int Rank)>();
+
+        foreach (var page in pages.EnumerateArray())
+        {
+            var title = Text(page, "title");
+            var named = WikipediaQualifier().Replace(title, string.Empty).Trim();
+            var description = Text(page, "description");
+
+            if (AuthorMatch(name, named) is not { } match ||
+                WikipediaNotAPerson().IsMatch(description) || WikipediaNotAPerson().IsMatch(title) ||
+                !page.TryGetProperty("original", out var original) || original.ValueKind != JsonValueKind.Object)
+            {
+                continue;
+            }
+
+            // Without the tracking Wikipedia adds to the address.
+            var url = Text(original, "source").Split('?')[0];
+
+            // A drawing or logo (an .svg) isn't a photo of them.
+            if (url.Length == 0 || url.EndsWith(".svg", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            int? Size(string property) =>
+                original.TryGetProperty(property, out var size) && size.ValueKind == JsonValueKind.Number ? size.GetInt32() : null;
+
+            var thumbnail = page.TryGetProperty("thumbnail", out var small) && small.ValueKind == JsonValueKind.Object ? Text(small, "source").Split('?')[0] : string.Empty;
+            var rank = page.TryGetProperty("index", out var index) && index.ValueKind == JsonValueKind.Number ? index.GetInt32() : 99;
+
+            found.Add((
+                new CoverOption("Wikipedia", url, thumbnail.Length > 0 ? thumbnail : url, Size("width"), Size("height"), description.Length > 0 ? $"{title} · {description}" : title, match),
+                rank));
+        }
+
+        return found.OrderBy(entry => entry.Rank).Select(entry => entry.Option).ToList();
+    }
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"\s*\([^()]*\)\s*$")]
+    private static partial System.Text.RegularExpressions.Regex WikipediaQualifier();
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"\b(?:album|song|single|EP|soundtrack|discography|bibliography|list of|concert tour)\b|\b(?:novel|book|film|series|episode|video game|play|poem) (?:by|written)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase)]
+    private static partial System.Text.RegularExpressions.Regex WikipediaNotAPerson();
+
+    // --------------------------------------------------------- Hardcover
+
+    /// <summary>A Hardcover question, with the token from Settings; null when there's no token.</summary>
+    private async Task<JsonDocument?> HardcoverAsync(string query, Dictionary<string, object> variables, CancellationToken cancellation)
+    {
+        var token = _hardcoverToken is null ? string.Empty : (await _hardcoverToken())?.Trim() ?? string.Empty;
+
+        if (token.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+        {
+            token = token[7..].Trim();
+        }
+
+        if (token.Length == 0)
+        {
+            return null;
+        }
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, Hardcover)
+        {
+            Content = new StringContent(JsonSerializer.Serialize(new { query, variables }), System.Text.Encoding.UTF8, "application/json")
+        };
+        request.Headers.TryAddWithoutValidation("authorization", $"Bearer {token}");
+
+        using var response = await _web.SendAsync(request, cancellation);
+
+        if (!response.IsSuccessStatusCode)
+        {
+            // Never the token itself.
+            throw new HttpRequestException(
+                response.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden
+                    ? "Hardcover didn't take the API token (Settings, Connections)."
+                    : $"Hardcover answered {(int)response.StatusCode}.");
+        }
+
+        var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellation));
+
+        if (!document.RootElement.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object)
+        {
+            document.Dispose();
+
+            throw new HttpRequestException("Hardcover couldn't answer.");
+        }
+
+        return document;
+    }
+
+    private async Task<IReadOnlyList<CoverOption>> HardcoverAuthorAsync(string author, CancellationToken cancellation)
+    {
+        if (CoverNames.UsableCreator(author).Length == 0)
+        {
+            return [];
+        }
+
+        using var document =
+            await HardcoverAsync(
+                "query Author($name: String!) { authors(where: {name: {_eq: $name}}, limit: 5) { name books_count image { url width height } } }",
+                new Dictionary<string, object> { ["name"] = author.Trim() },
+                cancellation);
+
+        return ParseHardcoverAuthors(document?.RootElement, author);
+    }
+
+    /// <summary>The photos of the Hardcover authors with this name, the best known first.</summary>
+    public static IReadOnlyList<CoverOption> ParseHardcoverAuthors(JsonElement? root, string author)
+    {
+        if (root is not { } element ||
+            !element.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object ||
+            !data.TryGetProperty("authors", out var authors) || authors.ValueKind != JsonValueKind.Array)
+        {
+            return [];
+        }
+
+        return authors.EnumerateArray()
+            .Select(entry => (
+                Name: Text(entry, "name"),
+                Books: entry.TryGetProperty("books_count", out var books) && books.ValueKind == JsonValueKind.Number ? books.GetInt32() : 0,
+                Image: entry.TryGetProperty("image", out var image) && image.ValueKind == JsonValueKind.Object ? image : default))
+            .Where(entry => entry.Image.ValueKind == JsonValueKind.Object && Text(entry.Image, "url").Length > 0 && AuthorMatch(author, entry.Name) is not null)
+            .OrderByDescending(entry => entry.Books)
+            .Select(entry => HardcoverPicture(entry.Image, entry.Name, AuthorMatch(author, entry.Name)!.Value))
+            .ToList();
+    }
+
+    private static CoverOption HardcoverPicture(JsonElement image, string foundAs, CoverMatch match)
+    {
+        int? Size(string property) =>
+            image.TryGetProperty(property, out var size) && size.ValueKind == JsonValueKind.Number && size.GetInt32() > 0 ? size.GetInt32() : null;
+
+        var url = Text(image, "url");
+
+        return new CoverOption("Hardcover", url, url, Size("width"), Size("height"), foundAs, match);
+    }
+
+    private async Task<IReadOnlyList<CoverOption>> HardcoverBookAsync(CoverItem item, CancellationToken cancellation)
+    {
+        var (title, writtenAuthor) = CoverNames.BookForSearch(item.Name);
+        var author = CoverNames.UsableCreator(item.Creator.Length > 0 ? item.Creator : writtenAuthor);
+
+        if (CoverNames.IsIsbn(item.Isbn))
+        {
+            using var byIsbn =
+                await HardcoverAsync(
+                    "query Isbn($isbn: String!) { editions(where: {_or: [{isbn_13: {_eq: $isbn}}, {isbn_10: {_eq: $isbn}}]}, limit: 1) { title image { url width height } book { title image { url width height } } } }",
+                    new Dictionary<string, object> { ["isbn"] = item.Isbn },
+                    cancellation);
+
+            if (byIsbn?.RootElement.GetProperty("data") is { } data &&
+                data.TryGetProperty("editions", out var editions) && editions.ValueKind == JsonValueKind.Array && editions.GetArrayLength() > 0)
+            {
+                var edition = editions[0];
+                var book = edition.TryGetProperty("book", out var found) && found.ValueKind == JsonValueKind.Object ? found : default;
+                var pictures =
+                    new[] { edition, book }
+                        .Where(entry => entry.ValueKind == JsonValueKind.Object && entry.TryGetProperty("image", out var image) && image.ValueKind == JsonValueKind.Object && Text(image, "url").Length > 0)
+                        .Select(entry => HardcoverPicture(entry.GetProperty("image"), $"{Text(entry, "title")} (its ISBN)", CoverMatch.Exact))
+                        .ToList();
+
+                if (pictures.Count > 0)
+                {
+                    return pictures;
+                }
+            }
+        }
+
+        if (title.Length == 0)
+        {
+            return [];
+        }
+
+        using var search =
+            await HardcoverAsync(
+                "query Find($q: String!) { search(query: $q, query_type: \"Book\", per_page: 8, page: 1) { results } }",
+                new Dictionary<string, object> { ["q"] = author.Length > 0 ? $"{title} {author}" : title },
+                cancellation);
+
+        return ParseHardcoverSearch(search?.RootElement, title, author);
+    }
+
+    /// <summary>The covers of the books in a Hardcover search that are this one.</summary>
+    public static IReadOnlyList<CoverOption> ParseHardcoverSearch(JsonElement? root, string title, string author)
+    {
+        if (root is not { } element ||
+            !element.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object ||
+            !data.TryGetProperty("search", out var search) || search.ValueKind != JsonValueKind.Object ||
+            !search.TryGetProperty("results", out var results))
+        {
+            return [];
+        }
+
+        if (results.ValueKind == JsonValueKind.String)
+        {
+            try
+            {
+                results = JsonDocument.Parse(results.GetString()!).RootElement.Clone();
+            }
+            catch (JsonException)
+            {
+                return [];
+            }
+        }
+
+        if (results.ValueKind != JsonValueKind.Object || !results.TryGetProperty("hits", out var hits) || hits.ValueKind != JsonValueKind.Array)
+        {
+            return [];
+        }
+
+        var found = new List<CoverOption>();
+
+        foreach (var hit in hits.EnumerateArray())
+        {
+            if (!hit.TryGetProperty("document", out var document) || document.ValueKind != JsonValueKind.Object ||
+                !document.TryGetProperty("image", out var image) || image.ValueKind != JsonValueKind.Object || Text(image, "url").Length == 0)
+            {
+                continue;
+            }
+
+            var foundTitle = Text(document, "title");
+            var authors =
+                document.TryGetProperty("author_names", out var names) && names.ValueKind == JsonValueKind.Array
+                    ? names.EnumerateArray().Where(name => name.ValueKind == JsonValueKind.String).Select(name => name.GetString()!).ToList()
+                    : [];
+
+            if (CoverNames.Judge(CoverNames.TitleScore(title, foundTitle), CoverNames.SameCreator(author, authors)) is { } match)
+            {
+                found.Add(HardcoverPicture(image, $"{foundTitle}{(authors.Count > 0 ? $" · {string.Join(", ", authors)}" : "")}", match));
+            }
+        }
+
+        return found;
+    }
 
     /// <summary>The artists iTunes has under this name.</summary>
     public static string ITunesArtistUrl(string artist) =>

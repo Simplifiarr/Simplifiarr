@@ -153,7 +153,8 @@ builder.Services.AddSingleton<ICoverService>(services =>
         services.GetRequiredService<IHttpClientFactory>().CreateClient(nameof(CoverService)),
         services.GetRequiredService<IJellyfinClient>(),
         services.GetRequiredService<IHistoryService>(),
-        $"Simplifiarr/{services.GetRequiredService<IUpdateService>().CurrentVersion} ( https://github.com/{UpdateService.Repository} )"));
+        $"Simplifiarr/{services.GetRequiredService<IUpdateService>().CurrentVersion} ( https://github.com/{UpdateService.Repository} )",
+        async () => (await services.GetRequiredService<ISettingsService>().GetSettingsAsync()).HardcoverApiToken));
 
 builder.Services.AddSingleton<IMusicEditorService>(services =>
     new MusicEditorService(

@@ -56,7 +56,14 @@
     }
     else if (suggestion.Options.Count == 0)
     {
-        <EmptyState Icon="image" Text="@($"Nothing was found online for this. You can still use your own picture.")" />
+        <EmptyState Icon="image" Text="@($"Nothing was found online for this. Search the web for one, or use your own picture.")" />
+
+        <div class="d-flex justify-content-center mb-3">
+            <a class="btn btn-primary" href="@WebSearch(_open)" target="_blank" rel="noopener noreferrer">
+                <i class="bi bi-search" aria-hidden="true"></i>
+                Search DuckDuckGo for @(isArtist ? "a photo" : "a cover")
+            </a>
+        </div>
     }
     else
     {
@@ -68,7 +75,9 @@
                         disabled="@(_isAdding || result?.Done == true)"
                         @key="option.Url"
                         @onclick="() => AddAsync(_open, option)">
-                    <img loading="lazy" alt="" referrerpolicy="no-referrer" src="@option.ThumbnailUrl" />
+                    @* A busy picture site (Wikipedia's) can turn the first ask away: tried once more. *@
+                    <img loading="lazy" alt="" referrerpolicy="no-referrer" src="@option.ThumbnailUrl"
+                         onerror="if(!this.dataset.retried){this.dataset.retried='1';var self=this;setTimeout(function(){self.src=self.src;},1500);}" />
                     <span class="cell-note">
                         <MatchPill Match="option.Match" />
                         @option.Source@SizeText(option)
@@ -83,6 +92,16 @@
     {
         <div class="poster-own mt-4">
             <div class="detail-label mt-0">Use your own picture</div>
+
+            @if (suggestion is { Options.Count: > 0 })
+            {
+                <p class="cell-note mb-2">
+                    None of these right?
+                    <a href="@WebSearch(_open)" target="_blank" rel="noopener noreferrer">
+                        <i class="bi bi-search" aria-hidden="true"></i> Search DuckDuckGo for @(isArtist ? "a photo" : "a cover")</a>,
+                    then save the picture or copy its address here.
+                </p>
+            }
 
             <label class="poster-drop @(_isAdding ? "disabled" : null)">
                 <i class="bi bi-upload" aria-hidden="true"></i>
@@ -213,9 +232,10 @@ else
                 <strong>Audiobooks</strong> come from Audible, by the Audible id in the folder name when there is one
                 ("Title [B0...]"), otherwise by title and author. <strong>Albums</strong> come from iTunes (up to 3000
                 pixels) and Deezer (1000 pixels), by artist and album, and from the Cover Art Archive when Jellyfin knows
-                the album's MusicBrainz id. <strong>Books</strong> come from Open Library, by ISBN or by title and author.
-                <strong>Artist pictures</strong> come from Deezer, and <strong>author pictures</strong> from Audible and
-                Open Library. Jellyfin's own picture search is asked too, for books, artists and authors.
+                the album's MusicBrainz id. <strong>Books</strong> come from Open Library, and from Hardcover when its token is set (Settings, Connections), by ISBN or by title and author.
+                <strong>Artist pictures</strong> come from Deezer and Wikipedia, and <strong>author pictures</strong> from Audible,
+                Open Library, Wikipedia and Hardcover. Jellyfin's own picture search is asked too, for books, artists and authors.
+                When none is right, the DuckDuckGo button searches the web for one, with the name filled in.
             </p>
             <p class="mb-2">
                 <strong>Exact</strong> means found by an id the title already has. <strong>Close</strong> means the name and
@@ -285,9 +305,21 @@ else
                     <span>(@missingList.Count(item => !Added(item)))</span>
                 }
             </button>
+            <button type="button"
+                    class="btn btn-sm @(_view == View.MissingPhoto ? "btn-primary" : "btn-secondary")"
+                    aria-pressed="@(_view == View.MissingPhoto)"
+                    disabled="@_isAdding"
+                    @onclick="() => SetView(View.MissingPhoto)">
+                <i class="bi bi-person-bounding-box" aria-hidden="true"></i>
+                No @CreatorWord(_kind) photo
+                @if (_all.ContainsKey(_kind))
+                {
+                    <span>(@Creators().Count(NeedsPhoto))</span>
+                }
+            </button>
         </div>
 
-        @if (_view == View.ByCreator)
+        @if (_view is View.ByCreator or View.MissingPhoto)
         {
             @if (!_all.ContainsKey(_kind))
             {
@@ -295,16 +327,25 @@ else
             }
             else
             {
+                var photos = _view == View.MissingPhoto;
                 var creators = Creators();
                 var shownCreators =
                     creators
+                        .Where(creator => !photos || NeedsPhoto(creator))
                         .Where(creator => string.IsNullOrWhiteSpace(_filter) || creator.Name.Contains(_filter.Trim(), StringComparison.CurrentCultureIgnoreCase))
                         .ToList();
 
                 <div class="toolbar">
                     <div class="toolbar-summary">
-                        <strong>@creators.Count</strong> @(CreatorWord(_kind))s ·
-                        <strong>@_all[_kind].Count</strong> @KindLabel(_kind, plural: true)
+                        @if (photos)
+                        {
+                            <span><strong>@creators.Count(NeedsPhoto)</strong> @(CreatorWord(_kind))s without a photo of their own · Click one to add it.</span>
+                        }
+                        else
+                        {
+                            <strong>@creators.Count</strong> @(CreatorWord(_kind))<text>s · </text>
+                            <strong>@_all[_kind].Count</strong> @KindLabel(_kind, plural: true)
+                        }
                     </div>
 
                     <div class="toolbar-actions">
@@ -321,17 +362,31 @@ else
 
                 @if (shownCreators.Count == 0)
                 {
-                    <EmptyState Icon="funnel" Text="Nothing here matches." />
+                    @if (photos && string.IsNullOrWhiteSpace(_filter))
+                    {
+                        <EmptyState Icon="check2-circle" Text="@($"Every {CreatorWord(_kind)} Jellyfin lists has a photo.")" />
+                    }
+                    else
+                    {
+                        <EmptyState Icon="funnel" Text="Nothing here matches." />
+                    }
                 }
 
                 <div class="poster-grid cover-grid @(_kind == CoverKind.Book ? null : "shape-square")">
                     @foreach (var creator in shownCreators)
                     {
-                        var face = creator.Artist is { HasCover: true } ? creator.Artist : creator.Titles.FirstOrDefault(item => item.HasCover);
+                        var face =
+                            creator.Artist is { HasCover: true } ? creator.Artist
+                            : photos ? null
+                            : creator.Titles.FirstOrDefault(item => item.HasCover);
                         var missingHere = creator.Titles.Count(item => !item.HasCover);
+                        var photoResult = creator.Artist is { } person ? _results.GetValueOrDefault(person.Id) : null;
 
                         <div class="cover-card" @key="creator.Name">
-                            <button type="button" class="poster-card" @onclick="() => OpenCreator(creator.Name)">
+                            <button type="button"
+                                    class="poster-card"
+                                    title="@(photos ? $"Add {creator.Name}'s photo" : null)"
+                                    @onclick="() => photos && creator.Artist is { } who ? OpenAsync(who, fresh: true) : OpenCreatorAsync(creator.Name)">
                                 @if (face is not null)
                                 {
                                     <img loading="lazy" alt="" src="@Picture(face)" />
@@ -345,11 +400,23 @@ else
                             <span class="poster-card-title">@creator.Name</span>
                             <span class="cell-note">
                                 @Count(creator.Titles.Count, KindLabel(_kind, plural: false))
-                                @if (missingHere > 0)
+                                @if (missingHere > 0 && !photos)
                                 {
                                     <span class="text-warning"> · @missingHere without a cover</span>
                                 }
+                                @if (NeedsPhoto(creator) && !photos)
+                                {
+                                    <span class="text-muted"> · no @CreatorWord(_kind) photo</span>
+                                }
                             </span>
+
+                            @if (photos && photoResult is not null)
+                            {
+                                <span class="cell-note @(photoResult.Done ? null : "text-warning")">
+                                    <i class="bi bi-@(photoResult.Done ? "check-circle" : "exclamation-triangle")" aria-hidden="true"></i>
+                                    @photoResult.Message
+                                </span>
+                            }
                         </div>
                     }
                 </div>
@@ -584,7 +651,10 @@ else
     private enum View
     {
         ByCreator,
-        Missing
+        Missing,
+
+        /// <summary>Artists or authors Jellyfin lists with no photo of their own.</summary>
+        MissingPhoto
     }
 
     private View _view = View.ByCreator;
@@ -810,10 +880,16 @@ else
         }
     }
 
-    private void OpenCreator(string name)
+    private Task OpenCreatorAsync(string name)
     {
         _creator = name;
+
+        return Task.CompletedTask;
     }
+
+    /// <summary>Jellyfin lists them on their own, and has no photo of them (album covers stand in).</summary>
+    private static bool NeedsPhoto(Creator creator) =>
+        creator.Artist is { HasCover: false };
 
     /// <summary>Looks for covers for this tab's missing titles that haven't been looked for yet.</summary>
     private void StartLooking()
@@ -1090,6 +1166,22 @@ else
     /// <summary>The cover Jellyfin shows now; its tag in the address, so a new one is fetched anew.</summary>
     private static string Picture(CoverItem item) =>
         $"poster-image/{item.Id}?type={PictureTypes.Poster}&v={Uri.EscapeDataString(item.CoverTag)}";
+
+    /// <summary>DuckDuckGo's picture search for this one, its name already filled in.</summary>
+    private static string WebSearch(CoverItem item)
+    {
+        var words =
+            item.Kind switch
+            {
+                CoverKind.Artist => $"{item.Name} music artist photo",
+                CoverKind.Author => $"{item.Name} author photo",
+                CoverKind.Album => $"{item.Creator} {item.Name} album cover",
+                CoverKind.Book => $"{item.Name} {item.Creator} book cover",
+                _ => $"{item.Name} {item.Creator} audiobook cover"
+            };
+
+        return $"https://duckduckgo.com/?q={Uri.EscapeDataString(System.Text.RegularExpressions.Regex.Replace(words, @"\s+", " ").Trim())}&iax=images&ia=images";
+    }
 
     private static string Byline(CoverItem item)
     {
