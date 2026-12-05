@@ -16,10 +16,11 @@
 {
     var suggestion = _found.GetValueOrDefault(_open.Id);
     var result = _results.GetValueOrDefault(_open.Id);
-    var isArtist = _open.Kind == CoverKind.Artist;
+    var isArtist = _open.Kind is CoverKind.Artist or CoverKind.Author;
+    var personWord = _open.Kind == CoverKind.Author ? "author" : "artist";
 
     <PageHeader Title="@_open.Name"
-                Subtitle="@($"{(isArtist ? "Artist picture" : Byline(_open))}{(isArtist || Byline(_open).Length > 0 ? " · " : "")}Click {(isArtist ? "a picture" : "a cover")} to use it.")">
+                Subtitle="@($"{(isArtist ? (_open.Kind == CoverKind.Author ? "Author picture" : "Artist picture") : Byline(_open))}{(isArtist || Byline(_open).Length > 0 ? " · " : "")}Click {(isArtist ? "a picture" : "a cover")} to use it.")">
         <button type="button" class="btn btn-secondary" disabled="@_isAdding" @onclick="() => _open = null">
             <i class="bi bi-arrow-left" aria-hidden="true"></i>
             Back
@@ -88,7 +89,7 @@
                 <span>Drop a picture here, or click to choose one</span>
                 <span class="cell-note">
                     JPEG, PNG or WebP, up to 25 MB.
-                    @(isArtist ? "It's given to Jellyfin, which keeps artist pictures itself." : "It's saved in the title's folder like any other cover.")
+                    @(isArtist ? $"It's given to Jellyfin, which keeps {personWord} pictures itself." : "It's saved in the title's folder like any other cover.")
                 </span>
                 <InputFile accept="image/jpeg,image/png,image/webp"
                            disabled="@_isAdding"
@@ -123,12 +124,14 @@ else if (_creator is not null && Creators().FirstOrDefault(creator => creator.Na
         </button>
     </PageHeader>
 
-    @if (_kind == CoverKind.Album)
+    @if (chosen.Titles.Any(item => item.Creator.Length > 0))
     {
+        var word = CreatorWord(_kind);
+
         <div class="cover-now mb-4">
             @if (chosen.Artist is { } artist)
             {
-                <button type="button" class="poster-card shape-square" title="Change the artist's picture" @onclick="() => OpenAsync(artist, fresh: true)">
+                <button type="button" class="poster-card shape-square" title="@($"Change the {word}'s picture")" @onclick="() => OpenAsync(artist, fresh: true)">
                     @if (artist.HasCover)
                     {
                         <img alt="" src="@Picture(artist)" />
@@ -139,7 +142,7 @@ else if (_creator is not null && Creators().FirstOrDefault(creator => creator.Na
                     }
                 </button>
                 <div>
-                    <div class="detail-label mt-0">Artist picture</div>
+                    <div class="detail-label mt-0">@(_kind == CoverKind.Album ? "Artist picture" : "Author picture")</div>
                     <p class="cell-note mb-2">What Jellyfin shows on @chosen.Name's page.</p>
                     <button type="button" class="btn btn-secondary btn-sm" @onclick="() => OpenAsync(artist, fresh: true)">
                         <i class="bi bi-person-bounding-box" aria-hidden="true"></i>
@@ -149,7 +152,7 @@ else if (_creator is not null && Creators().FirstOrDefault(creator => creator.Na
             }
             else
             {
-                <p class="cell-note mb-0">Jellyfin doesn't list @chosen.Name as an artist of their own, so there's no artist picture to change.</p>
+                <p class="cell-note mb-0">Jellyfin doesn't list @chosen.Name as an @word of their own, so there's no @word picture to change.</p>
             }
         </div>
     }
@@ -192,7 +195,7 @@ else if (_creator is not null && Creators().FirstOrDefault(creator => creator.Na
 else
 {
     <PageHeader Title="Covers"
-                Subtitle="Album, book and audiobook covers, and artist pictures, for Jellyfin. Pick an artist or author to change any of theirs, or look at the ones without a cover. Nothing is changed until you say.">
+                Subtitle="Album, book and audiobook covers, and artist and author pictures, for Jellyfin. Pick an artist or author to change any of theirs, or look at the ones without a cover. Nothing is changed until you say.">
         @if (_isSetUp && _view == View.Missing && CoverService.SkippedCount > 0)
         {
             <button type="button" class="btn btn-secondary" disabled="@_isAdding" @onclick="ShowSkippedAsync">
@@ -211,8 +214,8 @@ else
                 ("Title [B0...]"), otherwise by title and author. <strong>Albums</strong> come from iTunes (up to 3000
                 pixels) and Deezer (1000 pixels), by artist and album, and from the Cover Art Archive when Jellyfin knows
                 the album's MusicBrainz id. <strong>Books</strong> come from Open Library, by ISBN or by title and author.
-                <strong>Artist pictures</strong> come from Deezer. Jellyfin's own picture search is asked too, for books
-                and artists.
+                <strong>Artist pictures</strong> come from Deezer, and <strong>author pictures</strong> from Audible and
+                Open Library. Jellyfin's own picture search is asked too, for books, artists and authors.
             </p>
             <p class="mb-2">
                 <strong>Exact</strong> means found by an id the title already has. <strong>Close</strong> means the name and
@@ -224,8 +227,8 @@ else
                 A cover is saved in the title's own folder, as cover.jpg for a book and folder.jpg for an album or
                 audiobook (the names Jellyfin reads), then Jellyfin is asked to pick it up. Choosing a cover for a title
                 that has one replaces it: the old cover picture in the folder goes. When the folder holds other titles or
-                Jellyfin doesn't pick it up, the cover is given to Jellyfin directly. Artist pictures are always given to
-                Jellyfin, which keeps them itself.
+                Jellyfin doesn't pick it up, the cover is given to Jellyfin directly. Artist and author pictures are always
+                given to Jellyfin, which keeps them itself.
             </p>
         </div>
     </details>
@@ -572,6 +575,8 @@ else
 
     private List<CoverItem> _artists = [];
 
+    private List<CoverItem> _authors = [];
+
     private readonly Dictionary<string, CoverSuggestion> _found = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, CoverResult> _results = new(StringComparer.OrdinalIgnoreCase);
     private string? _error;
@@ -641,20 +646,20 @@ else
 
     /// <summary>
     /// This tab's artists or authors (unknown last), each with their titles
-    /// and, for music, their own artist entry in Jellyfin.
+    /// and their own artist or author entry in Jellyfin.
     /// </summary>
     private List<Creator> Creators()
     {
-        var artists =
-            _artists
-                .GroupBy(artist => CoverNames.Normalize(artist.Name))
+        var people =
+            (_kind == CoverKind.Album ? _artists : _authors)
+                .GroupBy(person => CoverNames.Normalize(person.Name))
                 .ToDictionary(group => group.Key, group => group.First());
 
         return (_all.GetValueOrDefault(_kind) ?? [])
             .GroupBy(item => GroupName(item))
             .Select(group => new Creator(
                 group.Key,
-                _kind == CoverKind.Album && group.First().Creator.Length > 0 ? artists.GetValueOrDefault(CoverNames.Normalize(group.Key)) : null,
+                group.First().Creator.Length > 0 ? people.GetValueOrDefault(CoverNames.Normalize(group.Key)) : null,
                 group.ToList()))
             .ToList();
     }
@@ -734,6 +739,7 @@ else
         try
         {
             _artists = (await CoverService.AllAsync(CoverKind.Artist)).ToList();
+            _authors = (await CoverService.AllAsync(CoverKind.Author)).ToList();
         }
         catch (InvalidOperationException exception)
         {
@@ -751,7 +757,7 @@ else
         // The open title as Jellyfin has it now (its new cover, after adding one).
         if (_open is { } open)
         {
-            _open = _all.Values.SelectMany(list => list).Concat(_artists).FirstOrDefault(item => item.Id == open.Id) ?? open;
+            _open = _all.Values.SelectMany(list => list).Concat(_artists).Concat(_authors).FirstOrDefault(item => item.Id == open.Id) ?? open;
         }
     }
 

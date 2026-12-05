@@ -75,6 +75,9 @@ public sealed partial class CoverService : ICoverService
     private const string OpenLibrary = "https://openlibrary.org/search.json";
     private const string OpenLibraryFields = "fields=key,title,author_name,cover_i,first_publish_year";
     private const string OpenLibraryCovers = "https://covers.openlibrary.org/b/id/";
+    private const string OpenLibraryAuthors = "https://openlibrary.org/search/authors.json";
+    private const string OpenLibraryAuthorPhotoBase = "https://covers.openlibrary.org/a/id/";
+    private const string AudnexusAuthors = "https://api.audnex.us/authors";
 
     private const int FindAtOnce = 4;
     private const int SizeProbeBytes = 128 * 1024;
@@ -276,6 +279,14 @@ public sealed partial class CoverService : ICoverService
                 case CoverKind.Artist:
                     options.AddRange(await FromSiteAsync("Deezer", notes, () => DeezerArtistAsync(item.Name, cancellation), cancellation));
                     break;
+                case CoverKind.Author:
+                    var found =
+                        await Task.WhenAll(
+                            FromSiteAsync("Audible", notes, () => AudibleAuthorAsync(item.Name, cancellation), cancellation),
+                            FromSiteAsync("Open Library", notes, () => OpenLibraryAuthorAsync(item.Name, cancellation), cancellation));
+
+                    options.AddRange(found.SelectMany(list => list));
+                    break;
                 default:
                     await FindAudiobookAsync(item, options, cancellation);
                     break;
@@ -287,10 +298,10 @@ public sealed partial class CoverService : ICoverService
             notes.Add("A cover site didn't answer. Try again later.");
         }
 
-        // Jellyfin's own picture search (its plugins), for books and artists.
+        // Jellyfin's own picture search (its plugins), for books, artists and authors.
         // For albums it asks MusicBrainz, taking seconds an album, for what
         // the album sites already have; for audiobooks it only reads the file.
-        if (item.Kind is CoverKind.Book or CoverKind.Artist)
+        if (item.Kind is CoverKind.Book or CoverKind.Artist or CoverKind.Author)
         {
             try
             {
@@ -302,7 +313,7 @@ public sealed partial class CoverService : ICoverService
                             image.ThumbnailUrl.Length > 0 ? image.ThumbnailUrl : image.Url,
                             image.Width,
                             image.Height,
-                            $"Found by Jellyfin for this {(item.Kind == CoverKind.Artist ? "artist" : "title")}",
+                            $"Found by Jellyfin for this {item.Kind switch { CoverKind.Artist => "artist", CoverKind.Author => "author", _ => "title" }}",
                             CoverMatch.Close)));
             }
             catch (InvalidOperationException exception)
@@ -567,6 +578,146 @@ public sealed partial class CoverService : ICoverService
 
         return found;
     }
+
+    // ----------------------------------------------------------- Authors
+
+    /// <summary>Open Library's author search, by name.</summary>
+    public static string OpenLibraryAuthorUrl(string author) =>
+        $"{OpenLibraryAuthors}?q={Uri.EscapeDataString(CoverNames.Safe(author))}&limit=5";
+
+    /// <summary>An Open Library author's record (it lists their photos).</summary>
+    public static string OpenLibraryAuthorRecordUrl(string key) =>
+        $"https://openlibrary.org/authors/{Uri.EscapeDataString(key)}.json";
+
+    /// <summary>Audible's authors under this name, through Audnexus.</summary>
+    public static string AudnexusAuthorsUrl(string author) =>
+        $"{AudnexusAuthors}?name={Uri.EscapeDataString(CoverNames.Safe(author))}&region=us";
+
+    /// <summary>
+    /// How sure a found author is the one: close when the name is the same,
+    /// one to check when it's only like it, null when it's someone else.
+    /// </summary>
+    public static CoverMatch? AuthorMatch(string author, string found) =>
+        CoverNames.Normalize(found) == CoverNames.Normalize(author) ? CoverMatch.Close
+        : CoverNames.SameCreator(author, [found]) == true ? CoverMatch.Unsure
+        : null;
+
+    /// <summary>Open Library's photos of the authors with this name (at most two of them).</summary>
+    private async Task<IReadOnlyList<CoverOption>> OpenLibraryAuthorAsync(string author, CancellationToken cancellation)
+    {
+        if (CoverNames.UsableCreator(author).Length == 0)
+        {
+            return [];
+        }
+
+        using var search = await GetJsonAsync(OpenLibraryAuthorUrl(author), cancellation);
+        var found = new List<CoverOption>();
+
+        foreach (var (key, name, match) in ParseOpenLibraryAuthors(search?.RootElement, author).Take(2))
+        {
+            using var record = await GetJsonAsync(OpenLibraryAuthorRecordUrl(key), cancellation);
+
+            found.AddRange(OpenLibraryAuthorPhotos(record?.RootElement, name, match));
+        }
+
+        return found;
+    }
+
+    /// <summary>The authors in Open Library's search that are this one, best known first.</summary>
+    public static IReadOnlyList<(string Key, string Name, CoverMatch Match)> ParseOpenLibraryAuthors(JsonElement? root, string author)
+    {
+        if (root is not { } element || !element.TryGetProperty("docs", out var docs) || docs.ValueKind != JsonValueKind.Array)
+        {
+            return [];
+        }
+
+        return docs.EnumerateArray()
+            .Select(doc => (
+                Key: Text(doc, "key").Replace("/authors/", string.Empty),
+                Name: Text(doc, "name"),
+                Works: doc.TryGetProperty("work_count", out var works) && works.ValueKind == JsonValueKind.Number ? works.GetInt32() : 0))
+            .Where(doc => doc.Key.Length > 0 && AuthorMatch(author, doc.Name) is not null)
+            .OrderBy(doc => AuthorMatch(author, doc.Name))
+            .ThenByDescending(doc => doc.Works)
+            .Select(doc => (doc.Key, doc.Name, AuthorMatch(author, doc.Name)!.Value))
+            .ToList();
+    }
+
+    /// <summary>The photos an Open Library author record lists (a negative id is a removed one).</summary>
+    public static IReadOnlyList<CoverOption> OpenLibraryAuthorPhotos(JsonElement? record, string name, CoverMatch match) =>
+        record is { } element && element.TryGetProperty("photos", out var photos) && photos.ValueKind == JsonValueKind.Array
+            ? photos.EnumerateArray()
+                .Where(photo => photo.ValueKind == JsonValueKind.Number && photo.GetInt64() > 0)
+                .Take(3)
+                .Select(photo => new CoverOption(
+                    "Open Library",
+                    $"{OpenLibraryAuthorPhotoBase}{photo.GetInt64()}-L.jpg",
+                    $"{OpenLibraryAuthorPhotoBase}{photo.GetInt64()}-M.jpg",
+                    null,
+                    null,
+                    name,
+                    match))
+                .ToList()
+            : [];
+
+    /// <summary>Audible's author photos, through Audnexus.</summary>
+    private async Task<IReadOnlyList<CoverOption>> AudibleAuthorAsync(string author, CancellationToken cancellation)
+    {
+        if (CoverNames.UsableCreator(author).Length == 0)
+        {
+            return [];
+        }
+
+        using var search = await GetJsonAsync(AudnexusAuthorsUrl(author), cancellation);
+        var found = new List<CoverOption>();
+        var asked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var (asin, name, match) in ParseAudnexusAuthors(search?.RootElement, author))
+        {
+            if (!asked.Add(asin) || asked.Count > 3)
+            {
+                continue;
+            }
+
+            using var record = await GetJsonAsync($"{AudnexusAuthors}/{Uri.EscapeDataString(asin)}?region=us", cancellation);
+
+            if (AudnexusAuthorPhoto(record?.RootElement, name, match) is { } photo)
+            {
+                found.Add(photo);
+            }
+        }
+
+        return found;
+    }
+
+    /// <summary>The authors Audnexus lists under this name that are this one.</summary>
+    public static IReadOnlyList<(string Asin, string Name, CoverMatch Match)> ParseAudnexusAuthors(JsonElement? root, string author) =>
+        root is { ValueKind: JsonValueKind.Array } list
+            ? list.EnumerateArray()
+                .Select(entry => (Asin: Text(entry, "asin"), Name: Text(entry, "name")))
+                .Where(entry => entry.Asin.Length > 0 && AuthorMatch(author, entry.Name) is not null)
+                .Select(entry => (entry.Asin, entry.Name, AuthorMatch(author, entry.Name)!.Value))
+                .OrderBy(entry => entry.Value)
+                .ToList()
+            : [];
+
+    /// <summary>An Audible author's photo, at full size (Audible's addresses name a size to leave out).</summary>
+    public static CoverOption? AudnexusAuthorPhoto(JsonElement? record, string name, CoverMatch match)
+    {
+        var url = record is { } element ? Https(Text(element, "image")) : string.Empty;
+
+        if (url.Length == 0)
+        {
+            return null;
+        }
+
+        var full = AudibleSize().Replace(url, ".");
+
+        return new CoverOption("Audible", full, url, null, null, name, match) { FallbackUrl = url };
+    }
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"\._[A-Z]{2}\d*_\.|\._[A-Z0-9_,]+_\.")]
+    private static partial System.Text.RegularExpressions.Regex AudibleSize();
 
     /// <summary>The artists iTunes has under this name.</summary>
     public static string ITunesArtistUrl(string artist) =>
@@ -1135,7 +1286,7 @@ public sealed partial class CoverService : ICoverService
                 await _jellyfin.SetPosterAsync(item.Id, image, type);
 
                 results[item.Id] =
-                    new CoverResult(item.Id, true, item.Kind == CoverKind.Artist ? "Jellyfin shows it now." : $"Given to Jellyfin: {whyNot}.");
+                    new CoverResult(item.Id, true, item.Kind is CoverKind.Artist or CoverKind.Author ? "Jellyfin shows it now." : $"Given to Jellyfin: {whyNot}.");
             }
             catch (Exception exception) when (exception is InvalidOperationException or HttpRequestException or IOException or TaskCanceledException && !cancellation.IsCancellationRequested)
             {
@@ -1206,9 +1357,9 @@ public sealed partial class CoverService : ICoverService
     /// </summary>
     public static CoverTarget TargetFor(CoverItem item, string contentType, IReadOnlyCollection<string> libraryFolders, bool replace = false)
     {
-        if (item.Kind == CoverKind.Artist)
+        if (item.Kind is CoverKind.Artist or CoverKind.Author)
         {
-            return new CoverTarget(null, "Jellyfin keeps artist pictures itself");
+            return new CoverTarget(null, $"Jellyfin keeps {(item.Kind == CoverKind.Artist ? "artist" : "author")} pictures itself");
         }
 
         var extension = contentType switch { "image/png" => ".png", "image/webp" => ".webp", _ => ".jpg" };

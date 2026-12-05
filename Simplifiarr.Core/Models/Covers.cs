@@ -8,7 +8,10 @@ public enum CoverKind
     Audiobook,
 
     /// <summary>A music artist's own picture, shown on their page in Jellyfin.</summary>
-    Artist
+    Artist,
+
+    /// <summary>A book or audiobook author's own picture, shown on their page in Jellyfin.</summary>
+    Author
 }
 
 /// <summary>How sure a found cover is the right one.</summary>

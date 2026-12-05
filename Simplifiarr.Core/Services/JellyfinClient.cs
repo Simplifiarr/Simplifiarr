@@ -568,12 +568,16 @@ public class JellyfinClient : IJellyfinClient
                 _ => "AudioBook"
             };
 
-        // Artists aren't in a library's folders: Jellyfin lists the ones
-        // albums are credited to on their own.
+        // Artists and authors aren't in a library's folders: Jellyfin lists
+        // the ones albums are credited to, and the people books name as
+        // authors, on their own.
         var list =
-            kind == Models.CoverKind.Artist
-                ? "/Artists/AlbumArtists?Fields=Path,ProviderIds"
-                : $"/Items?Recursive=true&IncludeItemTypes={type}&Fields=Path,ProviderIds,People,ProductionYear";
+            kind switch
+            {
+                Models.CoverKind.Artist => "/Artists/AlbumArtists?Fields=Path,ProviderIds",
+                Models.CoverKind.Author => "/Persons?personTypes=Author&Fields=ProviderIds",
+                _ => $"/Items?Recursive=true&IncludeItemTypes={type}&Fields=Path,ProviderIds,People,ProductionYear"
+            };
 
         var items = new List<Models.CoverItem>();
 
@@ -802,9 +806,9 @@ public class JellyfinClient : IJellyfinClient
                     .ToList()
                 : [];
 
-        // An artist is their own creator, so they sit with their albums.
+        // An artist or author is their own creator, so they sit with their titles.
         var creator =
-            new[] { kind == Models.CoverKind.Artist ? name : Text(element, "AlbumArtist") }
+            new[] { kind is Models.CoverKind.Artist or Models.CoverKind.Author ? name : Text(element, "AlbumArtist") }
                 .Concat(people)
                 .Select(CoverNames.UsableCreator)
                 .FirstOrDefault(candidate => candidate.Length > 0) ?? string.Empty;
