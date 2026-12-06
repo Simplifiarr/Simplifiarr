@@ -211,7 +211,8 @@ public class MusicSplitServiceTests : TempFolderTest
         var single = Release("single", "Yesterday", "2023", "Yesterday");
         var musicBrainz = new MetadataMusicServiceTests.FakeMusicBrainz(main, single);
 
-        var (fixer, _, library) = Fixer(musicBrainz);
+        var (fixer, settings, library) = Fixer(musicBrainz);
+        settings.Settings.MusicTagsInFiles = true; // This test is about writing the files themselves.
         var album = Path.Combine(library, "Low Tide", "Harbour Lights");
         await MakeTrack(album, "01 Pier.flac", "Pier", 1);
         await MakeTrack(album, "02 Gulls.flac", "Gulls", 2);

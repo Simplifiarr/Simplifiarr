@@ -48,14 +48,16 @@ public sealed class MusicCleanupService : IMusicCleanupService
     private readonly IHistoryService _history;
     private readonly IMusicBrainzClient? _musicBrainz;
     private readonly ITorrentClient? _torrents;
+    private readonly MusicTagTarget _tagTarget;
 
     private readonly SemaphoreSlim _busy = new(1, 1);
     private volatile bool _stop;
 
     public static string CacheFile => Path.Combine(AppPaths.DataDirectory, "music-tags.json");
 
-    public MusicCleanupService(ISettingsService settings, IQuarantineService quarantine, IHistoryService history, IMusicBrainzClient? musicBrainz = null, ITorrentClient? torrents = null)
+    public MusicCleanupService(ISettingsService settings, IQuarantineService quarantine, IHistoryService history, IMusicBrainzClient? musicBrainz = null, ITorrentClient? torrents = null, IJellyfinClient? jellyfin = null)
     {
+        _tagTarget = new MusicTagTarget(settings, jellyfin);
         _torrents = torrents;
         _settings = settings;
         _quarantine = quarantine;
@@ -90,9 +92,13 @@ public sealed class MusicCleanupService : IMusicCleanupService
 
         var seeding = await SeedingCheck.CreateAsync(_torrents);
 
-        foreach (var proposal in match.Tracks.Where(track => track.Changes.Count > 0))
+        var everything = Enum.GetValues<MusicTagParts>().Aggregate(MusicTagParts.None, (all, part) => all | part);
+        var proposals = match.Tracks.Where(track => track.Changes.Count > 0).ToList();
+        var problems = await _tagTarget.WriteAsync(proposals.Select(proposal => (proposal.Path, proposal.NewTags, everything)).ToList(), seeding);
+
+        foreach (var proposal in proposals)
         {
-            var problem = await MusicTagWriter.WriteAsync(proposal.Path, proposal.NewTags, seeding);
+            var problem = problems.GetValueOrDefault(proposal.Path);
 
             if (problem is null)
             {
@@ -213,6 +219,9 @@ public sealed class MusicCleanupService : IMusicCleanupService
                 CacheFile,
                 audio.Select(entry => entry.File).ToList(),
                 (done, total) => Report($"Reading tags: {done:N0} of {total:N0}"));
+
+        // As Jellyfin shows them: with the fixes sent there.
+        read = _tagTarget.Overlay(read);
 
         foreach (var (root, file) in audio)
         {

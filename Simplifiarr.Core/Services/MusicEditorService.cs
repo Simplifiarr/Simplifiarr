@@ -62,6 +62,7 @@ public sealed class MusicEditorService : IMusicEditorService
 
     private readonly ISettingsService _settings;
     private readonly IJellyfinClient? _jellyfin;
+    private readonly MusicTagTarget _tagTarget;
     private readonly ITorrentClient? _torrents;
     private readonly IMusicBrainzClient? _musicBrainz;
     private readonly IReadOnlyList<IMusicAlbumSource> _backups;
@@ -84,6 +85,7 @@ public sealed class MusicEditorService : IMusicEditorService
         _listener = listener;
         _settings = settings;
         _jellyfin = jellyfin;
+        _tagTarget = new MusicTagTarget(settings, jellyfin, dataFolder);
         _torrents = torrents;
         _musicBrainz = musicBrainz;
         _backups = backups ?? [];
@@ -128,6 +130,7 @@ public sealed class MusicEditorService : IMusicEditorService
         }
 
         var seeding = await SeedingCheck.CreateAsync(_torrents);
+        var toJellyfin = await _tagTarget.ToJellyfinAsync();
 
         return await Task.Run(() =>
             // The album's own folder and disc folders: not other albums below it.
@@ -135,17 +138,9 @@ public sealed class MusicEditorService : IMusicEditorService
                 .Where(file => MusicFormats.IsAudio(Path.GetExtension(file)) && MusicAnalyzer.InAlbum(folder, Path.GetDirectoryName(file) ?? folder))
                 .Select(file =>
                 {
-                    var tags = MusicTagReader.Read(file);
-                    var state = seeding.Check(file).State;
+                    var tags = _tagTarget.Read(file);
 
-                    var cantWrite =
-                        tags.Problem is { } problem ? problem
-                        : !MusicTagWriter.CanWrite(Path.GetExtension(file)) ? $"{Path.GetExtension(file)} files can't be written"
-                        : state == SeedState.Seeding ? "Seeding: changing it would break the torrent"
-                        : state == SeedState.Unknown ? "Hardlinked, and the torrent client couldn't be asked whether it's seeding"
-                        : null;
-
-                    return new MusicEditorTrack(file, tags, cantWrite);
+                    return new MusicEditorTrack(file, tags, MusicTagTarget.CantWrite(toJellyfin, file, tags, seeding.Check(file).State));
                 })
                 .OrderBy(track => track.Tags.Disc ?? 1)
                 .ThenBy(track => track.Tags.Track ?? int.MaxValue)
@@ -158,6 +153,7 @@ public sealed class MusicEditorService : IMusicEditorService
         var problems = new List<string>();
         var seeding = await SeedingCheck.CreateAsync(_torrents);
         var undo = new MusicEditorUndo { Folder = folder, Name = Path.GetFileName(folder) };
+        var writes = new List<(string Path, MusicTags Tags, MusicTagParts Parts, MusicTags Old)>();
 
         foreach (var (path, wanted) in edited)
         {
@@ -171,7 +167,7 @@ public sealed class MusicEditorService : IMusicEditorService
             }
 
             // What it has now, in case something changed it since it was opened.
-            var now = MusicTagReader.Read(path);
+            var now = _tagTarget.Read(path);
 
             if (now.Problem is not null)
             {
@@ -189,14 +185,20 @@ public sealed class MusicEditorService : IMusicEditorService
 
             var tags = now.Copy();
             Take(tags, wanted, parts);
+            writes.Add((path, tags, parts, now));
+        }
 
-            if (await MusicTagWriter.WriteAsync(path, tags, seeding, parts) is { } problem)
+        var left = await _tagTarget.WriteAsync(writes.Select(write => (write.Path, write.Tags, write.Parts)).ToList(), seeding);
+
+        foreach (var write in writes)
+        {
+            if (left.TryGetValue(write.Path, out var problem))
             {
-                problems.Add($"{name}: {problem}");
+                problems.Add($"{Path.GetFileName(write.Path)}: {problem}");
             }
             else
             {
-                undo.Tracks.Add(new MetadataUndoTags { Path = path, Parts = parts, Old = now });
+                undo.Tracks.Add(new MetadataUndoTags { Path = write.Path, Parts = write.Parts, Old = write.Old });
             }
         }
 
@@ -250,20 +252,13 @@ public sealed class MusicEditorService : IMusicEditorService
         var problems = new List<string>();
         var seeding = await SeedingCheck.CreateAsync(_torrents);
 
-        foreach (var track in undo.Tracks)
-        {
-            if (!File.Exists(track.Path))
-            {
-                problems.Add($"{Path.GetFileName(track.Path)} isn't there any more.");
+        var there = undo.Tracks.Where(track => File.Exists(track.Path)).ToList();
 
-                continue;
-            }
+        problems.AddRange(undo.Tracks.Except(there).Select(track => $"{Path.GetFileName(track.Path)} isn't there any more."));
 
-            if (await MusicTagWriter.WriteAsync(track.Path, track.Old, seeding, track.Parts) is { } problem)
-            {
-                problems.Add($"{Path.GetFileName(track.Path)}: {problem}");
-            }
-        }
+        var left = await _tagTarget.WriteAsync(there.Select(track => (track.Path, track.Old, track.Parts)).ToList(), seeding);
+
+        problems.AddRange(left.Select(pair => $"{Path.GetFileName(pair.Key)}: {pair.Value}"));
 
         if (problems.Count == 0)
         {
@@ -544,7 +539,8 @@ public sealed class MusicEditorService : IMusicEditorService
 
     private async Task TellJellyfinAsync(string folder)
     {
-        if (_jellyfin is null)
+        // A fix sent to Jellyfin is there already; only changed files need reading again.
+        if (_jellyfin is null || await _tagTarget.ToJellyfinAsync())
         {
             return;
         }

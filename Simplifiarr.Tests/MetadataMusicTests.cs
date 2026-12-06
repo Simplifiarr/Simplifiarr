@@ -442,6 +442,7 @@ public class MetadataMusicServiceTests : TempFolderTest
         await MakeTrack(album, "02 Gulls" + extension, "Gulls", 2);
 
         var settings = new JellyfinSettings();
+        settings.Settings.MusicTagsInFiles = true; // This test is about writing the files themselves.
         settings.Settings.DriveProfiles = [new DriveProfile { Name = "M", Enabled = true, MusicLibraryPath = library }];
 
         var release =

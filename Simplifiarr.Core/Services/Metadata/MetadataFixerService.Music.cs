@@ -82,7 +82,11 @@ public partial class MetadataFixerService
 
         albums = albums.Where(album => !IsLocked(album.Folder, locked)).ToList();
 
+        // Anything Jellyfin didn't have when it was fixed goes now.
+        await _tagTarget.SendPendingAsync();
+
         var seeding = await SeedingCheck.CreateAsync(_torrents);
+        var toJellyfin = await _tagTarget.ToJellyfinAsync();
         var reviews = new ConcurrentBag<MetadataReview>();
         var later = new ConcurrentBag<string>();
 
@@ -119,7 +123,7 @@ public partial class MetadataFixerService
 
                     // With MusicBrainz the only source, a busy MusicBrainz is waited out rather than
                     // left for later: leaving it out would leave nothing to ask.
-                    var lookup = await MusicReviewAsync(musicBrainz, backups, _listener, byFolder[entry.Id], rules, seeding, null, skip, token, _trackAnswers.GetValueOrDefault(entry.Id), patient: backups.Count == 0);
+                    var lookup = await MusicReviewAsync(musicBrainz, backups, _listener, byFolder[entry.Id], rules, seeding, toJellyfin, null, skip, token, _trackAnswers.GetValueOrDefault(entry.Id), patient: backups.Count == 0);
 
                     if (lookup.MusicBrainzLater)
                     {
@@ -247,6 +251,7 @@ public partial class MetadataFixerService
             await Task.Delay(MusicCatchUpPause, token);
 
             var seeding = await SeedingCheck.CreateAsync(_torrents);
+            var toJellyfin = await _tagTarget.ToJellyfinAsync();
             var quietRounds = 0;
 
             while (left.Count > 0 && quietRounds < QuietRoundsBeforeGivingUp && DateTime.UtcNow < until)
@@ -268,7 +273,7 @@ public partial class MetadataFixerService
                         continue;
                     }
 
-                    var lookup = await MusicReviewAsync(musicBrainz, MusicBackupsFor(rules), _listener, album, rules, seeding, null, false, token, _trackAnswers.GetValueOrDefault(folder), patient: true);
+                    var lookup = await MusicReviewAsync(musicBrainz, MusicBackupsFor(rules), _listener, album, rules, seeding, toJellyfin, null, false, token, _trackAnswers.GetValueOrDefault(folder), patient: true);
 
                     if (lookup.MusicBrainzLater)
                     {
@@ -369,17 +374,17 @@ public partial class MetadataFixerService
         MusicAlbum album,
         MetadataKindRules rules,
         SeedingCheck seeding,
+        bool toJellyfin,
         string? chosenId,
         bool skipMusicBrainz,
         CancellationToken cancellationToken,
         MusicTrackAnswers? answers = null,
         bool patient = false)
     {
+        // Fixes that go to Jellyfin leave the files alone, seeding or not.
         var unwritable =
             album.Tracks
-                .Where(track => track.Tags.Problem is not null ||
-                                !MusicTagWriter.CanWrite(track.Extension) ||
-                                seeding.Check(track.Path).State is SeedState.Seeding or SeedState.Unknown)
+                .Where(track => MusicTagTarget.CantWrite(toJellyfin, track.Path, track.Tags, seeding.Check(track.Path).State) is not null)
                 .Select(track => track.Path)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
@@ -750,6 +755,9 @@ public partial class MetadataFixerService
                 keepOthers: true,
                 cancellationToken: cancellationToken);
 
+        // As Jellyfin shows them: with the fixes sent there.
+        var shown = _tagTarget.Overlay(tags);
+
         return files
             .Select(entry => new MusicTrack
             {
@@ -759,7 +767,7 @@ public partial class MetadataFixerService
                 SizeBytes = entry.File.Length,
                 LastWriteUtc = entry.File.LastWriteTimeUtc,
                 LibraryRoot = entry.Root,
-                Tags = tags[entry.File.FullName]
+                Tags = shown[entry.File.FullName]
             })
             .ToList();
     }
@@ -784,8 +792,9 @@ public partial class MetadataFixerService
         }
 
         var seeding = await SeedingCheck.CreateAsync(_torrents);
+        var toJellyfin = await _tagTarget.ToJellyfinAsync();
         // Someone is waiting on this one: MusicBrainz's pauses are waited out.
-        var (review, outcome, _, _) = await MusicReviewAsync(musicBrainz, MusicBackupsFor(rules), _listener, album, rules, seeding, chosenId, false, CancellationToken.None, _trackAnswers.GetValueOrDefault(folder), patient: true);
+        var (review, outcome, _, _) = await MusicReviewAsync(musicBrainz, MusicBackupsFor(rules), _listener, album, rules, seeding, toJellyfin, chosenId, false, CancellationToken.None, _trackAnswers.GetValueOrDefault(folder), patient: true);
 
         if (outcome == MusicOutcome.Unanswered)
         {
@@ -839,6 +848,7 @@ public partial class MetadataFixerService
 
         var chosen = changes.Select(change => change.Field).ToHashSet();
         var seeding = await SeedingCheck.CreateAsync(_torrents);
+        var writes = new List<(string Path, MusicTags Tags, MusicTagParts Parts, MusicTags Old)>();
 
         foreach (var track in review.Album.Tracks)
         {
@@ -858,7 +868,7 @@ public partial class MetadataFixerService
             }
 
             // Its tags as they are now, in case something changed them since the check.
-            var now = MusicTagReader.Read(track.Path);
+            var now = _tagTarget.Read(track.Path);
 
             if (now.Problem is not null)
             {
@@ -869,21 +879,10 @@ public partial class MetadataFixerService
 
             var tags = now.Copy();
             MusicAlbumPlanner.Take(tags, track.New, parts);
-
-            if (await MusicTagWriter.WriteAsync(track.Path, tags, seeding, parts) is { } problem)
-            {
-                problems.Add($"{name}: {problem}");
-            }
-            else
-            {
-                undo.Tags.Add(new MetadataUndoTags { Path = track.Path, Parts = parts, Old = now });
-            }
+            writes.Add((track.Path, tags, parts, now));
         }
 
-        if (undo.Tags.Count > 0)
-        {
-            await TellJellyfinAsync(item.Path);
-        }
+        await WriteTagsAsync(writes, seeding, undo, problems, item.Path);
 
         return (undo, problems);
     }
@@ -920,11 +919,11 @@ public partial class MetadataFixerService
         var tracks = await Task.Run(() => ReadAlbumTracks(folder, cancellationToken), cancellationToken);
         var seeding = await SeedingCheck.CreateAsync(_torrents);
 
+        var toJellyfin = await _tagTarget.ToJellyfinAsync();
+
         var unwritable =
             tracks
-                .Where(track => track.Tags.Problem is not null ||
-                                !MusicTagWriter.CanWrite(track.Extension) ||
-                                seeding.Check(track.Path).State is SeedState.Seeding or SeedState.Unknown)
+                .Where(track => MusicTagTarget.CantWrite(toJellyfin, track.Path, track.Tags, seeding.Check(track.Path).State) is not null)
                 .Select(track => track.Path)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
@@ -1032,6 +1031,8 @@ public partial class MetadataFixerService
 
         var seeding = await SeedingCheck.CreateAsync(_torrents);
 
+        var writes = new List<(string Path, MusicTags Tags, MusicTagParts Parts, MusicTags Old)>();
+
         foreach (var track in split.Releases.SelectMany(release => release.Tracks).Where(track => track.Fields.Count > 0))
         {
             var path = track.Moves ? moved.GetValueOrDefault(track.Path) : track.Path;
@@ -1042,7 +1043,7 @@ public partial class MetadataFixerService
             }
 
             var parts = MusicAlbumPlanner.Parts(track.Fields);
-            var now = MusicTagReader.Read(path);
+            var now = _tagTarget.Read(path);
 
             if (now.Problem is not null)
             {
@@ -1053,16 +1054,11 @@ public partial class MetadataFixerService
 
             var tags = now.Copy();
             MusicAlbumPlanner.Take(tags, track.New, parts);
-
-            if (await MusicTagWriter.WriteAsync(path, tags, seeding, parts) is { } problem)
-            {
-                problems.Add($"{Path.GetFileName(path)}: {problem}");
-            }
-            else
-            {
-                undo.Tags.Add(new MetadataUndoTags { Path = path, Parts = parts, Old = now });
-            }
+            writes.Add((path, tags, parts, now));
         }
+
+        // Moved tracks are new to Jellyfin: their fixes wait until it has scanned them.
+        await WriteTagsAsync(writes, seeding, undo, problems, split.Folder, tellJellyfin: false, waitingIsFine: true);
 
         if (undo.Moves.Count > 0 || undo.Tags.Count > 0)
         {
@@ -1072,6 +1068,9 @@ public partial class MetadataFixerService
         try
         {
             await _jellyfin.FoldersChangedAsync(split.Releases.Select(release => release.Folder).Distinct(StringComparer.OrdinalIgnoreCase).ToList());
+
+            // Once Jellyfin has read the new folders, the moved tracks' fixes are sent.
+            _ = SendPendingLaterAsync();
         }
         catch (InvalidOperationException exception)
         {
@@ -1109,23 +1108,74 @@ public partial class MetadataFixerService
         }
 
         var seeding = await SeedingCheck.CreateAsync(_torrents);
+        var there = undo.Tags.Where(track => File.Exists(track.Path)).ToList();
 
-        foreach (var track in undo.Tags)
+        problems.AddRange(undo.Tags.Except(there).Select(track => $"{Path.GetFileName(track.Path)} isn't there any more."));
+
+        var left = await _tagTarget.WriteAsync(there.Select(track => (track.Path, track.Old, track.Parts)).ToList(), seeding);
+
+        problems.AddRange(left.Select(pair => $"{Path.GetFileName(pair.Key)}: {pair.Value}"));
+
+        if (!await _tagTarget.ToJellyfinAsync())
         {
-            if (!File.Exists(track.Path))
-            {
-                problems.Add($"{Path.GetFileName(track.Path)} isn't there any more.");
+            await TellJellyfinAsync(undo.ItemId);
+        }
+    }
 
-                continue;
+    /// <summary>
+    /// Writes tracks' tags where music fixes go (Jellyfin, or the files),
+    /// noting each one done in the undo.
+    /// </summary>
+    private async Task WriteTagsAsync(
+        List<(string Path, MusicTags Tags, MusicTagParts Parts, MusicTags Old)> writes,
+        SeedingCheck seeding,
+        MetadataUndo undo,
+        List<string> problems,
+        string folder,
+        bool tellJellyfin = true,
+        bool waitingIsFine = false)
+    {
+        if (writes.Count == 0)
+        {
+            return;
+        }
+
+        var toJellyfin = await _tagTarget.ToJellyfinAsync();
+        var left = await _tagTarget.WriteAsync(writes.Select(write => (write.Path, write.Tags, write.Parts)).ToList(), seeding);
+
+        foreach (var write in writes)
+        {
+            if (left.TryGetValue(write.Path, out var problem) && !(toJellyfin && waitingIsFine))
+            {
+                problems.Add($"{Path.GetFileName(write.Path)}: {problem}");
             }
-
-            if (await MusicTagWriter.WriteAsync(track.Path, track.Old, seeding, track.Parts) is { } problem)
+            else
             {
-                problems.Add($"{Path.GetFileName(track.Path)}: {problem}");
+                undo.Tags.Add(new MetadataUndoTags { Path = write.Path, Parts = write.Parts, Old = write.Old });
             }
         }
 
-        await TellJellyfinAsync(undo.ItemId);
+        // Jellyfin reads changed files again; a fix sent to it is there already.
+        if (tellJellyfin && !toJellyfin && undo.Tags.Count > 0)
+        {
+            await TellJellyfinAsync(folder);
+        }
+    }
+
+    /// <summary>Sends fixes waiting on Jellyfin after it has had time to scan: in a minute, then in five.</summary>
+    private async Task SendPendingLaterAsync()
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromMinutes(1));
+            await _tagTarget.SendPendingAsync();
+            await Task.Delay(TimeSpan.FromMinutes(4));
+            await _tagTarget.SendPendingAsync();
+        }
+        catch (Exception exception)
+        {
+            AppLog.Info($"Music fixes waiting for Jellyfin weren't sent: {exception.Message}");
+        }
     }
 
     /// <summary>Asks Jellyfin to read the album's tracks again; if it can't be asked, its next scan does.</summary>

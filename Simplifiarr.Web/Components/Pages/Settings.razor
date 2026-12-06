@@ -651,6 +651,41 @@ else
                           @bind-ApiKey="_settings.JellyfinApiKey"
                           Test="TestJellyfinAsync" />
 
+        <div class="group-card">
+            <div class="group-card-header">
+                <div class="group-card-title">Music fixes</div>
+                <div class="group-card-meta" style="white-space: normal">Where the Metadata Fixer, Music and Edit an Album put corrected music tags</div>
+            </div>
+
+            <div style="padding: 0 1.1rem 1.1rem">
+                <div class="form-check">
+                    <input class="form-check-input"
+                           type="radio"
+                           name="music-fixes"
+                           id="music-fixes-jellyfin"
+                           checked="@(!_settings.MusicTagsInFiles)"
+                           @onchange="() => _settings.MusicTagsInFiles = false" />
+                    <label class="form-check-label" for="music-fixes-jellyfin">In Jellyfin only (recommended)</label>
+                    <div class="cell-note">
+                        Each track and album is corrected and locked in Jellyfin, so its library scans don't read the old tags back. The music files stay byte for byte the same, so torrents keep seeding and Torrent Rebuilder can still rebuild from them. Other players still see the files' own tags.
+                    </div>
+                </div>
+
+                <div class="form-check mt-2">
+                    <input class="form-check-input"
+                           type="radio"
+                           name="music-fixes"
+                           id="music-fixes-files"
+                           checked="@_settings.MusicTagsInFiles"
+                           @onchange="() => _settings.MusicTagsInFiles = true" />
+                    <label class="form-check-label" for="music-fixes-files">In the files' own tags</label>
+                    <div class="cell-note">
+                        Every player sees the fixes. Seeding tracks are left alone, but a changed file no longer matches its torrent, so it can't be rebuilt or seeded again.
+                    </div>
+                </div>
+            </div>
+        </div>
+
         <ConnectionFields Name="Seerr"
                           Purpose="Optional. Jellyseerr or Overseerr: Storage shows who asked for each title and whether they've watched it"
                           UrlPlaceholder="http://localhost:5055"

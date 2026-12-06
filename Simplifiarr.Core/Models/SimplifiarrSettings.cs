@@ -136,6 +136,13 @@ public class SimplifiarrSettings
     public bool ListenToEveryTrack { get; set; }
 
     /// <summary>
+    /// Music fixes are written into the files' own tags. Off (the default),
+    /// they go to Jellyfin instead and the files stay byte for byte the same,
+    /// so torrents can still be seeded and rebuilt from them.
+    /// </summary>
+    public bool MusicTagsInFiles { get; set; }
+
+    /// <summary>
     /// The OMDb key has the Poster API (a Patreon tier): its pictures are
     /// offered on Posters, and used when IMDb's own copy can't be fetched.
     /// </summary>

@@ -178,6 +178,7 @@ public partial class MetadataFixerService : IMetadataFixerService
     private readonly MusicListener? _listener;
     private readonly ICalibre _calibre;
     private readonly string _musicTagCache;
+    private readonly MusicTagTarget _tagTarget;
     private readonly string _lockedFile;
     private readonly string _undoFile;
     private readonly string _undoFolder;
@@ -219,6 +220,7 @@ public partial class MetadataFixerService : IMetadataFixerService
 
         // Shared with Music cleanup, so a track is read once for both.
         _musicTagCache = Path.Combine(folder, "music-tags.json");
+        _tagTarget = new MusicTagTarget(settings, jellyfin, folder);
         _undoFile = Path.Combine(folder, "metadata-undo.json");
         _undoFolder = Path.Combine(folder, "metadata-undo");
         _resultsFolder = folder;
