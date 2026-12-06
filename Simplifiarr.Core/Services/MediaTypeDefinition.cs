@@ -12,6 +12,21 @@ public sealed record MediaTypeColumn(
     Func<MediaPromotionCandidate, string> Value);
 
 /// <summary>
+/// A way to group a media type's results: "Artist", "Album".
+/// </summary>
+public sealed record MediaTypeGrouping(
+    string Name,
+    Func<MediaPromotionCandidate, string> Key)
+{
+    /// <summary>
+    /// Group names that differ only in case or accents are one group:
+    /// tags often spell a name both ways.
+    /// </summary>
+    public static StringComparer SameName { get; } =
+        StringComparer.Create(CultureInfo.InvariantCulture, CompareOptions.IgnoreCase | CompareOptions.IgnoreNonSpace);
+}
+
+/// <summary>
 /// Everything that is specific to one kind of media: which files it is,
 /// which folders it lives in, how to read its details, how its library is
 /// laid out, and how to tell whether the library already has it. Everything
@@ -57,6 +72,22 @@ public abstract class MediaTypeDefinition
     /// The type-specific columns shown between Title and Status.
     /// </summary>
     public abstract IReadOnlyList<MediaTypeColumn> Columns { get; }
+
+    /// <summary>
+    /// The ways its list can be grouped besides one flat list. None for
+    /// most types.
+    /// </summary>
+    public virtual IReadOnlyList<MediaTypeGrouping> Groupings { get; } = [];
+
+    /// <summary>
+    /// The order of the items inside a group: by album, then track or
+    /// issue number, then title.
+    /// </summary>
+    public static IEnumerable<MediaPromotionCandidate> InGroupOrder(IEnumerable<MediaPromotionCandidate> candidates) =>
+        candidates
+            .OrderBy(candidate => candidate.Album ?? string.Empty, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(candidate => candidate.TrackNumber ?? double.MaxValue)
+            .ThenBy(candidate => candidate.Title, StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Audiobooks and music are the same kinds of file, so the catalog has
@@ -477,6 +508,12 @@ public sealed class MusicDefinition : MediaTypeDefinition
         new("Track", candidate =>
             candidate.TrackNumber?.ToString("0.#", CultureInfo.InvariantCulture) ?? "-"),
         FormatColumn
+    ];
+
+    public override IReadOnlyList<MediaTypeGrouping> Groupings { get; } =
+    [
+        new("Artist", candidate => OrUnknown(candidate.Author)),
+        new("Album", candidate => $"{OrUnknown(candidate.Album)} · {OrUnknown(candidate.Author)}")
     ];
 
     public override MediaFileMetadata ReadMetadata(string filePath)

@@ -119,6 +119,39 @@ else
         </div>
     }
 
+    @if (Definition.Groupings.Count > 0)
+    {
+        <div class="app-tabs app-tabs-sub" role="tablist" aria-label="Group by">
+            <button type="button"
+                    role="tab"
+                    aria-selected="@(_grouping is null)"
+                    class="app-tab @(_grouping is null ? "active" : null)"
+                    @onclick="() => SetGrouping(null)">
+                Flat
+            </button>
+
+            @foreach (var grouping in Definition.Groupings)
+            {
+                <button type="button"
+                        role="tab"
+                        aria-selected="@(_grouping == grouping)"
+                        class="app-tab @(_grouping == grouping ? "active" : null)"
+                        @onclick="() => SetGrouping(grouping)">
+                    By @grouping.Name.ToLowerInvariant() <span class="app-tab-count">@GroupsOf(grouping).Count</span>
+                </button>
+            }
+
+            @if (_grouping is not null)
+            {
+                <button type="button"
+                        class="btn btn-link btn-sm"
+                        @onclick="ToggleAllGroups">
+                    @(_openGroups.Count > 0 ? "Close all" : "Open all")
+                </button>
+            }
+        </div>
+    }
+
     <div class="table-scroll">
         <table class="table">
             <thead>
@@ -137,10 +170,73 @@ else
             </thead>
 
             <tbody>
-                @foreach (var candidate in _candidates.Take(_shown))
+                @if (_grouping is null)
                 {
-                    var canLink =
-                        candidate.CanPromote && candidate.Plan is not null;
+                    @foreach (var candidate in _candidates.Take(_shown))
+                    {
+                        @Row(candidate)
+                    }
+                }
+                else
+                {
+                    @foreach (var group in GroupsOf(_grouping).Take(_shown))
+                    {
+                        var isOpen = _openGroups.Contains(group.Key);
+                        var linkable = group.Where(CanLink).ToList();
+                        var allTicked = linkable.Count > 0 && linkable.All(_selection.IsSelected);
+
+                        <tr @key="@($"group:{group.Key}")" class="group-row">
+                            <td class="col-check">
+                                <input type="checkbox"
+                                       class="form-check-input"
+                                       title="Select every @Definition.SingularName in this group"
+                                       checked="@allTicked"
+                                       disabled="@(IsBusy || linkable.Count == 0)"
+                                       @onchange="args => SelectGroup(linkable, args.Value is true)" />
+                            </td>
+
+                            <td colspan="@(Definition.Columns.Count + 5)">
+                                <button type="button"
+                                        class="group-toggle"
+                                        aria-expanded="@isOpen"
+                                        @onclick="() => ToggleGroup(group.Key)">
+                                    <span class="group-caret">@(isOpen ? "▾" : "▸")</span>
+                                    <strong>@group.Key</strong>
+                                    <span class="cell-note">
+                                        @group.Count() @(Definition.SingularName)(s)@(linkable.Count < group.Count() ? $", {group.Count() - linkable.Count} can't link" : string.Empty)@(linkable.Count(_selection.IsSelected) is var ticked and > 0 ? $" · {ticked} selected" : string.Empty)
+                                    </span>
+                                </button>
+                            </td>
+                        </tr>
+
+                        @if (isOpen)
+                        {
+                            @foreach (var candidate in MediaTypeDefinition.InGroupOrder(group))
+                            {
+                                @Row(candidate)
+                            }
+                        }
+                    }
+                }
+            </tbody>
+        </table>
+    </div>
+
+    @if (ShownTotal > _shown)
+    {
+        <button type="button"
+                class="btn btn-secondary mt-3"
+                @onclick="() => _shown += PageSize">
+            Show @Math.Min(PageSize, ShownTotal - _shown) more (@(ShownTotal - _shown) @(_grouping is null ? "left" : "groups left"))
+        </button>
+    }
+}
+
+@code
+{
+    private RenderFragment Row(MediaPromotionCandidate candidate) => __builder =>
+    {
+                    var canLink = CanLink(candidate);
 
                     <tr @key="candidate.SourcePath" class="@_previewSelection.RowClass(candidate)">
                         <SelectableCheckboxCell Checked="_selection.IsSelected(candidate)"
@@ -210,25 +306,64 @@ else
                             </details>
                         </td>
                     </tr>
-                }
-            </tbody>
-        </table>
-    </div>
+    };
 
-    @if (_candidates.Count > _shown)
-    {
-        <button type="button"
-                class="btn btn-secondary mt-3"
-                @onclick="() => _shown += PageSize">
-            Show @Math.Min(PageSize, _candidates.Count - _shown) more (@(_candidates.Count - _shown) left)
-        </button>
-    }
-}
-
-@code
-{
     // A music download folder can hold thousands of tracks.
     private const int PageSize = 100;
+
+    // null: one flat list.
+    private MediaTypeGrouping? _grouping;
+
+    // Groups start closed, so a long list reads as a list of artists or albums.
+    private readonly HashSet<string> _openGroups = new(MediaTypeGrouping.SameName);
+
+    private List<IGrouping<string, MediaPromotionCandidate>> GroupsOf(MediaTypeGrouping grouping) =>
+        _candidates
+            .GroupBy(grouping.Key, MediaTypeGrouping.SameName)
+            .OrderBy(group => group.Key, MediaTypeGrouping.SameName)
+            .ToList();
+
+    // What "Show more" pages through: tracks, or groups.
+    private int ShownTotal =>
+        _grouping is null ? _candidates.Count : GroupsOf(_grouping).Count;
+
+    private static bool CanLink(MediaPromotionCandidate candidate) =>
+        candidate.CanPromote && candidate.Plan is not null;
+
+    private void SetGrouping(MediaTypeGrouping? grouping)
+    {
+        _grouping = grouping;
+        _openGroups.Clear();
+        _shown = PageSize;
+    }
+
+    private void ToggleGroup(string key)
+    {
+        if (!_openGroups.Remove(key))
+        {
+            _openGroups.Add(key);
+        }
+    }
+
+    private void ToggleAllGroups()
+    {
+        if (_openGroups.Count > 0)
+        {
+            _openGroups.Clear();
+        }
+        else if (_grouping is not null)
+        {
+            _openGroups.UnionWith(GroupsOf(_grouping).Take(_shown).Select(group => group.Key));
+        }
+    }
+
+    private void SelectGroup(List<MediaPromotionCandidate> candidates, bool selected)
+    {
+        foreach (var candidate in candidates)
+        {
+            _selection.SetSelected(candidate, selected);
+        }
+    }
 
     [Parameter, EditorRequired]
     public MediaTypeDefinition Definition { get; set; } = default!;

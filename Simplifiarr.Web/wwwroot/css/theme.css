@@ -1218,6 +1218,30 @@ a.stat-card:focus-visible {
     font-size: .8125rem;
 }
 
+/* A group's heading row in a grouped list: tap to open or close it. */
+.group-row > td {
+    background: var(--app-raised);
+    vertical-align: middle;
+}
+
+.group-toggle {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: .25rem .6rem;
+    width: 100%;
+    padding: .25rem 0;
+    border: 0;
+    background: none;
+    color: var(--app-text);
+    text-align: left;
+}
+
+.group-caret {
+    width: 1ch;
+    color: var(--app-muted);
+}
+
 /* Why an action on this row didn't happen. */
 .cell-problem {
     margin-top: .25rem;
