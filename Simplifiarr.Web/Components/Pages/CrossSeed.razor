@@ -591,6 +591,11 @@ else
                 _addMessage +=
                     $" {summary.FailedToAddToClient} were linked into {_storagePath} but {Client.Name} didn't take them - add their .torrent files from that folder by hand.";
             }
+
+            if (summary.Problems.Count > 0)
+            {
+                _addMessage += " " + string.Join(" ", summary.Problems);
+            }
         }
         catch (Exception exception)
         {

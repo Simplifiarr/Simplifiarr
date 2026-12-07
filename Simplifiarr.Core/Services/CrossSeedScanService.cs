@@ -272,6 +272,13 @@ public class CrossSeedScanService : ICrossSeedScanService
         var failedToLink = 0;
         var added = 0;
         var failedToAdd = 0;
+        var problems = new List<string>();
+
+        void Problem(CrossSeedScanResult match, string why)
+        {
+            problems.Add($"{match.CandidateResult.Title}: {why}");
+            AppLog.Warn($"Cross-seed {match.CandidateResult.Title} wasn't added: {why}");
+        }
 
         foreach (var match in matches)
         {
@@ -290,6 +297,7 @@ public class CrossSeedScanService : ICrossSeedScanService
                 if (!again.IsMatch)
                 {
                     failedToLink++;
+                    Problem(match, "its files no longer match it.");
 
                     continue;
                 }
@@ -298,7 +306,8 @@ public class CrossSeedScanService : ICrossSeedScanService
                 match.NeedsRecheck = false;
             }
 
-            onProgress?.Invoke($"Linking {match.CandidateResult.Title}...");
+            // Every piece is checked once more against the file first, so a large one takes a while.
+            onProgress?.Invoke($"Checking {match.CandidateResult.Title} against your files, then linking it (a large one takes a few minutes)...");
 
             var result =
                 await _wholeTorrent.CommitAsync(
@@ -310,6 +319,7 @@ public class CrossSeedScanService : ICrossSeedScanService
             if (!result.Success)
             {
                 failedToLink++;
+                Problem(match, result.FailureReason ?? "it couldn't be linked.");
 
                 continue;
             }
@@ -337,12 +347,13 @@ public class CrossSeedScanService : ICrossSeedScanService
             else
             {
                 failedToAdd++;
+                Problem(match, $"{_client.Name} didn't take it ({addResult.ErrorMessage ?? "no reason given"}).");
             }
         }
 
         Changed?.Invoke();
 
-        return new CrossSeedAddSummary(linked, failedToLink, added, failedToAdd);
+        return new CrossSeedAddSummary(linked, failedToLink, added, failedToAdd) { Problems = problems };
     }
 
     public void Dismiss(IReadOnlyCollection<CrossSeedScanResult> matches)

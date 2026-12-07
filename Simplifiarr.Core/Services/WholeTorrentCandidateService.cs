@@ -226,6 +226,13 @@ public class WholeTorrentCandidateService : IWholeTorrentCandidateService
             torrentFilePath =
                 Path.Combine(torrentDir, $"{candidateTorrent.Name}.torrent");
 
+            // Another tracker's torrent of the same files is kept beside it, not written over.
+            if (File.Exists(torrentFilePath) && !File.ReadAllBytes(torrentFilePath).AsSpan().SequenceEqual(candidateTorrentBytes))
+            {
+                torrentFilePath =
+                    Path.Combine(torrentDir, $"{candidateTorrent.Name} ({(candidateTorrent.InfoHashHex ?? Guid.NewGuid().ToString("N"))[..8]}).torrent");
+            }
+
             await File.WriteAllBytesAsync(torrentFilePath, candidateTorrentBytes);
         }
         catch (Exception ex)

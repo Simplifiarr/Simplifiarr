@@ -35,7 +35,11 @@ public class HardlinkService : IHardlinkService
 
         if (File.Exists(newLinkPath))
         {
-            return new HardlinkCreationResult(false, "A file already exists at the target path.");
+            // Already the same file (another tracker's torrent of it was
+            // cross-seeded first): both torrents seed it from here.
+            return NativeHardlinks.GetIdentity(existingFilePath) is { } source && NativeHardlinks.GetIdentity(newLinkPath) is { } target && source.VolumeSerialNumber == target.VolumeSerialNumber && source.FileIndex == target.FileIndex
+                ? new HardlinkCreationResult(true, null)
+                : new HardlinkCreationResult(false, $"Another file of its name is already in {Path.GetDirectoryName(newLinkPath)}.");
         }
 
         try

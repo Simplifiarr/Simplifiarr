@@ -455,7 +455,8 @@ public class CrossSeedTests : TempFolderTest
 
         var summary = await _crossSeed.AddAsync(_crossSeed.Matches);
 
-        Assert.AreEqual(new CrossSeedAddSummary(1, 0, 1, 0), summary);
+        Assert.AreEqual((1, 0, 1, 0), (summary.Linked, summary.FailedToLink, summary.AddedToClient, summary.FailedToAddToClient));
+        Assert.IsEmpty(summary.Problems);
         Assert.IsEmpty(_crossSeed.Matches);
         Assert.HasCount(1, _qbittorrent.AddedTo);
 
@@ -904,5 +905,33 @@ public class ProwlarrIndexerKindTests
 
         CollectionAssert.AreEquivalent(new[] { 2000, 5000 }, indexers.Single(indexer => indexer.Id == 4).Kinds.ToArray());
         Assert.IsEmpty(indexers.Single(indexer => indexer.Id == 5).Kinds);
+    }
+}
+
+[TestClass]
+public class CrossSeedLinkTests : TempFolderTest
+{
+    [TestMethod]
+    public async Task A_file_already_linked_there_is_used_and_another_of_its_name_is_said()
+    {
+        var source = Path.Combine(Folder, "library", "Grey Tide S01E03.mkv");
+        var target = Path.Combine(Folder, "links", "Grey.Tide.S01E03.mkv");
+        Directory.CreateDirectory(Path.GetDirectoryName(source)!);
+        await File.WriteAllTextAsync(source, "episode");
+
+        var links = new HardlinkService();
+
+        Assert.IsTrue((await links.CreateHardlinkAsync(source, target)).Success);
+
+        // Another tracker's torrent of the same file: it's in place already.
+        Assert.IsTrue((await links.CreateHardlinkAsync(source, target)).Success);
+
+        var other = Path.Combine(Folder, "library", "Other.mkv");
+        await File.WriteAllTextAsync(other, "something else");
+
+        var clash = await links.CreateHardlinkAsync(other, target);
+
+        Assert.IsFalse(clash.Success);
+        StringAssert.Contains(clash.ErrorMessage, "already in");
     }
 }

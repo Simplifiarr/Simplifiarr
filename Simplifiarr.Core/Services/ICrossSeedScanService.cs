@@ -18,7 +18,11 @@ public sealed record CrossSeedAddSummary(
     int Linked,
     int FailedToLink,
     int AddedToClient,
-    int FailedToAddToClient);
+    int FailedToAddToClient)
+{
+    /// <summary>Why each one that wasn't added wasn't: "Title: reason".</summary>
+    public IReadOnlyList<string> Problems { get; init; } = [];
+}
 
 /// <summary>
 /// Cross-seeding: for everything already seeding in the client, looks on
