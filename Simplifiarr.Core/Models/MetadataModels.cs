@@ -46,6 +46,9 @@ public static class MetadataFields
 
     /// <summary>Not a field: what an undo record says when a film was moved to the Movies library.</summary>
     public const string Moved = "moved";
+
+    /// <summary>Not a rule's field: an album's disc folders put into one folder.</summary>
+    public const string DiscFolders = "discfolders";
     public const string Thumb = "thumb";
 
     /// <summary>A cast entry is "Name" or "Name|Role".</summary>
@@ -439,6 +442,13 @@ public sealed class MetadataReview
 
     /// <summary>A book that isn't one: the folder beside the library it belongs in ("Recipes", "Sort").</summary>
     public string? MoveTo { get; init; }
+
+    /// <summary>
+    /// An album whose discs are in folders of their own ("… Disc 1",
+    /// "… Disc 2"): where each of its files goes to put them in one folder,
+    /// so the media server shows one album. Done with the Folder change.
+    /// </summary>
+    public IReadOnlyList<MusicMove> DiscMoves { get; init; } = [];
 }
 
 /// <summary>"Your track says it's this, but it sounds like that."</summary>

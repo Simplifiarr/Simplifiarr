@@ -58,6 +58,18 @@ public sealed class MusicTrack
     public string LibraryRoot { get; set; } = string.Empty;
 
     public bool IsLossless => MusicFormats.IsLossless(Extension);
+
+    /// <summary>The disc its folder says it's on ("CD2", "Grey Tide Disc 2"), whatever its tag says.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public int? FolderDisc => Services.MusicAnalyzer.FolderDisc(Folder);
+
+    /// <summary>
+    /// The disc it's on: its folder's, then its tag's, else the first. A
+    /// folder named for its disc is trusted over a tag: a disc ripped on its
+    /// own is often tagged disc 1.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public int OnDisc => FolderDisc ?? Tags.Disc ?? 1;
 }
 
 public enum MusicIssueKind

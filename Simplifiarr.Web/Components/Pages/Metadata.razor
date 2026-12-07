@@ -1599,7 +1599,7 @@ else if (_settings is not null)
                 @string.Join(", ", names.Take(6))@(names.Count > 6 ? $" and {names.Count - 6} more" : null)
             </span>
         }
-        else if (field is MetadataFields.TrackTitles or MetadataFields.TrackArtists or MetadataFields.TrackNumbers)
+        else if (field is MetadataFields.TrackTitles or MetadataFields.TrackArtists or MetadataFields.TrackNumbers or MetadataFields.DiscFolders)
         {
             <span class="metadata-lines">
                 @foreach (var line in values.Take(TrackLines))

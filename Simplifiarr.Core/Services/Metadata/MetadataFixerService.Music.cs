@@ -403,7 +403,8 @@ public partial class MetadataFixerService
         // tags say. Each track is listened to once, so a check stays quick.
         var everyTrack = listener is not null && await listener.EveryTrackAsync();
 
-        if (chosenId is null && needed.Count == 0)
+        // Discs in folders of their own are put in one, tags complete or not.
+        if (chosenId is null && needed.Count == 0 && MusicAlbumPlanner.DiscMoves(album.Tracks).Count == 0)
         {
             if (everyTrack && MusicListener.Mismatches(writable, await listener!.HearAsync(writable, cancellationToken)) is { Count: > 0 } wrong)
             {
@@ -706,18 +707,58 @@ public partial class MetadataFixerService
             // Loose tracks in the library folder itself aren't an album.
             .Where(track => !roots.Any(root => string.Equals(Path.TrimEndingDirectorySeparator(track.Folder), root, StringComparison.OrdinalIgnoreCase)))
             .GroupBy(track => MusicAnalyzer.AlbumFolder(track.Folder), StringComparer.OrdinalIgnoreCase)
-            .Select(group => new MusicAlbum(group.Key, group.ToList()))
+            // An album's discs in folders of their own beside each other
+            // ("Grey Tide Disc 1", "Grey Tide Disc 2") are one album, under its first disc's folder.
+            .GroupBy(group => MusicAnalyzer.JoinedFolder(group.Key) ?? group.Key, StringComparer.OrdinalIgnoreCase)
+            .Select(set =>
+            {
+                var folders = set.OrderBy(group => MusicAnalyzer.DiscInName(group.Key)?.Disc ?? 0).ToList();
+
+                return new MusicAlbum(folders[0].Key, folders.SelectMany(group => group).ToList());
+            })
             .ToList();
+
+    /// <summary>
+    /// The folders an album is in: its own, and when it's named for one of
+    /// its discs ("Grey Tide Disc 1"), the other discs' folders beside it.
+    /// </summary>
+    private static List<string> DiscSiblings(string folder)
+    {
+        var joined = MusicAnalyzer.JoinedFolder(folder);
+
+        if (joined is null || Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(folder)) is not { } parent || !Directory.Exists(parent))
+        {
+            return [folder];
+        }
+
+        try
+        {
+            var siblings =
+                Directory.EnumerateDirectories(parent)
+                    .Where(other => string.Equals(MusicAnalyzer.JoinedFolder(other), joined, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+
+            return siblings.Count > 0 ? siblings : [folder];
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return [folder];
+        }
+    }
 
     /// <summary>
     /// One album's tracks: its own folder and its disc folders, the same
     /// tracks a scan put on its card. An artist folder's loose tracks don't
     /// take in the artist's albums below them.
     /// </summary>
-    private List<MusicTrack> ReadAlbumTracks(string folder, CancellationToken cancellationToken) =>
-        ReadTracks([folder], null, cancellationToken)
-            .Where(track => MusicAnalyzer.InAlbum(folder, track.Folder))
+    private List<MusicTrack> ReadAlbumTracks(string folder, CancellationToken cancellationToken)
+    {
+        var folders = DiscSiblings(folder);
+
+        return ReadTracks(folders, null, cancellationToken)
+            .Where(track => folders.Any(album => MusicAnalyzer.InAlbum(album, track.Folder)))
             .ToList();
+    }
 
     /// <summary>Every track under these folders, with its tags (from the cache when the file hasn't changed).</summary>
     private List<MusicTrack> ReadTracks(IReadOnlyList<string> roots, MetadataScanState? state, CancellationToken cancellationToken)
@@ -850,17 +891,25 @@ public partial class MetadataFixerService
         var seeding = await SeedingCheck.CreateAsync(_torrents);
         var writes = new List<(string Path, MusicTags Tags, MusicTagParts Parts, MusicTags Old)>();
 
+        // Discs put in one folder first, then tagged where they are: undo
+        // puts the tags back, then moves them back.
+        var moved =
+            chosen.Contains(MetadataFields.DiscFolders) && review.DiscMoves.Count > 0
+                ? JoinDiscFolders(review.DiscMoves, seeding, undo, problems)
+                : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
         foreach (var track in review.Album.Tracks)
         {
             var parts = MusicAlbumPlanner.Parts(track.Fields.Where(chosen.Contains));
-            var name = Path.GetFileName(track.Path);
+            var path = moved.GetValueOrDefault(track.Path) ?? track.Path;
+            var name = Path.GetFileName(path);
 
             if (parts == MusicTagParts.None)
             {
                 continue;
             }
 
-            if (!File.Exists(track.Path))
+            if (!File.Exists(path))
             {
                 problems.Add($"{name} isn't there any more.");
 
@@ -868,7 +917,7 @@ public partial class MetadataFixerService
             }
 
             // Its tags as they are now, in case something changed them since the check.
-            var now = _tagTarget.Read(track.Path);
+            var now = _tagTarget.Read(path);
 
             if (now.Problem is not null)
             {
@@ -879,12 +928,119 @@ public partial class MetadataFixerService
 
             var tags = now.Copy();
             MusicAlbumPlanner.Take(tags, track.New, parts);
-            writes.Add((track.Path, tags, parts, now));
+            writes.Add((path, tags, parts, now));
         }
 
-        await WriteTagsAsync(writes, seeding, undo, problems, item.Path);
+        if (moved.Count == 0)
+        {
+            await WriteTagsAsync(writes, seeding, undo, problems, item.Path);
+
+            return (undo, problems);
+        }
+
+        // Moved tracks are new to Jellyfin: their fixes wait until it has read them.
+        await WriteTagsAsync(writes, seeding, undo, problems, item.Path, tellJellyfin: false, waitingIsFine: true);
+
+        try
+        {
+            await _jellyfin.ReportMovedAsync(undo.Moves.Select(move => (move.From, move.To)).ToList());
+            _ = SendPendingLaterAsync();
+        }
+        catch (InvalidOperationException exception)
+        {
+            AppLog.Info($"Jellyfin wasn't told about the discs of {item.Path} put in one folder: {exception.Message}");
+        }
+
+        AppLog.Info($"Put the discs of {item.Path} in one folder: {moved.Count} track(s) moved.");
 
         return (undo, problems);
+    }
+
+    /// <summary>
+    /// Moves an album's disc folders' tracks into one folder, then whatever
+    /// else was in them (covers, logs) that doesn't clash with a file there,
+    /// and removes the disc folders left empty. Nothing moves when a track is
+    /// seeding (it would break the torrent) or the folder already holds
+    /// another album's tracks. Returns where each track went.
+    /// </summary>
+    private static Dictionary<string, string> JoinDiscFolders(IReadOnlyList<MusicMove> moves, SeedingCheck seeding, MetadataUndo undo, List<string> problems)
+    {
+        var moved = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var into = Path.GetDirectoryName(moves[0].To)!;
+        var from = moves.Select(move => Path.GetDirectoryName(move.From)!).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+        if (moves.FirstOrDefault(move => seeding.Check(move.From).State is SeedState.Seeding or SeedState.Unknown) is { } seeded)
+        {
+            problems.Add($"{Path.GetFileName(seeded.From)} is seeding, so the discs weren't put in one folder: moving it would break the torrent.");
+
+            return moved;
+        }
+
+        if (Directory.Exists(into) && Directory.EnumerateFiles(into).Any(file => MusicFormats.IsAudio(Path.GetExtension(file))))
+        {
+            problems.Add($"there are tracks in \"{Path.GetFileName(into)}\" already, so the discs weren't put in it.");
+
+            return moved;
+        }
+
+        void Move(string source, string to)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+            File.Move(source, to);
+            undo.Moves.Add(new MetadataUndoMove { From = source, To = to });
+        }
+
+        foreach (var move in moves)
+        {
+            try
+            {
+                if (!File.Exists(move.From))
+                {
+                    problems.Add($"{Path.GetFileName(move.From)} isn't there any more.");
+                }
+                else if (File.Exists(move.To))
+                {
+                    problems.Add($"{Path.GetFileName(move.From)}: there's already a file of that name in \"{Path.GetFileName(into)}\", so it was left.");
+                }
+                else
+                {
+                    Move(move.From, move.To);
+                    moved[move.From] = move.To;
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                problems.Add($"{Path.GetFileName(move.From)} couldn't be moved ({exception.Message}).");
+            }
+        }
+
+        foreach (var folder in from.Where(Directory.Exists))
+        {
+            try
+            {
+                // A cover or log goes too, unless the folder has one of its name already (the first disc's).
+                foreach (var file in Directory.EnumerateFiles(folder).ToList())
+                {
+                    var to = Path.Combine(into, Path.GetFileName(file));
+
+                    if (!File.Exists(to) && !MusicFormats.IsAudio(Path.GetExtension(file)))
+                    {
+                        Move(file, to);
+                    }
+                }
+
+                if (!Directory.EnumerateFileSystemEntries(folder).Any())
+                {
+                    Directory.Delete(folder);
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                AppLog.Info($"{folder} wasn't tidied after its tracks moved: {exception.Message}");
+            }
+        }
+
+        return moved;
     }
 
     /// <summary>How many releases a split looks at, at most: each is a MusicBrainz request (kept a month).</summary>

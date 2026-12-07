@@ -205,6 +205,56 @@ public class MusicSplitServiceTests : TempFolderTest
     }
 
     [TestMethod]
+    public async Task An_albums_disc_folders_are_one_card_and_applying_puts_them_in_one_folder()
+    {
+        var release =
+            new MbRelease("two", "Harbour Lights", "Low Tide", "2024", null, null,
+            [
+                new MbMedium(1, "CD", [new MbTrack(1, "Pier", "Low Tide") { RecordingId = "rec-1" }, new MbTrack(2, "Gulls", "Low Tide") { RecordingId = "rec-2" }]),
+                new MbMedium(2, "CD", [new MbTrack(1, "Pier (demo)", "Low Tide") { RecordingId = "rec-3" }, new MbTrack(2, "Gulls (demo)", "Low Tide") { RecordingId = "rec-4" }])
+            ]) { ReleaseGroupId = "group-two", PrimaryType = "Album" };
+
+        var (fixer, settings, library) = Fixer(new MetadataMusicServiceTests.FakeMusicBrainz(release));
+        settings.Settings.MusicTagsInFiles = true; // This test is about the files themselves.
+
+        var artist = Path.Combine(library, "Low Tide");
+        var one = Path.Combine(artist, "Harbour Lights Disc 1");
+        var two = Path.Combine(artist, "Harbour Lights Disc 2");
+        await MakeTrack(one, "01 Pier.flac", "Pier", 1);
+        await MakeTrack(one, "02 Gulls.flac", "Gulls", 2);
+        await MakeTrack(two, "01 Pier (demo).flac", "Pier (demo)", 1);
+        await MakeTrack(two, "02 Gulls (demo).flac", "Gulls (demo)", 2);
+        await File.WriteAllTextAsync(Path.Combine(two, "notes.txt"), "rip log");
+
+        await fixer.ScanAsync(MetadataKind.Music);
+
+        var review = fixer.State(MetadataKind.Music).Reviews.Single();
+        Assert.AreEqual(one, review.Item.Path, "Both discs are one card, under the first disc's folder.");
+        Assert.AreEqual(MetadataFields.DiscFolders, review.Changes[0].Field);
+
+        var result = await fixer.ApplyAsync(MetadataKind.Music, [new MetadataApply(review, review.Changes.Select(change => change.Field).ToList())]);
+
+        Assert.IsEmpty(result.Problems, string.Join("; ", result.Problems));
+
+        var joined = Path.Combine(artist, "Harbour Lights");
+        Assert.IsFalse(Directory.Exists(one));
+        Assert.IsFalse(Directory.Exists(two), "Emptied, its folder is gone.");
+        Assert.IsTrue(File.Exists(Path.Combine(joined, "notes.txt")), "What else was in it went too.");
+        Assert.AreEqual(2, MusicTagReader.Read(Path.Combine(joined, "01 Pier (demo).flac")).Disc);
+        Assert.AreEqual(1, MusicTagReader.Read(Path.Combine(joined, "01 Pier.flac")).Disc);
+        Assert.AreEqual("Harbour Lights", MusicTagReader.Read(Path.Combine(joined, "02 Gulls (demo).flac")).Album);
+
+        var undo = fixer.Undos(MetadataKind.Music).Single();
+        var (done, message) = await fixer.UndoAsync(undo.Id);
+
+        Assert.IsTrue(done, message);
+        Assert.IsTrue(File.Exists(Path.Combine(two, "01 Pier (demo).flac")));
+        Assert.IsTrue(File.Exists(Path.Combine(two, "notes.txt")));
+        Assert.IsNull(MusicTagReader.Read(Path.Combine(two, "01 Pier (demo).flac")).Disc);
+        Assert.IsFalse(Directory.Exists(joined), "The folder it made is gone again.");
+    }
+
+    [TestMethod]
     public async Task A_split_moves_the_tracks_tags_them_and_undo_puts_everything_back()
     {
         var main = Release("main", "Harbour Lights", "2024", "Pier", "Gulls");

@@ -633,6 +633,33 @@ public static partial class MusicAnalyzer
         return DiscFolder().IsMatch(name) && int.TryParse(new string(name.Where(char.IsDigit).ToArray()), out var disc) && disc > 0 ? disc : null;
     }
 
+    /// <summary>
+    /// An album folder named for one of its discs, beside the others:
+    /// "Grey Tide (Deluxe) Disc 2", "Grey Tide [CD2]", "Grey Tide - Disc 2"
+    /// is "Grey Tide (Deluxe)" (or "Grey Tide"), disc 2. Null for any other name.
+    /// </summary>
+    public static (string Album, int Disc)? DiscInName(string folder)
+    {
+        var match = DiscSuffix().Match(Path.GetFileName(Path.TrimEndingDirectorySeparator(folder)));
+
+        return match.Success && int.TryParse(match.Groups["disc"].Value, out var disc) && disc > 0 && match.Groups["album"].Value.Trim(' ', '-', '_', '.') is { Length: > 0 } album
+            ? (album, disc)
+            : null;
+    }
+
+    /// <summary>An album's name without the disc a folder or tag puts after it ("Grey Tide Disc 1" is "Grey Tide").</summary>
+    public static string WithoutDisc(string album) => DiscInName(album)?.Album ?? album;
+
+    /// <summary>The disc a track's folder says it is on: a "CD2" folder, or an album folder named "… Disc 2".</summary>
+    public static int? FolderDisc(string folder) =>
+        string.IsNullOrEmpty(folder) ? null : DiscNumber(folder) ?? DiscInName(folder)?.Disc;
+
+    /// <summary>The one folder an album's disc folders go into: "…\Grey Tide Disc 2" goes into "…\Grey Tide". Null when it isn't one.</summary>
+    public static string? JoinedFolder(string folder) =>
+        DiscInName(folder) is { } disc && Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(folder)) is { } parent
+            ? Path.Combine(parent, disc.Album)
+            : null;
+
     /// <summary>"…\Album\CD1" is part of "…\Album".</summary>
     public static string AlbumFolder(string folder) =>
         DiscFolder().IsMatch(Path.GetFileName(folder)) && Path.GetDirectoryName(folder) is { } parent
@@ -747,4 +774,7 @@ public static partial class MusicAnalyzer
 
     [GeneratedRegex(@"^(?:cd|disc|disk)\s*\d+$", RegexOptions.IgnoreCase)]
     private static partial Regex DiscFolder();
+
+    [GeneratedRegex(@"^(?<album>.*?[^\s\(\[\-_.])[\s\-_.]*[\(\[]?\s*(?:cd|disc|disk)\s*(?<disc>\d{1,2})\s*(?:of\s*\d{1,2}\s*)?[\)\]]?$", RegexOptions.IgnoreCase)]
+    private static partial Regex DiscSuffix();
 }

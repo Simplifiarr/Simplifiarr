@@ -61,7 +61,8 @@ public static class MusicAlbumPlanner
             MetadataFields.Genres => track.Tags.Genre is null,
             MetadataFields.TrackTitles => track.Tags.Title is null,
             MetadataFields.TrackArtists => track.Tags.Artist is null,
-            MetadataFields.TrackNumbers => track.Tags.Track is null,
+            // A disc folder's track tagged another disc (or none) is on the wrong disc.
+            MetadataFields.TrackNumbers => track.Tags.Track is null || track.FolderDisc is { } disc && track.Tags.Disc != disc,
             MetadataFields.Ids => MusicIdTags.CanWrite(track.Extension) && track.Tags.MbAlbumId is null,
             _ => false
         };
@@ -79,10 +80,49 @@ public static class MusicAlbumPlanner
                 .Where(field => rules.Overwrite || writable.Any(track => Blank(track, field)))
                 .ToList();
 
+    /// <summary>
+    /// An album whose discs are each in a folder of their own beside the
+    /// others ("Grey Tide Disc 1", "Grey Tide Disc 2"): where each track goes
+    /// to put them in one folder ("Grey Tide"). Two tracks of one name on
+    /// different discs: the later disc's gets its disc in front ("2-01 Pier.flac"). Empty for
+    /// an album in one folder.
+    /// </summary>
+    public static IReadOnlyList<MusicMove> DiscMoves(IReadOnlyList<MusicTrack> tracks)
+    {
+        var folders = tracks.Select(track => track.Folder).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+        if (folders.Count < 2)
+        {
+            return [];
+        }
+
+        var joined = folders.Select(MusicAnalyzer.JoinedFolder).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+        if (joined is not [{ } into])
+        {
+            return [];
+        }
+
+        // The first disc's track keeps its name.
+        var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        return tracks
+            .OrderBy(track => track.OnDisc)
+            .ThenBy(track => track.Path, StringComparer.OrdinalIgnoreCase)
+            .Select(track =>
+            {
+                var name = Path.GetFileName(track.Path);
+
+                return new MusicMove(track.Path, Path.Combine(into, taken.Add(name) ? name : $"{track.OnDisc}-{name}"));
+            })
+            .ToList();
+    }
+
     /// <summary>The album as the review list shows it; its folder is its id.</summary>
     public static MetadataItem Item(string folder, IReadOnlyList<MusicTrack> tracks)
     {
-        var (artist, album, year) = MusicAlbumLookup.Guess(tracks, folder);
+        // A disc's folder is named for the album, not "… Disc 1".
+        var (artist, album, year) = MusicAlbumLookup.Guess(tracks, MusicAnalyzer.JoinedFolder(folder) ?? folder);
 
         List<string> Distinct(Func<MusicTags, string?> pick) =>
             tracks.Select(track => pick(track.Tags)).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToList();
@@ -222,6 +262,19 @@ public static class MusicAlbumPlanner
         }
 
         var notes = new List<string>();
+        var discMoves = DiscMoves(tracks);
+
+        if (discMoves.Count > 0 && unwritable.Count == 0)
+        {
+            var from = discMoves.Select(move => Path.GetFileName(Path.GetDirectoryName(move.From)!)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+            changes.Insert(0, new MetadataChange(MetadataFields.DiscFolders, from, [Path.GetFileName(Path.GetDirectoryName(discMoves[0].To)!)], "Its folders"));
+        }
+        else if (discMoves.Count > 0)
+        {
+            notes.Add("Its discs are in folders of their own, but some of its tracks are seeding, so they can't be put in one folder.");
+            discMoves = [];
+        }
 
         if (unwritable.Count > 0)
         {
@@ -272,7 +325,8 @@ public static class MusicAlbumPlanner
             Problem = notes.Count > 0 ? string.Join(" ", notes) : null,
             Album = new MetadataAlbum(planned),
             MatchId = release.Id,
-            Questions = questions.OrderBy(question => question.Disc ?? 1).ThenBy(question => question.Number).ToList()
+            Questions = questions.OrderBy(question => question.Disc ?? 1).ThenBy(question => question.Number).ToList(),
+            DiscMoves = discMoves
         };
     }
 
@@ -332,7 +386,10 @@ public static class MusicAlbumPlanner
 
             var missing = now.Track is null || proposed.Disc is not null && now.Disc is null;
 
-            return missing || overwrite && (now.Track != proposed.Track || proposed.Disc is not null && now.Disc != proposed.Disc);
+            // Its folder says which disc it's on: a tag saying another is wrong, overwriting or not.
+            var wrongDisc = track.FolderDisc is not null && proposed.Disc is not null && now.Disc != proposed.Disc;
+
+            return missing || wrongDisc || overwrite && (now.Track != proposed.Track || proposed.Disc is not null && now.Disc != proposed.Disc);
         }
 
         var (old, value) =

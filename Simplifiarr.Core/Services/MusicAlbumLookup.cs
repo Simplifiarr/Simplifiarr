@@ -18,7 +18,8 @@ public static class MusicAlbumLookup
         // No tags: the folder's name says what it can ("Artist - Album (Year)").
         var (folderArtist, folderAlbum, folderYear) = FromFolderName(Path.GetFileName(albumFolder));
 
-        var album = Most(track => track.Tags.Album) ?? folderAlbum;
+        // "Grey Tide Disc 2" is the album "Grey Tide".
+        var album = Most(track => track.Tags.Album is { } tagged ? MusicAnalyzer.WithoutDisc(tagged) : null) ?? MusicAnalyzer.WithoutDisc(folderAlbum);
         var artist =
             Most(track => track.Tags.AlbumArtist) ??
             Most(track => track.Tags.Artist) ??

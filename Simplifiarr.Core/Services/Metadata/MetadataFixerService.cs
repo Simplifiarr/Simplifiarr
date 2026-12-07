@@ -1223,7 +1223,7 @@ public partial class MetadataFixerService : IMetadataFixerService
                     _ => await ApplyOneAsync(kind, review.Item, changes)
                 };
 
-            if (undo.Files.Count > 0 || undo.ServerItemJson is not null || undo.ServerImages.Count > 0 || undo.Tags.Count > 0 || undo.CalibreId is not null)
+            if (undo.Files.Count > 0 || undo.ServerItemJson is not null || undo.ServerImages.Count > 0 || undo.Tags.Count > 0 || undo.Moves.Count > 0 || undo.CalibreId is not null)
             {
                 await SaveUndoAsync(undo);
             }
@@ -1261,7 +1261,8 @@ public partial class MetadataFixerService : IMetadataFixerService
 
                 state.Reviews.RemoveAll(existing => existing.Item.Id == review.Item.Id);
 
-                if (left.Count > 0)
+                // An album whose discs were put in one folder isn't where its card says: the next check finds it there.
+                if (left.Count > 0 && (review.DiscMoves.Count == 0 || Directory.Exists(review.Item.Path)))
                 {
                     state.Reviews.Add(new MetadataReview
                     {
@@ -1772,5 +1773,7 @@ public partial class MetadataFixerService : IMetadataFixerService
     public static string Label(MetadataKind kind, string field) =>
         field == MetadataFields.Moved
             ? "Moved to Movies"
+            : field == MetadataFields.DiscFolders
+            ? "Discs in one folder"
             : MetadataFields.For(kind).FirstOrDefault(entry => entry.Key == field)?.Label ?? field;
 }

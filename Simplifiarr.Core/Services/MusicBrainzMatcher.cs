@@ -74,11 +74,11 @@ public static partial class MusicBrainzMatcher
         var multiDisc = release.Media.Count > 1;
 
         var ordered =
-            tracks.OrderBy(track => track.Tags.Disc ?? 1).ThenBy(track => track.Tags.Track ?? int.MaxValue).ThenBy(track => track.Path).ToList();
+            tracks.OrderBy(track => track.OnDisc).ThenBy(track => track.Tags.Track ?? int.MaxValue).ThenBy(track => track.Path).ToList();
 
         (int Medium, MbTrack Track)? Pick(MusicTrack track, Func<(int Medium, MbTrack Track), bool> fits)
         {
-            var disc = track.Tags.Disc ?? 1;
+            var disc = track.OnDisc;
 
             return all.Where(candidate => !used.Contains((candidate.Medium, candidate.Track.Position)) && fits(candidate))
                 .OrderBy(candidate => candidate.Medium == disc ? 0 : 1)
@@ -108,7 +108,7 @@ public static partial class MusicBrainzMatcher
             //    or "The Gulls", in another order). A bracket can also make
             //    it another recording ("(Live)"), hence the number.
             (MusicTrackMatchedBy.MainTitle, track => track.Tags.Title is { } title && Main(title) is { Length: > 0 } main && (track.Tags.Track ?? NumberInName(track.Path)) is { } at
-                ? Pick(track, candidate => candidate.Medium == (track.Tags.Disc ?? 1) && candidate.Track.Position == at && Main(candidate.Track.Title) == main && SameVersion(title, candidate.Track.Title))
+                ? Pick(track, candidate => candidate.Medium == track.OnDisc && candidate.Track.Position == at && Main(candidate.Track.Title) == main && SameVersion(title, candidate.Track.Title))
                 : null),
 
             // 4. The same title before its brackets and the same version, at
@@ -121,7 +121,7 @@ public static partial class MusicBrainzMatcher
             //    is; a titled one is asked about, since its title differs -
             //    never a live or demo one for the album's track.
             (MusicTrackMatchedBy.Number, track => (track.Tags.Track ?? NumberInName(track.Path)) is { } position
-                ? Pick(track, candidate => candidate.Medium == (track.Tags.Disc ?? 1) && candidate.Track.Position == position && (track.Tags.Title is null || SameVersion(track.Tags.Title, candidate.Track.Title)))
+                ? Pick(track, candidate => candidate.Medium == track.OnDisc && candidate.Track.Position == position && (track.Tags.Title is null || SameVersion(track.Tags.Title, candidate.Track.Title)))
                 : null)
         };
 
