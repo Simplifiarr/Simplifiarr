@@ -701,6 +701,61 @@ public class CrossSeedTests : TempFolderTest
     }
 
     [TestMethod]
+    public async Task Only_trackers_that_carry_its_kind_are_asked()
+    {
+        _prowlarr.Indexers.Add(new ProwlarrIndexer(1, "Films and TV", true, true) { Kinds = new HashSet<int> { 2000, 5000 } });
+        _prowlarr.Indexers.Add(new ProwlarrIndexer(2, "Music", true, true) { Kinds = new HashSet<int> { 3000 } });
+        _prowlarr.Indexers.Add(new ProwlarrIndexer(3, "Unknown", true, true));
+
+        Seeding("Grey.Tide.S01E03.1080p.WEB.H264-GROUP.mkv", Bytes(1));
+
+        await _crossSeed.ScanAsync();
+
+        CollectionAssert.AreEqual(new[] { 1, 3 }, _prowlarr.Asked[0].IndexerIds!.ToArray(), "A show isn't asked of the music tracker; one that doesn't say is asked.");
+    }
+
+    [TestMethod]
+    public async Task Nothing_is_asked_when_no_ticked_tracker_carries_its_kind_or_none_is_ticked()
+    {
+        _prowlarr.Indexers.Add(new ProwlarrIndexer(2, "Music", true, true) { Kinds = new HashSet<int> { 3000 } });
+
+        Seeding("Harbour.Lights.2019.1080p.BluRay.x264-GROUP.mkv", Bytes(1));
+
+        await _crossSeed.ScanAsync();
+
+        Assert.IsEmpty(_prowlarr.Asked, "A film has no tracker to be asked of.");
+
+        var settings = new OneDriveSettings(new DriveProfile { Name = "Test Drive" });
+        settings.Settings.CrossSeedNoTrackers = true;
+        _prowlarr.Indexers.Clear();
+
+        var crossSeed =
+            new CrossSeedScanService(
+                _qbittorrent, _prowlarr, new ReleaseParser(), new FileScannerService(), _catalog,
+                new WholeTorrentCandidateService(new TorrentPieceVerificationService(), _reconstruction), settings);
+
+        await crossSeed.ScanAsync();
+
+        Assert.IsEmpty(_prowlarr.Asked, "Every tracker unticked: none is asked.");
+    }
+
+    [TestMethod]
+    public void A_torrents_kind_comes_from_its_files()
+    {
+        var parser = new ReleaseParser();
+        var none = parser.Parse("Harbour Lights");
+
+        CollectionAssert.AreEquivalent(new[] { CrossSeedKinds.Tv }, CrossSeedKinds.Of([("Grey.Tide.S01E03.mkv", 10)], parser.Parse("Grey.Tide.S01E03.1080p")).ToArray());
+        CollectionAssert.AreEquivalent(new[] { CrossSeedKinds.Movies }, CrossSeedKinds.Of([("Harbour.Lights.2019.mkv", 10)], parser.Parse("Harbour.Lights.2019.1080p")).ToArray());
+        CollectionAssert.AreEquivalent(new[] { CrossSeedKinds.Audio }, CrossSeedKinds.Of([("01 Pier.flac", 10), ("cover.jpg", 50)], none).ToArray());
+        CollectionAssert.AreEquivalent(new[] { CrossSeedKinds.Audio, CrossSeedKinds.Books }, CrossSeedKinds.Of([("Low Tide.m4b", 10)], none).ToArray());
+        CollectionAssert.AreEquivalent(new[] { CrossSeedKinds.Books }, CrossSeedKinds.Of([("The Quiet Pier.epub", 10)], none).ToArray());
+        Assert.IsNull(CrossSeedKinds.Of([("notes.txt", 10)], none), "Nothing it knows: every tracker is asked.");
+        Assert.AreEqual(5000, CrossSeedKinds.Root(5070));
+        Assert.IsNull(CrossSeedKinds.Root(100123), "A tracker's own numbers aren't a kind.");
+    }
+
+    [TestMethod]
     public async Task A_torrent_with_an_extra_nfo_is_a_match_that_needs_only_that_file()
     {
         var content = Bytes(1);
@@ -816,5 +871,38 @@ public class CrossSeedTests : TempFolderTest
         await crossSeed.ScanAsync();
 
         Assert.IsEmpty(crossSeed.Matches);
+    }
+}
+
+[TestClass]
+public class ProwlarrIndexerKindTests
+{
+    private sealed class OneAnswer(string json) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(json) });
+    }
+
+    [TestMethod]
+    public async Task An_indexers_categories_are_read_down_to_their_top_level()
+    {
+        const string json =
+            """
+            [{"id":4,"name":"Pier Tracker","protocol":"torrent","privacy":"private","enable":true,
+              "capabilities":{"categories":[
+                {"id":2000,"name":"Movies","subCategories":[{"id":2040,"name":"Movies/HD"}]},
+                {"id":100554,"name":"Its own"},
+                {"id":5000,"name":"TV","subCategories":[{"id":5070,"name":"TV/Anime"}]}]}},
+             {"id":5,"name":"No caps","protocol":"torrent","privacy":"public","enable":true}]
+            """;
+
+        var settings = new OneDriveSettings(new DriveProfile { Name = "Test Drive" });
+        settings.Settings.ProwlarrUrl = "http://prowlarr.test";
+        settings.Settings.ProwlarrApiKey = "test";
+
+        var indexers = await new ProwlarrClient(new HttpClient(new OneAnswer(json)), settings).GetIndexersAsync();
+
+        CollectionAssert.AreEquivalent(new[] { 2000, 5000 }, indexers.Single(indexer => indexer.Id == 4).Kinds.ToArray());
+        Assert.IsEmpty(indexers.Single(indexer => indexer.Id == 5).Kinds);
     }
 }

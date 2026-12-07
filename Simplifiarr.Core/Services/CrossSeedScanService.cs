@@ -417,8 +417,23 @@ public class CrossSeedScanService : ICrossSeedScanService
             }
         }
 
-        var indexerIds =
+        // Every tracker unticked: nothing is asked.
+        if (settings.CrossSeedNoTrackers)
+        {
+            return (0, torrents.Count, recent);
+        }
+
+        var chosenIds =
             settings.CrossSeedIndexerIds.Count > 0 ? settings.CrossSeedIndexerIds.ToList() : null;
+
+        // What each ticked tracker carries, so a film isn't asked of a music
+        // tracker. When Prowlarr doesn't list them, every ticked one is asked.
+        var chosen =
+            torrents.Count == 0
+                ? []
+                : (await _prowlarr.GetIndexersAsync())
+                    .Where(indexer => indexer.Enabled && (chosenIds is null || chosenIds.Contains(indexer.Id)))
+                    .ToList();
 
         var done = 0;
         var searches = 0;
@@ -460,12 +475,25 @@ public class CrossSeedScanService : ICrossSeedScanService
 
             var sizes = WorthTrying(group.ToList(), ownFiles);
 
+            var kinds = CrossSeedKinds.Of(ownFiles.Distinct(StringComparer.OrdinalIgnoreCase).Select(path => (path, Length(path))), _releaseParser.Parse(group.First().Name));
+            var indexerIds = chosenIds;
+            var noTracker = false;
+
+            if (chosen.Count > 0 && kinds is not null)
+            {
+                var fit = chosen.Where(indexer => CrossSeedKinds.Carries(indexer.Kinds, kinds)).ToList();
+
+                noTracker = fit.Count == 0;
+                indexerIds = fit.Count == chosen.Count ? chosenIds : fit.Select(indexer => indexer.Id).ToList();
+            }
+
             var toTry =
                 new Dictionary<string, ProwlarrSearchResult>(StringComparer.Ordinal);
 
             var queries = group.Key.Split('\n');
 
-            foreach (var query in queries)
+            // No ticked tracker carries its kind: there's nothing to ask.
+            foreach (var query in noTracker ? [] : queries)
             {
                 if (token.IsCancellationRequested)
                 {
@@ -529,6 +557,18 @@ public class CrossSeedScanService : ICrossSeedScanService
         }
 
         return (done, torrents.Count, recent);
+    }
+
+    private static long Length(string path)
+    {
+        try
+        {
+            return new FileInfo(path).Length;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return 0;
+        }
     }
 
     private IReadOnlyList<string> Queries(TorrentRecord torrent) =>

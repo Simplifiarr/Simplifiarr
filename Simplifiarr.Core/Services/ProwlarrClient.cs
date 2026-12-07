@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Simplifiarr.Core.Models;
+using Simplifiarr.Core.Utilities;
 
 namespace Simplifiarr.Core.Services;
 
@@ -101,7 +102,10 @@ public class ProwlarrClient : IProwlarrClient
                     GetInt(item, "id"),
                     GetString(item, "name"),
                     !string.Equals(GetString(item, "privacy"), "public", StringComparison.OrdinalIgnoreCase),
-                    item.TryGetProperty("enable", out var enable) && enable.ValueKind == JsonValueKind.True))
+                    item.TryGetProperty("enable", out var enable) && enable.ValueKind == JsonValueKind.True)
+                {
+                    Kinds = Kinds(item)
+                })
                 .OrderBy(indexer => indexer.Name, StringComparer.OrdinalIgnoreCase)
                 .ToList();
         }
@@ -109,6 +113,41 @@ public class ProwlarrClient : IProwlarrClient
         {
             return [];
         }
+    }
+
+    /// <summary>The top-level categories an indexer's capabilities list, sub-categories included.</summary>
+    private static HashSet<int> Kinds(JsonElement indexer)
+    {
+        var kinds = new HashSet<int>();
+
+        void Read(JsonElement categories)
+        {
+            if (categories.ValueKind != JsonValueKind.Array)
+            {
+                return;
+            }
+
+            foreach (var category in categories.EnumerateArray())
+            {
+                if (category.TryGetProperty("id", out var id) && id.TryGetInt32(out var number) && CrossSeedKinds.Root(number) is { } root)
+                {
+                    kinds.Add(root);
+                }
+
+                if (category.TryGetProperty("subCategories", out var sub))
+                {
+                    Read(sub);
+                }
+            }
+        }
+
+        if (indexer.TryGetProperty("capabilities", out var capabilities) && capabilities.ValueKind == JsonValueKind.Object &&
+            capabilities.TryGetProperty("categories", out var categories))
+        {
+            Read(categories);
+        }
+
+        return kinds;
     }
 
     public async Task<ReleaseSource?> GetReleaseAsync(string downloadUrl)

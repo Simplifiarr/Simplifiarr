@@ -25,7 +25,8 @@
     {
         <button type="button"
                 class="btn btn-primary"
-                disabled="@(_isAdding || !_isSetUp)"
+                disabled="@(_isAdding || !_isSetUp || _settings.CrossSeedNoTrackers)"
+                title="@(_settings.CrossSeedNoTrackers ? "Tick a tracker to search first" : null)"
                 @onclick="Start">
             <i class="bi bi-search" aria-hidden="true"></i>
             Find cross-seeds
@@ -60,8 +61,9 @@
         else
         {
             <div class="d-flex flex-wrap gap-2 mt-2">
-                <button type="button" class="btn btn-secondary btn-sm" disabled="@IsBusy" @onclick="() => SetTrackersAsync(all: true)">All</button>
-                <button type="button" class="btn btn-secondary btn-sm" disabled="@IsBusy" @onclick="() => SetTrackersAsync(all: false)">Private only</button>
+                <button type="button" class="btn btn-secondary btn-sm" disabled="@IsBusy" @onclick="() => SetTrackersAsync(TrackerPick.All)">Check all</button>
+                <button type="button" class="btn btn-secondary btn-sm" disabled="@IsBusy" @onclick="() => SetTrackersAsync(TrackerPick.None)">Uncheck all</button>
+                <button type="button" class="btn btn-secondary btn-sm" disabled="@IsBusy" @onclick="() => SetTrackersAsync(TrackerPick.Private)">Private only</button>
             </div>
 
             <div class="mt-2">
@@ -76,6 +78,10 @@
                                @onchange="e => ToggleTrackerAsync(indexer, e.Value is true)" />
                         <label class="form-check-label" for="@($"indexer-{indexer.Id}")">
                             @indexer.Name
+                            @if (CarriesLabel(indexer) is { } carries)
+                            {
+                                <span class="cell-note ms-1">@carries</span>
+                            }
                             @if (!indexer.IsPrivate)
                             {
                                 <span class="pill ms-1">public</span>
@@ -87,6 +93,11 @@
                         </label>
                     </div>
                 }
+            </div>
+
+            <div class="cell-note mt-2">
+                Each torrent is only searched on the trackers that carry its kind: a show on TV trackers, an album on music ones.
+                A tracker that doesn't say what it carries is searched for everything.
             </div>
 
             <div class="cell-note mt-2">
@@ -611,11 +622,23 @@ else
     }
 
     private bool IsChosen(ProwlarrIndexer indexer) =>
-        indexer.Enabled &&
+        indexer.Enabled && !_settings.CrossSeedNoTrackers &&
         (_settings.CrossSeedIndexerIds.Count == 0 || _settings.CrossSeedIndexerIds.Contains(indexer.Id));
 
+    /// <summary>What a tracker is searched for: "Movies · TV". Adult, games and software aren't named.</summary>
+    private static string? CarriesLabel(ProwlarrIndexer indexer)
+    {
+        var shown = CrossSeedKinds.Shown.Where(indexer.Kinds.Contains).Select(CrossSeedKinds.Label).ToList();
+
+        return indexer.Kinds.Count == 0 ? null : shown.Count == 0 ? "(none of films, TV, music or books)" : string.Join(" · ", shown);
+    }
+
+    private enum TrackerPick { All, None, Private }
+
     private string TrackersSummary =>
-        _settings.CrossSeedIndexerIds.Count == 0
+        _settings.CrossSeedNoTrackers
+            ? "none, so nothing is searched"
+            : _settings.CrossSeedIndexerIds.Count == 0
             ? "all of them"
             : _indexers is null
                 ? $"{_settings.CrossSeedIndexerIds.Count} chosen"
@@ -649,7 +672,9 @@ else
         SaveAsync(settings =>
         {
             var ids =
-                (settings.CrossSeedIndexerIds.Count == 0
+                (settings.CrossSeedNoTrackers
+                    ? []
+                    : settings.CrossSeedIndexerIds.Count == 0
                     ? _indexers!.Where(other => other.Enabled).Select(other => other.Id)
                     : settings.CrossSeedIndexerIds)
                 .ToHashSet();
@@ -663,17 +688,24 @@ else
                 ids.Remove(indexer.Id);
             }
 
+            // None ticked is said so: an empty list alone means all.
+            settings.CrossSeedNoTrackers = !_indexers!.Any(other => other.Enabled && ids.Contains(other.Id));
+
             // Every one ticked is the same as all, and keeps up with new ones.
             settings.CrossSeedIndexerIds =
+                settings.CrossSeedNoTrackers ? [] :
                 _indexers!.Where(other => other.Enabled).All(other => ids.Contains(other.Id))
                     ? []
                     : ids.Order().ToList();
         });
 
-    private Task SetTrackersAsync(bool all) =>
+    private Task SetTrackersAsync(TrackerPick which) =>
         SaveAsync(settings =>
+        {
             settings.CrossSeedIndexerIds =
-                all ? [] : _indexers!.Where(indexer => indexer.Enabled && indexer.IsPrivate).Select(indexer => indexer.Id).ToList());
+                which == TrackerPick.Private ? _indexers!.Where(indexer => indexer.Enabled && indexer.IsPrivate).Select(indexer => indexer.Id).ToList() : [];
+            settings.CrossSeedNoTrackers = which == TrackerPick.None || which == TrackerPick.Private && settings.CrossSeedIndexerIds.Count == 0;
+        });
 
     private Task SetEveryAsync(object? value) =>
         SaveAsync(settings => settings.CrossSeedEveryHours = int.TryParse(value?.ToString(), out var hours) ? Math.Max(0, hours) : 0);

@@ -302,6 +302,9 @@ public class SimplifiarrSettings
     /// <summary>Prowlarr indexers cross-seed searches ask. Empty means all of them.</summary>
     public List<int> CrossSeedIndexerIds { get; set; } = [];
 
+    /// <summary>Every tracker was unticked: cross-seeds aren't searched for at all (an empty list alone means all).</summary>
+    public bool CrossSeedNoTrackers { get; set; }
+
     /// <summary>
     /// How often cross-seeds are searched for by themselves, in hours; 0 is
     /// never. With <see cref="AutoScanCrossSeed"/> from before, a day.

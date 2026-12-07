@@ -34,7 +34,11 @@ public interface IProwlarrClient
 }
 
 /// <summary>One of Prowlarr's indexers. Public ones share torrents with everyone, private ones need an account.</summary>
-public sealed record ProwlarrIndexer(int Id, string Name, bool IsPrivate, bool Enabled);
+public sealed record ProwlarrIndexer(int Id, string Name, bool IsPrivate, bool Enabled)
+{
+    /// <summary>The top-level categories it carries (2000 films, 5000 TV...); empty when Prowlarr doesn't say.</summary>
+    public IReadOnlySet<int> Kinds { get; init; } = new HashSet<int>();
+}
 
 /// <summary>A .torrent file or a magnet link; exactly one is set.</summary>
 public sealed record ReleaseSource(byte[]? TorrentBytes, string? Magnet);
