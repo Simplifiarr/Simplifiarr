@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Simplifiarr.Core.Models;
 using Simplifiarr.Core.Services;
+using Simplifiarr.Core.Utilities;
 
 namespace Simplifiarr.Tests;
 
@@ -625,5 +626,195 @@ public class CrossSeedTests : TempFolderTest
         Assert.AreEqual("Scream.1996.1080p.BluRay.x264-GROUP.mkv", Path.GetFileName(result.TargetPath));
         CollectionAssert.AreEqual(content, File.ReadAllBytes(result.TargetPath!));
         CollectionAssert.AreEqual(content, File.ReadAllBytes(libraryPath));
+    }
+
+    private CrossSeedScanService WithData(string data) =>
+        new(
+            _qbittorrent,
+            _prowlarr,
+            new ReleaseParser(),
+            new FileScannerService(),
+            _catalog,
+            new WholeTorrentCandidateService(new TorrentPieceVerificationService(), _reconstruction),
+            new OneDriveSettings(new DriveProfile { Name = "Test Drive" }),
+            data)
+        {
+            SearchPause = TimeSpan.Zero
+        };
+
+    [TestMethod]
+    public void Searches_name_the_episode_season_or_year_not_just_the_title()
+    {
+        var parser = new ReleaseParser();
+
+        string[] For(string name) => CrossSeedQuery.For(parser.Parse(name), name).ToArray();
+
+        Assert.AreEqual("Grey Tide S01E03", For("Grey.Tide.S01E03.1080p.WEB.H264-GROUP")[0]);
+        Assert.AreEqual("Grey Tide S02", For("Grey Tide S02 1080p WEBRip x265-GROUP")[0]);
+        Assert.AreEqual("Harbour Lights 2019", For("Harbour.Lights.2019.1080p.BluRay.x264-GROUP.mkv")[0]);
+
+        var named = For("www.Example.org    -    Grey Tide S01E07 2160p WEB-DL-GROUP");
+
+        Assert.AreEqual("Grey Tide S01E07 2160p WEB-DL-GROUP", named[^1], "Then the release's own name, without the site in front.");
+    }
+
+    [TestMethod]
+    public async Task The_release_name_is_tried_when_the_episode_search_finds_nothing_of_its_size()
+    {
+        var content = Bytes(1);
+
+        Seeding("Grey.Tide.S01E03.1080p.WEB.H264-GROUP.mkv", content);
+
+        var torrent = TestTorrent.For(content, "Grey Tide S01E03 1080p WEB H264-GROUP.mkv", SecondTracker);
+
+        _prowlarr.Torrents["http://indexer.test/named"] = torrent;
+        _prowlarr.Releases["Grey Tide S01E03"] = [];
+        _prowlarr.Releases["Grey Tide S01E03 1080p WEB H264-GROUP"] =
+        [
+            new ProwlarrSearchResult { Title = "Grey Tide S01E03 1080p WEB H264-GROUP", Indexer = "Test indexer", SizeBytes = content.Length, DownloadUrl = "http://indexer.test/named" }
+        ];
+
+        await _crossSeed.ScanAsync();
+
+        CollectionAssert.AreEqual(
+            new[] { "Grey Tide S01E03", "Grey Tide S01E03 1080p WEB H264-GROUP" },
+            _prowlarr.Asked.Select(asked => asked.Query).ToArray());
+        Assert.HasCount(1, _crossSeed.Matches);
+    }
+
+    [TestMethod]
+    public async Task Only_the_chosen_trackers_are_asked()
+    {
+        var settings = new OneDriveSettings(new DriveProfile { Name = "Test Drive" });
+        settings.Settings.CrossSeedIndexerIds = [7, 9];
+
+        var crossSeed =
+            new CrossSeedScanService(
+                _qbittorrent, _prowlarr, new ReleaseParser(), new FileScannerService(), _catalog,
+                new WholeTorrentCandidateService(new TorrentPieceVerificationService(), _reconstruction), settings);
+
+        Seeding("Harbour.Lights.2019.1080p.BluRay.x264-GROUP.mkv", Bytes(1));
+
+        await crossSeed.ScanAsync();
+
+        CollectionAssert.AreEqual(new[] { 7, 9 }, _prowlarr.Asked[0].IndexerIds!.ToArray());
+    }
+
+    [TestMethod]
+    public async Task A_torrent_with_an_extra_nfo_is_a_match_that_needs_only_that_file()
+    {
+        var content = Bytes(1);
+        var nfo = Bytes(9, 300);
+
+        Seeding("Harbour.Lights.2019.1080p.BluRay.x264-GROUP.mkv", content);
+
+        var torrent =
+            TestTorrent.ForFiles(
+                "Harbour Lights 2019 1080p",
+                SecondTracker,
+                (["Harbour Lights 2019 1080p.mkv"], content),
+                (["Harbour Lights 2019 1080p.nfo"], nfo));
+
+        _prowlarr.Torrents["http://indexer.test/extra"] = torrent;
+        _prowlarr.EveryQuery.Add(new ProwlarrSearchResult { Title = "Harbour Lights 2019 1080p", Indexer = "Test indexer", SizeBytes = content.Length + nfo.Length, DownloadUrl = "http://indexer.test/extra" });
+
+        await _crossSeed.ScanAsync();
+
+        var match = _crossSeed.Matches.Single();
+
+        Assert.IsTrue(match.Match.IsPartialMatch);
+        Assert.AreEqual(nfo.Length, match.Match.MissingBytes);
+
+        await _crossSeed.AddAsync([match]);
+
+        Assert.HasCount(1, _qbittorrent.AddedTo, "Added; the client downloads the .nfo once started.");
+    }
+
+    [TestMethod]
+    public async Task Without_extras_allowed_a_torrent_with_a_file_you_havent_got_is_no_match()
+    {
+        var settings = new OneDriveSettings(new DriveProfile { Name = "Test Drive" });
+        settings.Settings.CrossSeedAllowExtras = false;
+
+        var crossSeed =
+            new CrossSeedScanService(
+                _qbittorrent, _prowlarr, new ReleaseParser(), new FileScannerService(), _catalog,
+                new WholeTorrentCandidateService(new TorrentPieceVerificationService(), _reconstruction), settings);
+
+        var content = Bytes(1);
+
+        Seeding("Harbour.Lights.2019.1080p.BluRay.x264-GROUP.mkv", content);
+
+        _prowlarr.Torrents["http://indexer.test/extra"] =
+            TestTorrent.ForFiles("Harbour Lights 2019 1080p", SecondTracker, (["a.mkv"], content), (["a.nfo"], Bytes(9, 300)));
+        _prowlarr.EveryQuery.Add(new ProwlarrSearchResult { Title = "Harbour Lights 2019 1080p", Indexer = "Test indexer", SizeBytes = content.Length + 300, DownloadUrl = "http://indexer.test/extra" });
+
+        await crossSeed.ScanAsync();
+
+        Assert.IsEmpty(crossSeed.Matches);
+    }
+
+    [TestMethod]
+    public async Task A_search_by_itself_skips_torrents_searched_lately_and_releases_that_didnt_match()
+    {
+        var crossSeed = WithData(Path.Combine(Folder, "data"));
+
+        Seeding("Harbour.Lights.2019.1080p.BluRay.x264-GROUP.mkv", Bytes(1));
+        OnIndexer("Harbour Lights 2019 1080p.mkv", Bytes(2));
+
+        await crossSeed.ScanAsync(automatic: true);
+
+        Assert.AreEqual(1, _prowlarr.Downloads);
+        Assert.IsNotNull(crossSeed.LastAutomaticUtc);
+
+        await crossSeed.ScanAsync(automatic: true);
+
+        Assert.AreEqual(1, _prowlarr.Searches, "Searched lately: skipped.");
+
+        // A full search by hand asks again, but doesn't download what didn't match.
+        await crossSeed.ScanAsync();
+
+        Assert.AreEqual(2, _prowlarr.Searches);
+        Assert.AreEqual(1, _prowlarr.Downloads);
+    }
+
+    [TestMethod]
+    public async Task Matches_are_kept_across_a_restart_and_proven_again_when_added()
+    {
+        var data = Path.Combine(Folder, "data");
+        var content = Bytes(1);
+
+        Seeding("Harbour.Lights.2019.1080p.BluRay.x264-GROUP.mkv", content);
+        OnIndexer("Harbour Lights (2019) 1080p.mkv", content);
+
+        await WithData(data).ScanAsync(automatic: true);
+
+        var restarted = WithData(data);
+        var kept = restarted.Matches.Single();
+
+        Assert.IsTrue(kept.NeedsRecheck);
+
+        var summary = await restarted.AddAsync([kept]);
+
+        Assert.AreEqual(1, summary.AddedToClient);
+        Assert.IsEmpty(WithData(data).Matches, "Added: gone from the list on disk too.");
+    }
+
+    [TestMethod]
+    public async Task A_dismissed_match_isnt_offered_again()
+    {
+        var crossSeed = WithData(Path.Combine(Folder, "data"));
+        var content = Bytes(1);
+
+        Seeding("Harbour.Lights.2019.1080p.BluRay.x264-GROUP.mkv", content);
+        OnIndexer("Harbour Lights (2019) 1080p.mkv", content);
+
+        await crossSeed.ScanAsync();
+
+        crossSeed.Dismiss(crossSeed.Matches);
+
+        await crossSeed.ScanAsync();
+
+        Assert.IsEmpty(crossSeed.Matches);
     }
 }

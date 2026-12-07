@@ -18,7 +18,8 @@ public class ProwlarrClient : IProwlarrClient
 
     public async Task<List<ProwlarrSearchResult>> SearchAsync(
         string query,
-        int? categoryId = null)
+        int? categoryId = null,
+        IReadOnlyCollection<int>? indexerIds = null)
     {
         try
         {
@@ -28,6 +29,11 @@ public class ProwlarrClient : IProwlarrClient
             if (categoryId.HasValue)
             {
                 relativePath += $"&categories={categoryId.Value}";
+            }
+
+            foreach (var id in indexerIds ?? [])
+            {
+                relativePath += $"&indexerIds={id}";
             }
 
             var json =
@@ -70,6 +76,36 @@ public class ProwlarrClient : IProwlarrClient
             return results;
         }
         catch
+        {
+            return [];
+        }
+    }
+
+    public async Task<List<ProwlarrIndexer>> GetIndexersAsync()
+    {
+        try
+        {
+            var json = await SendAsync("/api/v1/indexer");
+
+            if (json is null)
+            {
+                return [];
+            }
+
+            using var document = JsonDocument.Parse(json);
+
+            return document.RootElement
+                .EnumerateArray()
+                .Where(item => string.Equals(GetString(item, "protocol"), "torrent", StringComparison.OrdinalIgnoreCase))
+                .Select(item => new ProwlarrIndexer(
+                    GetInt(item, "id"),
+                    GetString(item, "name"),
+                    !string.Equals(GetString(item, "privacy"), "public", StringComparison.OrdinalIgnoreCase),
+                    item.TryGetProperty("enable", out var enable) && enable.ValueKind == JsonValueKind.True))
+                .OrderBy(indexer => indexer.Name, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or JsonException or InvalidOperationException)
         {
             return [];
         }

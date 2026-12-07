@@ -13,7 +13,14 @@ public interface IProwlarrClient
     /// </summary>
     Task<List<ProwlarrSearchResult>> SearchAsync(
         string query,
-        int? categoryId = null);
+        int? categoryId = null,
+        IReadOnlyCollection<int>? indexerIds = null);
+
+    /// <summary>
+    /// Prowlarr's torrent indexers, so a search can be kept to some of
+    /// them. Empty when Prowlarr can't be reached.
+    /// </summary>
+    Task<List<ProwlarrIndexer>> GetIndexersAsync();
 
     Task<byte[]?> DownloadTorrentAsync(string downloadUrl);
 
@@ -25,6 +32,9 @@ public interface IProwlarrClient
 
     Task<bool> TestConnectionAsync();
 }
+
+/// <summary>One of Prowlarr's indexers. Public ones share torrents with everyone, private ones need an account.</summary>
+public sealed record ProwlarrIndexer(int Id, string Name, bool IsPrivate, bool Enabled);
 
 /// <summary>A .torrent file or a magnet link; exactly one is set.</summary>
 public sealed record ReleaseSource(byte[]? TorrentBytes, string? Magnet);

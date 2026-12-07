@@ -35,9 +35,18 @@ internal sealed class FakeProwlarr : IProwlarrClient
             });
     }
 
-    public Task<List<ProwlarrSearchResult>> SearchAsync(string query, int? categoryId = null)
+    /// <summary>What each search asked for, in order.</summary>
+    public List<(string Query, IReadOnlyCollection<int>? IndexerIds)> Asked { get; } = [];
+
+    public List<ProwlarrIndexer> Indexers { get; } = [];
+
+    public Task<List<ProwlarrIndexer>> GetIndexersAsync() =>
+        Task.FromResult(Indexers.ToList());
+
+    public Task<List<ProwlarrSearchResult>> SearchAsync(string query, int? categoryId = null, IReadOnlyCollection<int>? indexerIds = null)
     {
         Searches++;
+        Asked.Add((query, indexerIds));
 
         BeforeSearch?.Invoke();
 
@@ -67,10 +76,16 @@ internal sealed class FakeProwlarr : IProwlarrClient
                     ? new ReleaseSource(bytes, null)
                     : null);
 
-    public Task<byte[]?> DownloadTorrentAsync(string downloadUrl) =>
-        Torrents.TryGetValue(downloadUrl, out var bytes)
+    public int Downloads { get; private set; }
+
+    public Task<byte[]?> DownloadTorrentAsync(string downloadUrl)
+    {
+        Downloads++;
+
+        return Torrents.TryGetValue(downloadUrl, out var bytes)
             ? Task.FromResult<byte[]?>(bytes)
             : throw new InvalidOperationException("Nothing asked for this release to be downloaded.");
+    }
 
     public Task<bool> TestConnectionAsync() =>
         Task.FromResult(IsReachable);

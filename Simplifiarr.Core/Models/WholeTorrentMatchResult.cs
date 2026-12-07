@@ -10,6 +10,20 @@ public class WholeTorrentMatchResult
 {
     public bool IsFullMatch { get; set; }
 
+    /// <summary>
+    /// Every file proven but a few small ones you haven't got (an .nfo,
+    /// subtitles), which the torrent client downloads once it starts.
+    /// </summary>
+    public bool IsPartialMatch { get; set; }
+
+    public bool IsMatch => IsFullMatch || IsPartialMatch;
+
+    /// <summary>The files a partial match lacks.</summary>
+    public List<TorrentFileEntry> MissingEntries { get; set; } =
+        [];
+
+    public long MissingBytes => MissingEntries.Sum(entry => entry.LengthBytes);
+
     public List<FileEntryMatch> EntryMatches { get; set; } =
         [];
 

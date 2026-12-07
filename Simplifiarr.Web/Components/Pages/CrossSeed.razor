@@ -13,7 +13,7 @@
 <PageTitle>Cross-Seed - Simplifiarr</PageTitle>
 
 <PageHeader Title="Cross-Seed"
-            Subtitle="Finds other torrents of files you already seed, so you can seed the same files on more trackers without downloading anything. A torrent only counts once every piece of it has been checked against your files.">
+            Subtitle="Finds other torrents of files you already seed, so you can seed the same files on more trackers without downloading them again. A torrent only counts once its pieces have been checked against your files.">
     @if (Scanner.IsScanning)
     {
         <button type="button" class="btn btn-secondary" @onclick="Scanner.Stop">
@@ -39,6 +39,116 @@
         Cross-seeding needs both a torrent client and Prowlarr.
         <a href="settings">Set them up in Settings</a>, under Connections.
     </div>
+}
+
+@if (_isSetUp)
+{
+    <details class="panel mb-3">
+        <summary>
+            <strong>Trackers to search</strong>
+            <span class="cell-note ms-1">@TrackersSummary</span>
+        </summary>
+
+        @if (_indexers is null)
+        {
+            <div class="cell-note mt-2">Loading Prowlarr's indexers...</div>
+        }
+        else if (_indexers.Count == 0)
+        {
+            <div class="cell-note mt-2">Prowlarr didn't list any torrent indexers.</div>
+        }
+        else
+        {
+            <div class="d-flex flex-wrap gap-2 mt-2">
+                <button type="button" class="btn btn-secondary btn-sm" disabled="@IsBusy" @onclick="() => SetTrackersAsync(all: true)">All</button>
+                <button type="button" class="btn btn-secondary btn-sm" disabled="@IsBusy" @onclick="() => SetTrackersAsync(all: false)">Private only</button>
+            </div>
+
+            <div class="mt-2">
+                @foreach (var indexer in _indexers)
+                {
+                    <div class="form-check">
+                        <input id="@($"indexer-{indexer.Id}")"
+                               class="form-check-input"
+                               type="checkbox"
+                               checked="@IsChosen(indexer)"
+                               disabled="@(IsBusy || !indexer.Enabled)"
+                               @onchange="e => ToggleTrackerAsync(indexer, e.Value is true)" />
+                        <label class="form-check-label" for="@($"indexer-{indexer.Id}")">
+                            @indexer.Name
+                            @if (!indexer.IsPrivate)
+                            {
+                                <span class="pill ms-1">public</span>
+                            }
+                            @if (!indexer.Enabled)
+                            {
+                                <span class="cell-note ms-1">(off in Prowlarr)</span>
+                            }
+                        </label>
+                    </div>
+                }
+            </div>
+
+            <div class="cell-note mt-2">
+                Public trackers share one torrent across sites, so they rarely give a new one to seed;
+                they're best left out unless you seed there.
+            </div>
+        }
+    </details>
+
+    <details class="panel mb-3">
+        <summary>
+            <strong>Search by itself</strong>
+            <span class="cell-note ms-1">@AutoSummary</span>
+        </summary>
+
+        <div class="mt-2">
+            <label class="detail-label" for="cs-every">Search</label>
+            <select id="cs-every" class="form-select" value="@_settings.CrossSeedEffectiveHours" @onchange="e => SetEveryAsync(e.Value)">
+                <option value="0">Never by itself</option>
+                <option value="6">Every 6 hours</option>
+                <option value="12">Every 12 hours</option>
+                <option value="24">Every day</option>
+                <option value="72">Every 3 days</option>
+                <option value="168">Every week</option>
+            </select>
+        </div>
+
+        <div class="mt-2">
+            <label class="detail-label" for="cs-recent">Skip torrents searched in the last</label>
+            <div class="d-flex gap-2 align-items-center">
+                <input id="cs-recent" class="form-control" style="max-width: 6rem" type="number" min="0" max="365"
+                       value="@_settings.CrossSeedSkipRecentDays" @onchange="e => SetRecentAsync(e.Value)" />
+                <span>days</span>
+            </div>
+            <div class="cell-note">So each run asks about new torrents and ones not looked at for a while, not everything again.</div>
+        </div>
+
+        <div class="form-check mt-2">
+            <input id="cs-auto-add" class="form-check-input" type="checkbox" checked="@_settings.CrossSeedAutoAdd"
+                   @onchange="e => SaveAsync(settings => settings.CrossSeedAutoAdd = e.Value is true)" />
+            <label class="form-check-label" for="cs-auto-add">Add what it proves by themselves</label>
+            <div class="cell-note">
+                Only torrents for a tracker you don't seed them on yet, with every piece proven.
+                They're added to @Client.Name stopped, for you to start.
+            </div>
+        </div>
+
+        <div class="form-check mt-2">
+            <input id="cs-extras" class="form-check-input" type="checkbox" checked="@_settings.CrossSeedAllowExtras"
+                   @onchange="e => SaveAsync(settings => settings.CrossSeedAllowExtras = e.Value is true)" />
+            <label class="form-check-label" for="cs-extras">Allow small extra files</label>
+            <div class="cell-note">
+                A torrent still counts when it has a few small files you haven't got (an .nfo, subtitles, a sample;
+                up to 50 MB in all). @Client.Name downloads just those once you start it. Your media itself must match.
+            </div>
+        </div>
+
+        @if (Scanner.LastAutomaticUtc is { } lastAuto)
+        {
+            <div class="cell-note mt-2">Last searched by itself @lastAuto.ToLocalTime().ToString("g").</div>
+        }
+    </details>
 }
 
 @if (_isSetUp && _torrents is { Count: > 0 })
@@ -113,6 +223,10 @@ else
                 <strong>Add @_pending.Count torrent(s) to @Client.Name?</strong>
                 Your files are hardlinked into <code>@_storagePath</code> under the names each torrent expects,
                 and the torrents are added stopped so you can check them before they start. No file is copied or moved.
+                @if (_pending.Any(match => match.Match.IsPartialMatch))
+                {
+                    <text> Those marked "Needs small files" download just those files once you start them.</text>
+                }
             </Message>
         </BatchConfirmBanner>
     }
@@ -137,6 +251,14 @@ else
                         disabled="@(IsBusy || Addable.Count == 0)"
                         @onclick="() => _pending = Addable">
                     Add all new (@Addable.Count)
+                </button>
+
+                <button type="button"
+                        class="btn btn-outline-secondary btn-sm"
+                        title="Take them off the list. Later searches don't offer them again."
+                        disabled="@(IsBusy || _selection.Count == 0)"
+                        @onclick="DismissSelected">
+                    Dismiss selected
                 </button>
 
                 <button type="button"
@@ -188,6 +310,19 @@ else
                             {
                                 <div class="status-ok">New tracker</div>
                             }
+
+                            @if (match.Match.IsPartialMatch)
+                            {
+                                <div class="status-warn">Needs small files</div>
+                                <div class="cell-note">
+                                    @Extras(match): @SizeFormatter.FormatBytes(match.Match.MissingBytes) downloaded from its tracker once started.
+                                </div>
+                            }
+
+                            @if (match.NeedsRecheck)
+                            {
+                                <div class="cell-note">Found @match.FoundUtc.ToLocalTime().ToString("g"); checked again when added.</div>
+                            }
                         </td>
 
                         <td class="col-num">@SizeFormatter.FormatBytes(match.CandidateMetadata.TotalLengthBytes)</td>
@@ -220,9 +355,18 @@ else
 
                                 <div class="detail-label">Checked</div>
                                 <div>
-                                    @(match.Match.WholeTorrentVerification?.VerifiedPieceCount ?? 0) of
-                                    @(match.Match.WholeTorrentVerification?.TotalPieceCount ?? 0) pieces match,
-                                    across @match.Match.EntryMatches.Count file(s)
+                                    @if (match.Match.WholeTorrentVerification is { } proof)
+                                    {
+                                        <text>@proof.VerifiedPieceCount of @proof.TotalPieceCount pieces match, across @match.Match.EntryMatches.Count file(s)</text>
+                                    }
+                                    else if (match.NeedsRecheck)
+                                    {
+                                        <text>@match.Match.EntryMatches.Count file(s) matched when found; proven again when added</text>
+                                    }
+                                    else
+                                    {
+                                        <text>Every piece inside @match.Match.EntryMatches.Count file(s) matches; @Client.Name checks the rest when it's added</text>
+                                    }
                                 </div>
 
                                 <div class="detail-label">Your file(s)</div>
@@ -290,6 +434,11 @@ else
     private string _storagePath = string.Empty;
     private string? _addMessage;
 
+    private SimplifiarrSettings _settings = new();
+
+    // Null while loading.
+    private List<ProwlarrIndexer>? _indexers;
+
     private bool IsBusy =>
         _isAdding || Scanner.IsScanning;
 
@@ -307,6 +456,7 @@ else
         var settings =
             await SettingsService.GetSettingsAsync();
 
+        _settings = settings;
         _storagePath = settings.CrossSeedTorrentStoragePath;
 
         _isSetUp =
@@ -318,6 +468,8 @@ else
 
         if (_isSetUp)
         {
+            _ = LoadIndexersAsync();
+
             _torrents =
                 (await Client.TryGetTorrentsAsync())?
                     .Where(CrossSeedScanService.IsSearchable)
@@ -445,6 +597,119 @@ else
 
             Load();
         }
+    }
+
+    private async Task LoadIndexersAsync()
+    {
+        var indexers = await Scanner.GetIndexersAsync();
+
+        await InvokeAsync(() =>
+        {
+            _indexers = indexers;
+            StateHasChanged();
+        });
+    }
+
+    private bool IsChosen(ProwlarrIndexer indexer) =>
+        indexer.Enabled &&
+        (_settings.CrossSeedIndexerIds.Count == 0 || _settings.CrossSeedIndexerIds.Contains(indexer.Id));
+
+    private string TrackersSummary =>
+        _settings.CrossSeedIndexerIds.Count == 0
+            ? "all of them"
+            : _indexers is null
+                ? $"{_settings.CrossSeedIndexerIds.Count} chosen"
+                : $"{_indexers.Count(IsChosen)} of {_indexers.Count(indexer => indexer.Enabled)}";
+
+    private string AutoSummary =>
+        _settings.CrossSeedEffectiveHours switch
+        {
+            0 => "off",
+            24 => "every day",
+            72 => "every 3 days",
+            168 => "every week",
+            var hours => $"every {hours} hours"
+        } + (_settings.CrossSeedAutoAdd && _settings.CrossSeedEffectiveHours > 0 ? ", adding by itself" : string.Empty);
+
+    private async Task SaveAsync(Action<SimplifiarrSettings> change)
+    {
+        var settings = await SettingsService.GetSettingsAsync();
+
+        change(settings);
+
+        // The old "after a scan" tick is folded into the timing here.
+        settings.AutoScanCrossSeed = false;
+
+        await SettingsService.SaveSettingsAsync(settings);
+
+        _settings = settings;
+    }
+
+    private Task ToggleTrackerAsync(ProwlarrIndexer indexer, bool chosen) =>
+        SaveAsync(settings =>
+        {
+            var ids =
+                (settings.CrossSeedIndexerIds.Count == 0
+                    ? _indexers!.Where(other => other.Enabled).Select(other => other.Id)
+                    : settings.CrossSeedIndexerIds)
+                .ToHashSet();
+
+            if (chosen)
+            {
+                ids.Add(indexer.Id);
+            }
+            else
+            {
+                ids.Remove(indexer.Id);
+            }
+
+            // Every one ticked is the same as all, and keeps up with new ones.
+            settings.CrossSeedIndexerIds =
+                _indexers!.Where(other => other.Enabled).All(other => ids.Contains(other.Id))
+                    ? []
+                    : ids.Order().ToList();
+        });
+
+    private Task SetTrackersAsync(bool all) =>
+        SaveAsync(settings =>
+            settings.CrossSeedIndexerIds =
+                all ? [] : _indexers!.Where(indexer => indexer.Enabled && indexer.IsPrivate).Select(indexer => indexer.Id).ToList());
+
+    private Task SetEveryAsync(object? value) =>
+        SaveAsync(settings => settings.CrossSeedEveryHours = int.TryParse(value?.ToString(), out var hours) ? Math.Max(0, hours) : 0);
+
+    private Task SetRecentAsync(object? value) =>
+        SaveAsync(settings => settings.CrossSeedSkipRecentDays = int.TryParse(value?.ToString(), out var days) ? Math.Clamp(days, 0, 365) : 7);
+
+    private void DismissSelected()
+    {
+        var chosen = _matches.Where(_selection.IsSelected).ToList();
+
+        Scanner.Dismiss(chosen);
+
+        foreach (var match in chosen)
+        {
+            _selection.Remove(match);
+        }
+
+        _addMessage = $"{chosen.Count} match(es) dismissed.";
+
+        Load();
+    }
+
+    private static string Extras(CrossSeedScanResult match)
+    {
+        var names =
+            match.Match.MissingEntries
+                .Select(entry => entry.PathSegments.LastOrDefault() ?? entry.RelativePath)
+                .ToList();
+
+        return names.Count switch
+        {
+            0 => "A few small files",
+            <= 2 => string.Join(", ", names),
+            _ => $"{names[0]} and {names.Count - 1} more"
+        };
     }
 
     private static string Trackers(CrossSeedScanResult match) =>

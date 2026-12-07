@@ -58,11 +58,22 @@ public interface ICrossSeedScanService
     /// </summary>
     event Action? Changed;
 
+    /// <summary>When it last searched by itself.</summary>
+    DateTime? LastAutomaticUtc { get; }
+
+    /// <summary>Prowlarr's indexers, to choose which a search asks.</summary>
+    Task<List<ProwlarrIndexer>> GetIndexersAsync();
+
     /// <summary>
     /// Does nothing if a scan is already running. With a hash, searches for
     /// that one torrent only and keeps the matches already found for others.
+    /// Automatic: by itself, so it adds to the list, skips torrents searched
+    /// lately and waits a moment between searches.
     /// </summary>
-    Task ScanAsync(string? torrentHash = null);
+    Task ScanAsync(string? torrentHash = null, bool automatic = false);
+
+    /// <summary>Takes matches off the list; the next search doesn't offer them again.</summary>
+    void Dismiss(IReadOnlyCollection<CrossSeedScanResult> matches);
 
     void Stop();
 

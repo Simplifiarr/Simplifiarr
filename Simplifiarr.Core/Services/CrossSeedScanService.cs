@@ -5,10 +5,23 @@ namespace Simplifiarr.Core.Services;
 
 public class CrossSeedScanService : ICrossSeedScanService
 {
-    // Torrents in these states don't have settled files to compare against.
-
     // Per torrent, only the closest-sized releases are worth downloading.
     private const int CandidatesPerTorrent = 20;
+
+    // A release this much bigger or smaller than yours may still hold the
+    // same media: other trackers add or drop an .nfo, subtitles, a sample.
+    private const double SizeBand = 0.02;
+
+    // A file of a season pack this big can be some tracker's one-episode
+    // torrent; smaller ones are extras.
+    private const long EpisodeSizedBytes = 50L * 1024 * 1024;
+
+    // A release that wasn't a match isn't downloaded again for this long.
+    private static readonly TimeSpan RememberRejected = TimeSpan.FromDays(30);
+
+    private const string HistoryFileName = "cross-seed-history.json";
+    private const string FoundFileName = "cross-seed-found.json";
+    private const string FoundFolderName = "cross-seed-found";
 
     private readonly ITorrentClient _client;
     private readonly IProwlarrClient _prowlarr;
@@ -18,12 +31,17 @@ public class CrossSeedScanService : ICrossSeedScanService
     private readonly IWholeTorrentCandidateService _wholeTorrent;
     private readonly ISettingsService _settings;
 
+    // Null keeps everything in memory only (tests).
+    private readonly string? _dataFolder;
+
     private readonly object _sync = new();
 
     private CancellationTokenSource? _cancellation;
 
     private List<CrossSeedScanResult> _matches = [];
     private List<string> _alreadyInClient = [];
+
+    private readonly History _history;
 
     public CrossSeedScanService(
         ITorrentClient client,
@@ -32,7 +50,8 @@ public class CrossSeedScanService : ICrossSeedScanService
         IFileScannerService fileScanner,
         IMediaCatalogService catalog,
         IWholeTorrentCandidateService wholeTorrent,
-        ISettingsService settings)
+        ISettingsService settings,
+        string? dataFolder = null)
     {
         _client = client;
         _prowlarr = prowlarr;
@@ -41,6 +60,10 @@ public class CrossSeedScanService : ICrossSeedScanService
         _catalog = catalog;
         _wholeTorrent = wholeTorrent;
         _settings = settings;
+        _dataFolder = dataFolder;
+
+        _history = (_dataFolder is null ? null : JsonFileStore.Load<History>(Path.Combine(_dataFolder, HistoryFileName))) ?? new History();
+        _matches = LoadFound();
     }
 
     public bool IsScanning { get; private set; }
@@ -50,6 +73,20 @@ public class CrossSeedScanService : ICrossSeedScanService
     public string? LastMessage { get; private set; }
 
     public bool LastSucceeded { get; private set; }
+
+    /// <summary>Waited between searches when searching by itself, to go easy on the indexers.</summary>
+    public TimeSpan SearchPause { get; set; } = TimeSpan.FromSeconds(3);
+
+    public DateTime? LastAutomaticUtc
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _history.LastAutomaticUtc;
+            }
+        }
+    }
 
     public IReadOnlyList<CrossSeedScanResult> Matches
     {
@@ -75,7 +112,10 @@ public class CrossSeedScanService : ICrossSeedScanService
 
     public event Action? Changed;
 
-    public async Task ScanAsync(string? torrentHash = null)
+    public Task<List<ProwlarrIndexer>> GetIndexersAsync() =>
+        _prowlarr.GetIndexersAsync();
+
+    public async Task ScanAsync(string? torrentHash = null, bool automatic = false)
     {
         CancellationToken token;
 
@@ -94,11 +134,21 @@ public class CrossSeedScanService : ICrossSeedScanService
 
             token = _cancellation.Token;
 
-            // One torrent's search adds to what earlier searches found.
-            if (!single)
+            // A full search by hand starts the list again; one torrent's
+            // search, or one by itself, adds to it.
+            if (!single && !automatic)
             {
                 _matches = [];
                 _alreadyInClient = [];
+
+                SaveFound();
+            }
+
+            if (automatic)
+            {
+                _history.LastAutomaticUtc = DateTime.UtcNow;
+
+                SaveHistory();
             }
         }
 
@@ -156,6 +206,8 @@ public class CrossSeedScanService : ICrossSeedScanService
                 return;
             }
 
+            var settings = await _settings.GetSettingsAsync();
+
             var foundBefore = Matches.Count;
             var skippedBefore = AlreadyInClient.Count;
 
@@ -163,6 +215,9 @@ public class CrossSeedScanService : ICrossSeedScanService
                 await ScanTorrentsAsync(
                     allTorrents,
                     chosen is null ? allTorrents : [chosen],
+                    settings,
+                    automatic,
+                    single,
                     token);
 
             var found = Matches.Count - foundBefore;
@@ -174,8 +229,13 @@ public class CrossSeedScanService : ICrossSeedScanService
                         ? $"Search for {chosen.Name} stopped."
                         : $"Search for {chosen.Name} finished. {found} new match(es)."
                     : token.IsCancellationRequested
-                        ? $"Scan stopped after {checkedCount.Done} of {checkedCount.Total} torrent(s). {found} match(es) found so far."
-                        : $"Scan finished. {found} match(es) found across {checkedCount.Total} torrent(s).";
+                        ? $"Search stopped after {checkedCount.Done} of {checkedCount.Total} torrent(s). {found} match(es) found so far."
+                        : $"Search finished. {found} new match(es) across {checkedCount.Total} torrent(s).";
+
+            if (checkedCount.Recent > 0)
+            {
+                message += $" {checkedCount.Recent} torrent(s) searched in the last {settings.CrossSeedSkipRecentDays} day(s) were skipped.";
+            }
 
             if (skipped > 0)
             {
@@ -189,7 +249,7 @@ public class CrossSeedScanService : ICrossSeedScanService
         {
             AppLog.Warn("Cross-seed scan failed.", exception);
 
-            Finish(false, $"The scan failed: {exception.Message}");
+            Finish(false, $"The search failed: {exception.Message}");
         }
     }
 
@@ -215,6 +275,29 @@ public class CrossSeedScanService : ICrossSeedScanService
 
         foreach (var match in matches)
         {
+            if (match.NeedsRecheck)
+            {
+                onProgress?.Invoke($"Checking {match.CandidateResult.Title} again...");
+
+                // Found before a restart: prove it against the same files now.
+                var again =
+                    await _wholeTorrent.EvaluateAsync(
+                        match.CandidateMetadata,
+                        match.Match.EntryMatches.Select(entry => entry.ResolvedPath).ToList(),
+                        _catalog.GetAssets(),
+                        settings.CrossSeedAllowExtras);
+
+                if (!again.IsMatch)
+                {
+                    failedToLink++;
+
+                    continue;
+                }
+
+                match.Match = again;
+                match.NeedsRecheck = false;
+            }
+
             onProgress?.Invoke($"Linking {match.CandidateResult.Title}...");
 
             var result =
@@ -236,6 +319,8 @@ public class CrossSeedScanService : ICrossSeedScanService
             lock (_sync)
             {
                 _matches.Remove(match);
+
+                SaveFound();
             }
 
             onProgress?.Invoke($"Adding {match.CandidateResult.Title} to {_client.Name}...");
@@ -260,21 +345,54 @@ public class CrossSeedScanService : ICrossSeedScanService
         return new CrossSeedAddSummary(linked, failedToLink, added, failedToAdd);
     }
 
-    private async Task<(int Done, int Total)> ScanTorrentsAsync(
+    public void Dismiss(IReadOnlyCollection<CrossSeedScanResult> matches)
+    {
+        lock (_sync)
+        {
+            foreach (var match in matches)
+            {
+                if (_matches.Remove(match))
+                {
+                    // Not offered again by the next search.
+                    _history.Rejected[RejectionKey(match.CandidateResult)] = DateTime.UtcNow;
+                }
+            }
+
+            SaveFound();
+            SaveHistory();
+        }
+
+        Changed?.Invoke();
+    }
+
+    private async Task<(int Done, int Total, int Recent)> ScanTorrentsAsync(
         List<TorrentRecord> allTorrents,
         IReadOnlyCollection<TorrentRecord> toSearch,
+        SimplifiarrSettings settings,
+        bool automatic,
+        bool single,
         CancellationToken token)
     {
-        var torrents =
+        var searchable =
             toSearch
                 .Where(IsSearchable)
                 .ToList();
 
-        // Torrents of the same title are searched once, together.
+        // By itself, a torrent searched lately waits its turn.
+        var recentSince = DateTime.UtcNow.AddDays(-Math.Max(0, settings.CrossSeedSkipRecentDays));
+
+        var torrents =
+            automatic
+                ? searchable.Where(torrent => !SearchedSince(torrent, recentSince)).ToList()
+                : searchable;
+
+        var recent = searchable.Count - torrents.Count;
+
+        // Torrents that would be searched for alike are searched once, together.
         var groups =
             torrents
                 .GroupBy(
-                    torrent => _releaseParser.Parse(torrent.Name).NormalizedTitle,
+                    torrent => string.Join('\n', Queries(torrent)),
                     StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
@@ -290,7 +408,20 @@ public class CrossSeedScanService : ICrossSeedScanService
                 .Where(hash => !string.IsNullOrWhiteSpace(hash))
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
+        // Matches now in the client have been added another way.
+        lock (_sync)
+        {
+            if (_matches.RemoveAll(match => match.CandidateMetadata.InfoHashHex is { } hash && knownHashes.Contains(hash)) > 0)
+            {
+                SaveFound();
+            }
+        }
+
+        var indexerIds =
+            settings.CrossSeedIndexerIds.Count > 0 ? settings.CrossSeedIndexerIds.ToList() : null;
+
         var done = 0;
+        var searches = 0;
 
         foreach (var group in groups)
         {
@@ -299,27 +430,14 @@ public class CrossSeedScanService : ICrossSeedScanService
                 break;
             }
 
-            var releases =
-                await _prowlarr.SearchAsync(group.Key);
+            Report(done, torrents.Count, group.First().Name);
 
             // The files of every torrent of this title are fair sources for
             // any release of it, not just the one whose search found it.
             var ownFiles = new List<string>();
 
-            var toTry =
-                new Dictionary<string, ProwlarrSearchResult>(StringComparer.Ordinal);
-
             foreach (var torrent in group)
             {
-                if (token.IsCancellationRequested)
-                {
-                    break;
-                }
-
-                Report(done, torrents.Count, torrent.Name);
-
-                done++;
-
                 try
                 {
                     // A single-file torrent's content is the file itself,
@@ -338,14 +456,41 @@ public class CrossSeedScanService : ICrossSeedScanService
                     // The library and the title's other torrents may still
                     // supply the files.
                 }
+            }
 
-                // Only a release of the same total size (exact or within
-                // 1%) can be the same files.
-                foreach (var release in ProwlarrCandidateRanker
-                             .FilterSameContentCandidates(releases, torrent.SizeBytes)
-                             .Take(CandidatesPerTorrent))
+            var sizes = WorthTrying(group.ToList(), ownFiles);
+
+            var toTry =
+                new Dictionary<string, ProwlarrSearchResult>(StringComparer.Ordinal);
+
+            var queries = group.Key.Split('\n');
+
+            foreach (var query in queries)
+            {
+                if (token.IsCancellationRequested)
                 {
-                    toTry[release.DownloadUrl] = release;
+                    break;
+                }
+
+                if (automatic && searches > 0 && SearchPause > TimeSpan.Zero)
+                {
+                    await Task.Delay(SearchPause, token).ContinueWith(_ => { }, TaskScheduler.Default);
+                }
+
+                searches++;
+
+                var releases =
+                    await _prowlarr.SearchAsync(query, null, indexerIds);
+
+                foreach (var release in SameContent(releases, sizes).Take(CandidatesPerTorrent * group.Count()))
+                {
+                    toTry.TryAdd(release.DownloadUrl, release);
+                }
+
+                // The next query is only for when this one found nothing.
+                if (toTry.Count > 0)
+                {
+                    break;
                 }
             }
 
@@ -357,30 +502,117 @@ public class CrossSeedScanService : ICrossSeedScanService
                 }
 
                 await TryReleaseAsync(
-                    group.Key,
+                    queries[0],
                     release,
                     ownFiles,
                     catalogAssets,
                     allTorrents,
-                    knownHashes);
+                    knownHashes,
+                    settings.CrossSeedAllowExtras,
+                    remembering: !single);
             }
+
+            if (!token.IsCancellationRequested)
+            {
+                lock (_sync)
+                {
+                    foreach (var torrent in group)
+                    {
+                        _history.Searched[torrent.TorrentHash] = DateTime.UtcNow;
+                    }
+
+                    SaveHistory();
+                }
+            }
+
+            done += group.Count();
         }
 
-        return (done, torrents.Count);
+        return (done, torrents.Count, recent);
     }
 
+    private IReadOnlyList<string> Queries(TorrentRecord torrent) =>
+        CrossSeedQuery.For(_releaseParser.Parse(torrent.Name), torrent.Name);
+
+    private bool SearchedSince(TorrentRecord torrent, DateTime since)
+    {
+        lock (_sync)
+        {
+            return _history.Searched.TryGetValue(torrent.TorrentHash, out var at) && at >= since;
+        }
+    }
+
+    /// <summary>
+    /// The sizes a release of the same files can have: each torrent's whole
+    /// size, and for a season pack each episode-sized file, since another
+    /// tracker may have that episode on its own.
+    /// </summary>
+    private static List<long> WorthTrying(List<TorrentRecord> torrents, List<string> ownFiles)
+    {
+        var sizes = torrents.Select(torrent => torrent.SizeBytes).Where(size => size > 0).ToList();
+
+        var files =
+            ownFiles
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Select(path =>
+                {
+                    try
+                    {
+                        return new FileInfo(path).Length;
+                    }
+                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+                    {
+                        return 0;
+                    }
+                })
+                .Where(size => size >= EpisodeSizedBytes)
+                .ToList();
+
+        if (files.Count > 1)
+        {
+            sizes.AddRange(files);
+        }
+
+        return sizes.Distinct().ToList();
+    }
+
+    /// <summary>Releases within <see cref="SizeBand"/> of any of the sizes, closest first.</summary>
+    public static IEnumerable<ProwlarrSearchResult> SameContent(IEnumerable<ProwlarrSearchResult> releases, IReadOnlyCollection<long> sizes) =>
+        releases
+            .Select(release => (Release: release, Off: sizes.Count == 0 ? long.MaxValue : sizes.Min(size => Math.Abs(release.SizeBytes - size)), Size: release.SizeBytes))
+            .Where(item => sizes.Any(size => Math.Abs(item.Size - size) <= (long)(size * SizeBand)))
+            .OrderBy(item => item.Off)
+            .ThenByDescending(item => item.Release.Seeders)
+            .Select(item => item.Release);
+
+    private static string RejectionKey(ProwlarrSearchResult release) =>
+        $"{release.Indexer}|{release.Title}|{release.SizeBytes}";
+
     private async Task TryReleaseAsync(
-        string searchedTitle,
+        string searchedFor,
         ProwlarrSearchResult release,
         List<string> ownFiles,
         IReadOnlyCollection<MediaAsset> catalogAssets,
         List<TorrentRecord> allTorrents,
-        HashSet<string> knownHashes)
+        HashSet<string> knownHashes,
+        bool allowExtras,
+        bool remembering)
     {
-        // Already found by an earlier search: nothing new to prove.
+        var key = RejectionKey(release);
+
         lock (_sync)
         {
-            if (_matches.Any(existing => existing.CandidateResult.DownloadUrl == release.DownloadUrl))
+            // Already found by an earlier search: nothing new to prove.
+            if (_matches.Any(existing => existing.CandidateResult.DownloadUrl == release.DownloadUrl ||
+                                         RejectionKey(existing.CandidateResult) == key))
+            {
+                return;
+            }
+
+            // Downloaded lately and it wasn't a match: don't ask the indexer again.
+            if (remembering &&
+                _history.Rejected.TryGetValue(key, out var at) &&
+                DateTime.UtcNow - at < RememberRejected)
             {
                 return;
             }
@@ -394,6 +626,7 @@ public class CrossSeedScanService : ICrossSeedScanService
 
         if (bytes is null || metadata is null)
         {
+            // Not remembered: the indexer may only have been busy.
             return;
         }
 
@@ -403,16 +636,23 @@ public class CrossSeedScanService : ICrossSeedScanService
             lock (_sync)
             {
                 _alreadyInClient.Add($"{release.Title} ({release.Indexer})");
+
+                Reject(key);
             }
 
             return;
         }
 
         var match =
-            await _wholeTorrent.EvaluateAsync(metadata, ownFiles, catalogAssets);
+            await _wholeTorrent.EvaluateAsync(metadata, ownFiles, catalogAssets, allowExtras);
 
-        if (!match.IsFullMatch)
+        if (!match.IsMatch)
         {
+            lock (_sync)
+            {
+                Reject(key);
+            }
+
             return;
         }
 
@@ -437,7 +677,7 @@ public class CrossSeedScanService : ICrossSeedScanService
             _matches.Add(
                 new CrossSeedScanResult
                 {
-                    SourceQueryTitle = searchedTitle,
+                    SourceQueryTitle = searchedFor,
                     CandidateResult = release,
                     CandidateMetadata = metadata,
                     CandidateTorrentBytes = bytes,
@@ -450,6 +690,8 @@ public class CrossSeedScanService : ICrossSeedScanService
                                 releaseTrackers.Contains(domain))
                             .ToList()
                 });
+
+            SaveFound();
         }
 
         if (Progress is { } progress)
@@ -458,6 +700,20 @@ public class CrossSeedScanService : ICrossSeedScanService
         }
 
         Changed?.Invoke();
+    }
+
+    // Under _sync.
+    private void Reject(string key)
+    {
+        _history.Rejected[key] = DateTime.UtcNow;
+
+        // Old ones go, so the file doesn't grow for ever.
+        foreach (var old in _history.Rejected.Where(pair => DateTime.UtcNow - pair.Value >= RememberRejected).Select(pair => pair.Key).ToList())
+        {
+            _history.Rejected.Remove(old);
+        }
+
+        SaveHistory();
     }
 
     private void Report(
@@ -488,6 +744,88 @@ public class CrossSeedScanService : ICrossSeedScanService
         LastMessage = message;
 
         Changed?.Invoke();
+    }
+
+    // Under _sync.
+    private void SaveHistory()
+    {
+        if (_dataFolder is not null)
+        {
+            JsonFileStore.Save(Path.Combine(_dataFolder, HistoryFileName), _history);
+        }
+    }
+
+    // Under _sync. Each match's .torrent is kept beside the list.
+    private void SaveFound()
+    {
+        if (_dataFolder is null)
+        {
+            return;
+        }
+
+        var folder = Path.Combine(_dataFolder, FoundFolderName);
+
+        try
+        {
+            Directory.CreateDirectory(folder);
+
+            var kept = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var match in _matches)
+            {
+                var file = Path.Combine(folder, Found.FileFor(match));
+
+                kept.Add(file);
+
+                if (!File.Exists(file))
+                {
+                    File.WriteAllBytes(file, match.CandidateTorrentBytes);
+                }
+            }
+
+            foreach (var file in Directory.EnumerateFiles(folder, "*.torrent").Where(file => !kept.Contains(file)).ToList())
+            {
+                File.Delete(file);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            AppLog.Warn("Couldn't save the cross-seed matches.", exception);
+        }
+
+        JsonFileStore.Save(Path.Combine(_dataFolder, FoundFileName), _matches.Select(Found.From).ToList());
+    }
+
+    private List<CrossSeedScanResult> LoadFound()
+    {
+        if (_dataFolder is null)
+        {
+            return [];
+        }
+
+        var folder = Path.Combine(_dataFolder, FoundFolderName);
+        var found = JsonFileStore.Load<List<Found>>(Path.Combine(_dataFolder, FoundFileName)) ?? [];
+
+        var matches = new List<CrossSeedScanResult>();
+
+        foreach (var entry in found)
+        {
+            try
+            {
+                var bytes = File.ReadAllBytes(Path.Combine(folder, entry.TorrentFile));
+
+                if (BencodeTorrentReader.TryParse(bytes) is { } metadata)
+                {
+                    matches.Add(entry.ToResult(bytes, metadata));
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // Its .torrent has gone: so has the match.
+            }
+        }
+
+        return matches;
     }
 
     /// <summary>Its files are on disk and the client isn't busy with it.</summary>
@@ -567,5 +905,79 @@ public class CrossSeedScanService : ICrossSeedScanService
         return labels.Length <= 2
             ? uri.Host
             : string.Join('.', labels[^2..]);
+    }
+
+    /// <summary>What has been searched, what wasn't a match, when it last ran by itself.</summary>
+    private sealed class History
+    {
+        /// <summary>Torrent hash -> when it was last searched for.</summary>
+        public Dictionary<string, DateTime> Searched { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Indexer, title and size -> when it was downloaded and wasn't a match.</summary>
+        public Dictionary<string, DateTime> Rejected { get; set; } = new(StringComparer.Ordinal);
+
+        public DateTime? LastAutomaticUtc { get; set; }
+    }
+
+    /// <summary>A match as kept on disk; its .torrent is a file of its own.</summary>
+    private sealed class Found
+    {
+        public string TorrentFile { get; set; } = string.Empty;
+
+        public string SearchedFor { get; set; } = string.Empty;
+
+        public ProwlarrSearchResult Release { get; set; } = new();
+
+        public List<string> Paths { get; set; } = [];
+
+        public bool Partial { get; set; }
+
+        public List<TorrentRecord> Seeding { get; set; } = [];
+
+        public List<TorrentRecord> SameTracker { get; set; } = [];
+
+        public DateTime FoundUtc { get; set; }
+
+        public static string FileFor(CrossSeedScanResult match) =>
+            (match.CandidateMetadata.InfoHashHex ?? Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(match.CandidateTorrentBytes))) + ".torrent";
+
+        public static Found From(CrossSeedScanResult match) =>
+            new()
+            {
+                TorrentFile = FileFor(match),
+                SearchedFor = match.SourceQueryTitle,
+                Release = match.CandidateResult,
+                Paths = match.Match.EntryMatches.Select(entry => entry.ResolvedPath).ToList(),
+                Partial = match.Match.IsPartialMatch,
+                Seeding = match.SeedingTorrents,
+                SameTracker = match.SameTrackerTorrents,
+                FoundUtc = match.FoundUtc
+            };
+
+        public CrossSeedScanResult ToResult(byte[] bytes, TorrentMetadata metadata) =>
+            new()
+            {
+                SourceQueryTitle = SearchedFor,
+                CandidateResult = Release,
+                CandidateMetadata = metadata,
+                CandidateTorrentBytes = bytes,
+                Match = new WholeTorrentMatchResult
+                {
+                    IsPartialMatch = Partial,
+                    IsFullMatch = !Partial,
+                    EntryMatches = Paths.Select(path => new FileEntryMatch { ResolvedPath = path }).ToList(),
+                    MissingEntries = Partial ? Missing(metadata, Paths) : []
+                },
+                SeedingTorrents = Seeding,
+                SameTrackerTorrents = SameTracker,
+                NeedsRecheck = true,
+                FoundUtc = FoundUtc
+            };
+
+        // Roughly: the files that weren't linked. Only shown; adding proves it again.
+        private static List<TorrentFileEntry> Missing(TorrentMetadata metadata, List<string> paths) =>
+            metadata.Files.Count <= paths.Count
+                ? []
+                : metadata.Files.Where(WholeTorrentCandidateService.IsSmallExtra).Take(metadata.Files.Count - paths.Count).ToList();
     }
 }

@@ -29,7 +29,8 @@ public class WholeTorrentCandidateService : IWholeTorrentCandidateService
     public async Task<WholeTorrentMatchResult> EvaluateAsync(
         TorrentMetadata candidateTorrent,
         IReadOnlyCollection<string> primarySourceFilePaths,
-        IReadOnlyCollection<MediaAsset> fallbackCatalogAssets)
+        IReadOnlyCollection<MediaAsset> fallbackCatalogAssets,
+        bool allowExtras = false)
     {
         if (candidateTorrent.IsSingleFile)
         {
@@ -57,8 +58,13 @@ public class WholeTorrentCandidateService : IWholeTorrentCandidateService
         }
 
         var matches = new List<FileEntryMatch>();
+        var missing = new List<TorrentFileEntry>();
 
-        foreach (var entry in candidateTorrent.Files.Where(entry => entry.LengthBytes > 0))
+        // The big files first: when one of them isn't there, the rest
+        // needn't be hashed.
+        foreach (var entry in candidateTorrent.Files
+                     .Where(entry => entry.LengthBytes > 0)
+                     .OrderByDescending(entry => entry.LengthBytes))
         {
             var resolved =
                 await ResolveFileEntryAsync(
@@ -69,6 +75,15 @@ public class WholeTorrentCandidateService : IWholeTorrentCandidateService
 
             if (resolved is null)
             {
+                if (allowExtras &&
+                    IsSmallExtra(entry) &&
+                    missing.Sum(other => other.LengthBytes) + entry.LengthBytes <= MostExtraBytes)
+                {
+                    missing.Add(entry);
+
+                    continue;
+                }
+
                 return new WholeTorrentMatchResult
                 {
                     IsFullMatch = false,
@@ -78,6 +93,20 @@ public class WholeTorrentCandidateService : IWholeTorrentCandidateService
             }
 
             matches.Add(resolved);
+        }
+
+        matches = matches.OrderBy(match => match.FileEntry!.StreamOffsetBytes).ToList();
+
+        if (missing.Count > 0 && matches.Count > 0)
+        {
+            // The pieces it shares with the missing files can't be checked
+            // here: the client rechecks every piece when it's added.
+            return new WholeTorrentMatchResult
+            {
+                IsPartialMatch = true,
+                EntryMatches = matches,
+                MissingEntries = missing.OrderBy(entry => entry.StreamOffsetBytes).ToList()
+            };
         }
 
         if (matches.Count == 0)
@@ -122,7 +151,7 @@ public class WholeTorrentCandidateService : IWholeTorrentCandidateService
         byte[] candidateTorrentBytes,
         string outputRoot)
     {
-        if (!match.IsFullMatch)
+        if (!match.IsMatch)
         {
             return new WholeTorrentReconstructionResult
             {
@@ -217,6 +246,35 @@ public class WholeTorrentCandidateService : IWholeTorrentCandidateService
             TorrentFilePath = torrentFilePath,
             OutputRoot = outputRoot
         };
+    }
+
+    /// <summary>What a partial match may lack in all: a few small files, never the media.</summary>
+    public const long MostExtraBytes = 50L * 1024 * 1024;
+
+    private static readonly HashSet<string> ExtraExtensions =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            ".nfo", ".txt", ".sfv", ".md5", ".srt", ".sub", ".idx", ".ass", ".ssa", ".vtt",
+            ".jpg", ".jpeg", ".png", ".gif", ".webp", ".url", ".html", ".htm", ".pdf", ".cue", ".log", ".m3u", ".m3u8"
+        };
+
+    /// <summary>
+    /// A file a release adds around the media: notes, subtitles, pictures,
+    /// a sample. Never a video or audio file of the release itself.
+    /// </summary>
+    public static bool IsSmallExtra(TorrentFileEntry entry)
+    {
+        if (entry.LengthBytes > MostExtraBytes)
+        {
+            return false;
+        }
+
+        var name = entry.PathSegments.LastOrDefault() ?? string.Empty;
+
+        return ExtraExtensions.Contains(Path.GetExtension(name)) ||
+               entry.PathSegments.Any(segment =>
+                   segment.Contains("sample", StringComparison.OrdinalIgnoreCase) ||
+                   segment.Equals("Subs", StringComparison.OrdinalIgnoreCase));
     }
 
     private async Task<FileEntryMatch?> ResolveFileEntryAsync(

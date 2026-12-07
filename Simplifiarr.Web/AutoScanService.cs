@@ -60,6 +60,7 @@ public sealed class AutoScanService : BackgroundService
                 try
                 {
                     await RunIfDueAsync(stoppingToken);
+                    await SearchCrossSeedsIfDueAsync(stoppingToken);
                     await SearchSizeReductionIfDueAsync(stoppingToken);
                 }
                 catch (Exception exception) when (exception is not OperationCanceledException)
@@ -105,14 +106,6 @@ public sealed class AutoScanService : BackgroundService
 
         await _scans.WhenIdleAsync().WaitAsync(stoppingToken);
 
-        if (settings.AutoScanCrossSeed &&
-            !string.IsNullOrWhiteSpace(settings.ProwlarrApiKey))
-        {
-            AppLog.Info("Automatic cross-seed search started.");
-
-            await _crossSeed.ScanAsync().WaitAsync(stoppingToken);
-        }
-
         await MoveOffFullDrivesAsync();
     }
 
@@ -141,6 +134,46 @@ public sealed class AutoScanService : BackgroundService
         AppLog.Info($"Storage: queued {suggestions.Count} automatic move(s) off full drives.");
 
         _mover.Enqueue(suggestions.Select(suggestion => new StorageMoveRequest(suggestion.Title, suggestion.ToLibraryPath)));
+    }
+
+    /// <summary>
+    /// Searches for cross-seeds every few hours, as set on the Cross-Seed
+    /// page, skipping torrents searched lately. With "Add by themselves"
+    /// ticked, fully proven matches for a new tracker are added, stopped.
+    /// </summary>
+    private async Task SearchCrossSeedsIfDueAsync(CancellationToken stoppingToken)
+    {
+        var settings = await _settings.GetSettingsAsync();
+        var hours = settings.CrossSeedEffectiveHours;
+
+        if (hours <= 0 ||
+            string.IsNullOrWhiteSpace(settings.ProwlarrApiKey) ||
+            _scans.Progress.IsRunning || _crossSeed.IsScanning || _sizeReduction.IsSearching ||
+            _crossSeed.LastAutomaticUtc is { } last && DateTime.UtcNow - last < TimeSpan.FromHours(hours))
+        {
+            return;
+        }
+
+        AppLog.Info("Automatic cross-seed search started.");
+
+        await _crossSeed.ScanAsync(automatic: true).WaitAsync(stoppingToken);
+
+        if (!settings.CrossSeedAutoAdd)
+        {
+            return;
+        }
+
+        var ready =
+            _crossSeed.Matches
+                .Where(match => match.Match.IsFullMatch && !match.IsAlreadySeededOnSameTracker && !match.NeedsRecheck)
+                .ToList();
+
+        if (ready.Count > 0)
+        {
+            var summary = await _crossSeed.AddAsync(ready);
+
+            AppLog.Info($"Cross-seed: added {summary.AddedToClient} proven match(es) by themselves, stopped.");
+        }
     }
 
     /// <summary>

@@ -128,7 +128,8 @@ builder.Services.AddSingleton<IArrNamingService, ArrNamingService>();
 builder.Services.AddSingleton<ITorrentPieceVerificationService, TorrentPieceVerificationService>();
 builder.Services.AddSingleton<ITorrentReconstructionService, TorrentReconstructionService>();
 builder.Services.AddSingleton<IWholeTorrentCandidateService, WholeTorrentCandidateService>();
-builder.Services.AddSingleton<ICrossSeedScanService, CrossSeedScanService>();
+builder.Services.AddSingleton<ICrossSeedScanService>(services =>
+    ActivatorUtilities.CreateInstance<CrossSeedScanService>(services, AppPaths.DataDirectory));
 builder.Services.AddSingleton<IScanStepProvider,DefaultScanStepProvider>();
 builder.Services.AddSingleton<IScanCoordinator, ScanCoordinator>();
 builder.Services.AddHostedService<Simplifiarr.Web.AutoScanService>();

@@ -973,15 +973,8 @@ else
 
                 @if (_settings.AutoScan != AutoScanMode.Off)
                 {
-                    <div class="form-check mt-3">
-                        <input id="auto-cross-seed" class="form-check-input" type="checkbox" @bind="_settings.AutoScanCrossSeed" />
-                        <label class="form-check-label" for="auto-cross-seed">
-                            Then search for cross-seeds
-                        </label>
-                        <div class="cell-note">
-                            Asks your indexers through Prowlarr about every torrent you seed, which can take a while.
-                            Matches wait on the Cross-Seed page; nothing is added to your torrent client without you.
-                        </div>
+                    <div class="cell-note mt-3">
+                        Cross-seed searches have their own timing now, on the <a href="cross-seed">Cross-Seed</a> page.
                     </div>
                 }
 

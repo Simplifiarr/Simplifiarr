@@ -106,6 +106,17 @@ else
                         @(open ? "Hide " : "Show ")@(block.Children.Count > 0 ? "albums" : isMusic ? "songs" : "episodes")
                     </button>
 
+                    @if (Deferrable(block) is { Count: > 0 } deferrable)
+                    {
+                        <button type="button"
+                                class="btn btn-outline-secondary btn-sm"
+                                title="Put every @(isMusic ? "song" : "episode") here that a torrent is still seeding aside until it's done. Each comes back by itself after that; undo any of them below."
+                                disabled="@Busy"
+                                @onclick="() => DeferAllAsync(block)">
+                            Defer all seeding (@deferrable.Count)
+                        </button>
+                    }
+
                     @if (block.Folders.Count > 1)
                     {
                         if (confirmingApart)
@@ -609,6 +620,35 @@ else
         Copies.Defer(group);
         _confirmPath = null;
         _status = $"\"{group.DisplayTitle}\" waits until it's done seeding ({left}). It's under Waiting for seeding at the bottom.";
+
+        await OnChanged.InvokeAsync();
+    }
+
+    /// <summary>The block's titles, its albums' too, that a torrent still seeds.</summary>
+    private List<CopyVersionGroup> Deferrable(Block block) =>
+        block.Groups
+            .Concat(block.Children.SelectMany(child => child.Groups))
+            .Where(group => CanDefer(group) && !Copies.IsDeferred(group))
+            .ToList();
+
+    private async Task DeferAllAsync(Block block)
+    {
+        if (Busy)
+        {
+            return;
+        }
+
+        var groups = Deferrable(block);
+
+        foreach (var group in groups)
+        {
+            Copies.Defer(group);
+        }
+
+        var what = block.Type == MediaType.Music ? "song" : "episode";
+
+        _confirmPath = null;
+        _status = $"\"{block.Title}\": {Count(groups.Count, what)} {(groups.Count == 1 ? "waits" : "wait")} until done seeding. They're under Waiting for seeding at the bottom.";
 
         await OnChanged.InvokeAsync();
     }

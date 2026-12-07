@@ -49,4 +49,12 @@ public class CrossSeedScanResult
 
     public bool IsAlreadySeededOnSameTracker =>
         SameTrackerTorrents.Count > 0;
+
+    /// <summary>
+    /// Found by an earlier run and kept across a restart: its files are
+    /// proven again when it's added, since they may have changed since.
+    /// </summary>
+    public bool NeedsRecheck { get; set; }
+
+    public DateTime FoundUtc { get; set; } = DateTime.UtcNow;
 }

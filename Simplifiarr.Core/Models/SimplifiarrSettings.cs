@@ -299,6 +299,31 @@ public class SimplifiarrSettings
     /// </summary>
     public bool AutoScanCrossSeed { get; set; }
 
+    /// <summary>Prowlarr indexers cross-seed searches ask. Empty means all of them.</summary>
+    public List<int> CrossSeedIndexerIds { get; set; } = [];
+
+    /// <summary>
+    /// How often cross-seeds are searched for by themselves, in hours; 0 is
+    /// never. With <see cref="AutoScanCrossSeed"/> from before, a day.
+    /// </summary>
+    public int CrossSeedEveryHours { get; set; }
+
+    /// <summary>A search by itself skips torrents searched within this many days.</summary>
+    public int CrossSeedSkipRecentDays { get; set; } = 7;
+
+    /// <summary>
+    /// A torrent still counts when it has small files you haven't got (an
+    /// .nfo, subtitles): they're downloaded from its tracker once it starts.
+    /// </summary>
+    public bool CrossSeedAllowExtras { get; set; } = true;
+
+    /// <summary>A search by itself adds what it proves for a new tracker, stopped.</summary>
+    public bool CrossSeedAutoAdd { get; set; }
+
+    [JsonIgnore]
+    public int CrossSeedEffectiveHours =>
+        CrossSeedEveryHours > 0 ? CrossSeedEveryHours : AutoScanCrossSeed ? 24 : 0;
+
     /// <summary>
     /// A protected drive starts moving titles off above this used
     /// percentage, unless the drive has its own.
