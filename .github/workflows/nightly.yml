@@ -2,10 +2,14 @@
 # picks Nightly on the Updates page. It's one release, replaced each time:
 # the tag "nightly" always points at the newest build.
 #
-# Its version is the next minor version after the newest release, plus the
-# run number: after v1.3.1 come 1.4.0-nightly.41, 1.4.0-nightly.42, ...
-# Each is newer than the one before and older than 1.4.0 itself, so when
-# 1.4.0 is released, nightly installs are offered it too.
+# Its version is the next minor version after the newest release, plus how
+# many commits main has had since that minor release: after v1.5.0 come
+# 1.6.0-nightly.1, 1.6.0-nightly.2, ... A patch release (v1.5.1) between
+# them doesn't start the count again. Each is newer than the one before and
+# older than 1.6.0 itself, so when 1.6.0 is released, nightly installs are
+# offered it too. Before v1.5.0 the number was the workflow's run number,
+# which never reset; it's kept until then, as counting from 1 again
+# mid-way would look older than the nightly already installed.
 
 name: Nightly
 
@@ -41,7 +45,11 @@ jobs:
         run: |
           $stable = git tag -l 'v*' --sort=-v:refname | Where-Object { $_ -match '^v\d+\.\d+\.\d+$' } | Select-Object -First 1
           $parts = if ($stable) { $stable.TrimStart('v').Split('.') } else { @('0', '0', '0') }
-          $version = "$($parts[0]).$([int]$parts[1] + 1).0-nightly.$env:GITHUB_RUN_NUMBER"
+          # Counted from the minor release (v1.6.0), not a patch after it (v1.6.1):
+          # starting again at 1 after a patch would look older than the nightly installed.
+          $minor = "v$($parts[0]).$($parts[1]).0"
+          $build = if ($stable -and [version]$stable.TrimStart('v') -ge [version]'1.5.0') { [math]::Max(1, [int](git rev-list --count "$minor..HEAD")) } else { $env:GITHUB_RUN_NUMBER }
+          $version = "$($parts[0]).$([int]$parts[1] + 1).0-nightly.$build"
           "version=$version" >> $env:GITHUB_OUTPUT
           "number=$($version.Split('-')[0])" >> $env:GITHUB_OUTPUT
           "stable=$stable" >> $env:GITHUB_OUTPUT
