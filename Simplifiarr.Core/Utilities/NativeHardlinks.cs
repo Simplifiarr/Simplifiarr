@@ -119,7 +119,45 @@ public static class NativeHardlinks
 
         var error = Marshal.GetLastWin32Error();
 
+        // "Incorrect function": the drive's file system has no hardlinks at all.
+        if (error == 1 && WhyNoHardlinks(newLinkPath) is { } why)
+        {
+            return why;
+        }
+
         return $"{new Win32Exception(error).Message} (Windows error {error})";
+    }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string?> FormatNotes =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Why the drive <paramref name="path"/> is on can't hold hardlinks
+    /// (exFAT, FAT32: only NTFS and ReFS can), or null when it can or it
+    /// can't be told. Remembered per drive while the app runs.
+    /// </summary>
+    public static string? WhyNoHardlinks(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || Path.GetPathRoot(Path.GetFullPath(path)) is not { Length: > 0 } root)
+        {
+            return null;
+        }
+
+        return FormatNotes.GetOrAdd(root, drive =>
+        {
+            try
+            {
+                var format = new DriveInfo(drive).DriveFormat;
+
+                return format.Equals("NTFS", StringComparison.OrdinalIgnoreCase) || format.Equals("ReFS", StringComparison.OrdinalIgnoreCase)
+                    ? null
+                    : $"{drive} is formatted {format}, which can't hold hardlinks (only NTFS and ReFS can)";
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                return null;
+            }
+        });
     }
 
     /// <summary>

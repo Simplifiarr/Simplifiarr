@@ -83,14 +83,22 @@ public class PromotionPlanService
                 identity,
                 false);
 
+        // Linking needs a drive that can hold hardlinks (not exFAT or FAT32).
+        var noLinks =
+            action.ActionType == MediaActionType.Promote
+                ? Utilities.NativeHardlinks.WhyNoHardlinks(target.TargetFilePath)
+                : null;
+
         return new PromotionPlan
         {
             SourcePath = sourcePath,
             TargetDirectory = target.TargetDirectory,
             TargetFilePath = target.TargetFilePath,
             CanPromote =
-                action.ActionType == MediaActionType.Promote,
-            Reason = existingAsset is null ? action.Reason : $"Catalog match: {existingAsset.Title}"
+                action.ActionType == MediaActionType.Promote && noLinks is null,
+            Reason =
+                noLinks is not null ? $"{noLinks}, so it can't be linked into the library there."
+                : existingAsset is null ? action.Reason : $"Catalog match: {existingAsset.Title}"
         };
     }
 }

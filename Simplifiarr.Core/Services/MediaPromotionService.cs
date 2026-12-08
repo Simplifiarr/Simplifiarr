@@ -325,7 +325,10 @@ public class MediaPromotionService
             return null;
         }
 
-        var reason = definition.DescribeNewItem(metadata);
+        // Linking needs a drive that can hold hardlinks (not exFAT or FAT32).
+        var noLinks = Utilities.NativeHardlinks.WhyNoHardlinks(target.TargetFilePath);
+        var canLink = noLinks is null;
+        var reason = noLinks is null ? definition.DescribeNewItem(metadata) : $"{noLinks}, so it can't be linked into the library there.";
 
         return new MediaPromotionCandidate
         {
@@ -345,10 +348,10 @@ public class MediaPromotionService
                 SourcePath = file.FullPath,
                 TargetDirectory = target.TargetDirectory,
                 TargetFilePath = target.TargetFilePath,
-                CanPromote = true,
+                CanPromote = canLink,
                 Reason = reason
             },
-            CanPromote = true,
+            CanPromote = canLink,
             Reason = reason
         };
     }

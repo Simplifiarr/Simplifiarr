@@ -345,6 +345,14 @@ public class SeedingStorageMoveTests : TempFolderTest
     }
 
     [TestMethod]
+    public void A_drive_that_holds_hardlinks_has_nothing_against_it()
+    {
+        // The tests' own drive links fine (they make hardlinks above), so it can hold them.
+        Assert.IsNull(NativeHardlinks.WhyNoHardlinks(Folder));
+        Assert.IsNull(NativeHardlinks.WhyNoHardlinks(string.Empty), "Can't be told: nothing is blocked.");
+    }
+
+    [TestMethod]
     public void Only_a_seeding_movie_or_show_can_move_with_its_torrent()
     {
         Assert.IsTrue(new StorageTitle { Kind = StorageKinds.Movies, SeedingBytes = 5 }.CanMoveWithTorrents);

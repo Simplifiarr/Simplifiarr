@@ -75,6 +75,12 @@ public partial class StorageMoveService
             return Fail(request, $"{target} already exists and isn't empty, so nothing was moved.");
         }
 
+        // The library there is made of hardlinks to the moved torrent: a drive that can't hold them would be found out only after the torrent moved.
+        if (NativeHardlinks.WhyNoHardlinks(target) is { } noLinks)
+        {
+            return Fail(request, $"{noLinks}, so its library can't share the torrent's files. Nothing was moved.");
+        }
+
         var torrents = await _client.TryGetTorrentsAsync();
 
         if (torrents is null)

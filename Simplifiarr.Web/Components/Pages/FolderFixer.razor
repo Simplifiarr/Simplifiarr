@@ -332,6 +332,10 @@
                                 <button type="button" class="btn btn-primary btn-sm" @onclick="() => MoveShow(show, withSeeding: true)">Yes, move to @keep.Drive</button>
                                 <button type="button" class="btn btn-secondary btn-sm" @onclick="() => _confirmShow = null">Cancel</button>
                             }
+                            else if (NativeHardlinks.WhyNoHardlinks(keep.Path) is { } noLinks)
+                            {
+                                <span class="cell-note">@noLinks, so the seeding can't move there. Keep the other folder instead.</span>
+                            }
                             else
                             {
                                 <button type="button" class="btn btn-secondary btn-sm" disabled="@IsMoving(show)" @onclick="() => _confirmShow = show">
