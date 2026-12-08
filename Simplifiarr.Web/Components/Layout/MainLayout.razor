@@ -2,11 +2,12 @@
 @inject Simplifiarr.Core.Services.IUpdateService Updater
 
 <div class="app-shell">
-    @* Narrow screens: this hidden checkbox is what the menu button toggles;
-       the stylesheet shows the sidebar while it is ticked. No script needed. *@
-    <input type="checkbox" id="nav-toggle" class="nav-toggle" aria-hidden="true" tabindex="-1" />
+    @* Narrow screens: the Menu button opens the sidebar over the page, and
+       tapping outside it, a link in it or Escape closes it again (the script
+       in App.razor). *@
+    <div class="nav-scrim" data-nav-close aria-hidden="true"></div>
 
-    <aside class="app-sidebar" onclick="document.getElementById('nav-toggle').checked = false">
+    <aside class="app-sidebar" id="app-sidebar">
         <a class="app-brand" href="" title="Store once. Seed everywhere. Waste nothing.">
             <span class="app-brand-mark" aria-hidden="true"></span>
             Simplifiarr
@@ -17,9 +18,9 @@
 
     <div class="app-main">
         <header class="app-topbar">
-            <label for="nav-toggle" class="topbar-btn nav-toggle-btn">
+            <button type="button" class="topbar-btn nav-toggle-btn" data-nav-toggle aria-controls="app-sidebar" aria-expanded="false">
                 <i class="bi bi-list" aria-hidden="true"></i> Menu
-            </label>
+            </button>
 
             <ScanBar @rendermode="InteractiveServer" />
 

@@ -43,6 +43,16 @@ internal sealed class FakeProwlarr : IProwlarrClient
     public Task<List<ProwlarrIndexer>> GetIndexersAsync() =>
         Task.FromResult(Indexers.ToList());
 
+    /// <summary>Every search fails, the way Prowlarr does when its trackers refuse.</summary>
+    public bool Failing { get; set; }
+
+    public async Task<List<ProwlarrSearchResult>?> TrySearchAsync(string query, int? categoryId = null, IReadOnlyCollection<int>? indexerIds = null)
+    {
+        var results = await SearchAsync(query, categoryId, indexerIds);
+
+        return Failing ? null : results;
+    }
+
     public Task<List<ProwlarrSearchResult>> SearchAsync(string query, int? categoryId = null, IReadOnlyCollection<int>? indexerIds = null)
     {
         Searches++;
@@ -267,6 +277,29 @@ public class SizeReductionTests : TempFolderTest
 
         Assert.IsFalse(_search.LastSucceeded);
         Assert.HasCount(1, await _search.GetFoundAsync());
+    }
+
+    [TestMethod]
+    public async Task A_file_whose_search_failed_keeps_what_was_found_for_it_before()
+    {
+        Film("Alien", 1979, 20 * Gb);
+        Film("Scream", 1996, 20 * Gb);
+
+        _prowlarr.Add("Alien 1979", "Alien.1979.1080p.BluRay.x265-GROUP", 8 * Gb);
+        _prowlarr.Add("Scream 1996", "Scream.1996.1080p.BluRay.x265-GROUP", 6 * Gb);
+
+        await _search.SearchAsync();
+
+        // This time only Alien's search fails; Scream's finds only a bigger release.
+        _prowlarr.Releases["Scream 1996"].Clear();
+        _prowlarr.Add("Scream 1996", "Scream.1996.2160p.BluRay.x265-GROUP", 30 * Gb);
+        _prowlarr.BeforeSearch = () => _prowlarr.Failing = _prowlarr.Asked[^1].Query == "Alien 1979";
+
+        await _search.SearchAsync();
+
+        Assert.IsFalse(_search.LastSucceeded);
+        StringAssert.Contains(_search.LastMessage, "couldn't be searched");
+        Assert.AreEqual("Alien", (await _search.GetFoundAsync()).Single().AssetTitle);
     }
 
     [TestMethod]

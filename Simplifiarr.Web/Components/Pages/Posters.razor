@@ -604,16 +604,12 @@ else
         }
 
         // Saved straight away, in the usual order.
-        var settings =
-            await SettingsService.GetSettingsAsync();
-
-        settings.PictureTypes =
-            PictureTypes.All
-                .Where(picture => picture.Type == PictureTypes.Poster || _chosen.Contains(picture.Type))
-                .Select(picture => picture.Type)
-                .ToList();
-
-        await SettingsService.SaveSettingsAsync(settings);
+        await SettingsService.UpdateAsync(settings =>
+            settings.PictureTypes =
+                PictureTypes.All
+                    .Where(picture => picture.Type == PictureTypes.Poster || _chosen.Contains(picture.Type))
+                    .Select(picture => picture.Type)
+                    .ToList());
     }
 
     /// <summary>The chosen pictures this item doesn't have (the poster is shown already).</summary>

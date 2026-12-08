@@ -23,7 +23,17 @@ public sealed class HttpLogHandler(ILogger<HttpLogHandler> logger) : DelegatingH
 
             SourceTally.Request(request.RequestUri, (int)response.StatusCode);
 
-            if ((int)response.StatusCode >= 400)
+            // A lookup that comes back "not found" (a season TMDB doesn't
+            // have, a book Open Library doesn't know) is an answer, not a
+            // fault: it's only logged when detailed logging is on.
+            if (response.StatusCode == System.Net.HttpStatusCode.NotFound && request.Method == HttpMethod.Get)
+            {
+                if (LogSwitch.IsDetailed)
+                {
+                    logger.LogDebug("{What} answered 404 Not Found after {Ms:0} ms", what, took);
+                }
+            }
+            else if ((int)response.StatusCode >= 400)
             {
                 logger.LogWarning("{What} answered {Status} {Reason} after {Ms:0} ms", what, (int)response.StatusCode, response.ReasonPhrase, took);
             }

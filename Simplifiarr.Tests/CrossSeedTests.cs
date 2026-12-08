@@ -640,7 +640,8 @@ public class CrossSeedTests : TempFolderTest
             new OneDriveSettings(new DriveProfile { Name = "Test Drive" }),
             data)
         {
-            SearchPause = TimeSpan.Zero
+            SearchPause = TimeSpan.Zero,
+            ManualSearchPause = TimeSpan.Zero
         };
 
     [TestMethod]
@@ -832,6 +833,44 @@ public class CrossSeedTests : TempFolderTest
 
         Assert.AreEqual(2, _prowlarr.Searches);
         Assert.AreEqual(1, _prowlarr.Downloads);
+    }
+
+    [TestMethod]
+    public async Task A_search_that_failed_isnt_remembered_as_searched()
+    {
+        var crossSeed = WithData(Path.Combine(Folder, "data"));
+
+        Seeding("Harbour.Lights.2019.1080p.BluRay.x264-GROUP.mkv", Bytes(1));
+        OnIndexer("Harbour Lights 2019 1080p.mkv", Bytes(2));
+
+        _prowlarr.Failing = true;
+        await crossSeed.ScanAsync(automatic: true);
+
+        Assert.IsFalse(crossSeed.LastSucceeded);
+        StringAssert.Contains(crossSeed.LastMessage, "couldn't be searched");
+
+        _prowlarr.Failing = false;
+        var before = _prowlarr.Searches;
+        await crossSeed.ScanAsync(automatic: true);
+
+        Assert.IsGreaterThan(before, _prowlarr.Searches, "Not skipped as searched lately.");
+    }
+
+    [TestMethod]
+    public async Task A_run_stops_when_the_trackers_keep_refusing()
+    {
+        var crossSeed = WithData(Path.Combine(Folder, "data"));
+
+        foreach (var number in Enumerable.Range(1, CrossSeedScanService.FailuresBeforeStopping + 3))
+        {
+            Seeding($"Harbour.Lights.{2000 + number}.1080p.BluRay.x264-GROUP.mkv", Bytes(number));
+        }
+
+        _prowlarr.Failing = true;
+        await crossSeed.ScanAsync();
+
+        StringAssert.Contains(crossSeed.LastMessage, "stopped answering");
+        Assert.AreEqual(CrossSeedScanService.FailuresBeforeStopping, _prowlarr.Searches);
     }
 
     [TestMethod]

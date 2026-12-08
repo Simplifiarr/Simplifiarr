@@ -533,14 +533,33 @@ public class MediaCatalogService
         }
     }
 
-    private void SaveToDiskCore() =>
-        JsonFileStore.Save(
-            _cachePath,
-            new CatalogSnapshot
-            {
-                Assets = _assets,
-                Sources = _sources
-            });
+    // What was last written, so a save that would write the same again
+    // (most of them: every library on every drive saves after each scan)
+    // doesn't rewrite the whole catalog.
+    private byte[]? _savedHash;
+
+    private void SaveToDiskCore()
+    {
+        var json =
+            JsonFileStore.ToBytes(
+                new CatalogSnapshot
+                {
+                    Assets = _assets,
+                    Sources = _sources
+                });
+
+        var hash = System.Security.Cryptography.SHA256.HashData(json);
+
+        if (_savedHash is not null && hash.AsSpan().SequenceEqual(_savedHash))
+        {
+            return;
+        }
+
+        if (JsonFileStore.SaveBytes(_cachePath, json))
+        {
+            _savedHash = hash;
+        }
+    }
 
     private sealed class CatalogSnapshot
     {

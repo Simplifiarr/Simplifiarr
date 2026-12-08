@@ -333,12 +333,7 @@ else
     {
         change();
 
-        var settings =
-            await SettingsService.GetSettingsAsync();
-
-        settings.Junk = _rules;
-
-        await SettingsService.SaveSettingsAsync(settings);
+        await SettingsService.UpdateAsync(settings => settings.Junk = _rules);
 
         JunkFileScannerService.UseRules(_rules);
         _selection.Clear();

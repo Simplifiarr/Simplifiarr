@@ -7,7 +7,7 @@
                    page picks up the look without changing its markup.
   3. Shell       - sidebar, top bar, navigation, scan control.
   4. Components  - page header, stat cards, panels, tabs, tables.
-  5. Legacy      - class names older pages still use.
+  5. Pages       - styles that belong to one page.
 
   Deliberately a plain global stylesheet, not Blazor-scoped .razor.css files:
   scoping once left several shared classes silently unstyled everywhere
@@ -43,6 +43,11 @@
 
     --app-radius: 12px;
     --app-radius-control: 10px;
+    --app-radius-sm: 8px;
+
+    /* A filled delete button keeps white text readable in both themes. */
+    --app-danger-solid: #b91c1c;
+    --app-danger-solid-hover: #991b1b;
 
     --app-font: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
 }
@@ -157,7 +162,7 @@ code {
 }
 
 .btn-sm {
-    --bs-btn-border-radius: 8px;
+    --bs-btn-border-radius: var(--app-radius-sm);
     --bs-btn-font-size: .8125rem;
     --bs-btn-padding-x: .7rem;
     --bs-btn-padding-y: .32rem;
@@ -217,15 +222,15 @@ code {
 
 .btn-danger {
     --bs-btn-color: #ffffff;
-    --bs-btn-bg: #b91c1c;
-    --bs-btn-border-color: #b91c1c;
+    --bs-btn-bg: var(--app-danger-solid);
+    --bs-btn-border-color: var(--app-danger-solid);
     --bs-btn-hover-color: #ffffff;
-    --bs-btn-hover-bg: #991b1b;
-    --bs-btn-hover-border-color: #991b1b;
-    --bs-btn-active-bg: #991b1b;
-    --bs-btn-active-border-color: #991b1b;
-    --bs-btn-disabled-bg: #b91c1c;
-    --bs-btn-disabled-border-color: #b91c1c;
+    --bs-btn-hover-bg: var(--app-danger-solid-hover);
+    --bs-btn-hover-border-color: var(--app-danger-solid-hover);
+    --bs-btn-active-bg: var(--app-danger-solid-hover);
+    --bs-btn-active-border-color: var(--app-danger-solid-hover);
+    --bs-btn-disabled-bg: var(--app-danger-solid);
+    --bs-btn-disabled-border-color: var(--app-danger-solid);
 }
 
 .btn-outline-danger {
@@ -307,9 +312,7 @@ code {
     white-space: nowrap;
 }
 
-.table > tbody > tr.table-active > *,
-.table > tbody > tr.table-primary > *,
-.table > tbody > tr.table-info > * {
+.table > tbody > tr.table-active > * {
     background-color: var(--app-accent-soft);
     color: var(--app-text);
 }
@@ -322,7 +325,7 @@ code {
 .card .table,
 .table .table,
 details .table {
-    border-radius: 8px;
+    border-radius: var(--app-radius-sm);
 }
 
 /* Alerts: a tinted surface, no heavy border. */
@@ -505,7 +508,7 @@ h1:focus {
     gap: .6rem;
     min-height: 2.25rem;
     padding: 0 .75rem;
-    border-radius: 8px;
+    border-radius: var(--app-radius-sm);
     color: var(--app-muted);
     font-size: .875rem;
     font-weight: 500;
@@ -682,15 +685,12 @@ h1:focus {
     transition: width .3s ease;
 }
 
-/* Phone and narrow windows: the sidebar slides away behind a menu button. */
+/* Phone and narrow windows: the sidebar slides away behind a menu button.
+   The open state is a class on <html> (set by the script in App.razor),
+   so it survives Blazor re-drawing the layout. */
 
-.nav-toggle {
-    position: absolute;
-    opacity: 0;
-    pointer-events: none;
-}
-
-.nav-toggle-btn {
+.nav-toggle-btn,
+.nav-scrim {
     display: none;
 }
 
@@ -700,11 +700,19 @@ h1:focus {
         position: fixed;
         z-index: 20;
         inset: 0 auto 0 0;
-        box-shadow: 0 0 0 100vmax rgba(0, 0, 0, .45);
     }
 
-    .nav-toggle:checked ~ .app-sidebar {
+    .nav-open .app-sidebar {
         display: flex;
+    }
+
+    /* Tapping anywhere outside the open menu closes it. */
+    .nav-open .nav-scrim {
+        display: block;
+        position: fixed;
+        z-index: 19;
+        inset: 0;
+        background: rgba(0, 0, 0, .45);
     }
 
     .nav-toggle-btn {
@@ -723,12 +731,10 @@ h1:focus {
     .scan-bar-track {
         display: none;
     }
-}
 
-/* On a narrow screen a wide table scrolls inside its own box instead of
-   pushing the whole page sideways. Applies to every table on every page,
-   including ones not wrapped in .table-scroll. */
-@media (max-width: 860px) {
+    /* On a narrow screen a wide table scrolls inside its own box instead
+       of pushing the whole page sideways. Applies to every table on every
+       page, including ones not wrapped in .table-scroll. */
     .app-main {
         overflow-x: clip;
     }
@@ -749,6 +755,11 @@ h1:focus {
     .app-content code,
     .app-content .file-name {
         overflow-wrap: anywhere;
+    }
+
+    /* The top bar has no room for the version: just "Update". */
+    .update-pill-version {
+        display: none;
     }
 }
 
@@ -1852,7 +1863,7 @@ a.action-row-title .bi {
 }
 
 .pill-muted {
-    background: var(--app-surface-2, rgba(127, 127, 127, .12));
+    background: var(--app-raised);
     color: var(--app-muted);
 }
 
@@ -1873,96 +1884,8 @@ a.action-row-title .bi {
     opacity: .7;
 }
 
-/* ---------------------------------------------------------------- 5. Legacy */
-/* Class names pages written before the redesign still use. */
-
-.section-header {
-    margin-top: 2rem;
-    margin-bottom: 1rem;
-    color: var(--app-text);
-}
-
-.path-column {
-    max-width: 250px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    display: block;
-}
-
-.waste-section-title {
-    font-weight: 600;
-    margin-top: .75rem;
-    margin-bottom: .25rem;
-    color: var(--app-muted);
-}
-
-.queue-details {
-    margin-top: .5rem;
-}
-
-.queue-details p,
-.queue-details ul,
-.queue-details ol {
-    margin-bottom: .5rem;
-}
-
-.waste-queue-table {
-    font-size: .875rem;
-    table-layout: fixed;
-    width: 100%;
-}
-
-.waste-queue-table th,
-.waste-queue-table td {
-    vertical-align: top;
-}
-
-.waste-queue-table details {
-    margin: 0;
-}
-
-.waste-queue-table summary {
-    white-space: nowrap;
-}
-
-.waste-queue-table th:nth-child(1),
-.waste-queue-table td:nth-child(1) {
-    width: 64px;
-}
-
-.waste-queue-table th:nth-child(2),
-.waste-queue-table td:nth-child(2) {
-    width: 96px;
-}
-
-.waste-queue-table th:nth-child(3),
-.waste-queue-table td:nth-child(3) {
-    width: 125px;
-}
-
-.waste-queue-table th:nth-child(5),
-.waste-queue-table td:nth-child(5) {
-    width: 100px;
-}
-
-.waste-queue-table th:nth-child(6),
-.waste-queue-table td:nth-child(6) {
-    width: 180px;
-}
-
-.waste-queue-table th:nth-child(1),
-.waste-queue-table th:nth-child(2),
-.waste-queue-table th:nth-child(3),
-.waste-queue-table th:nth-child(5),
-.waste-queue-table th:nth-child(6),
-.waste-queue-table td:nth-child(1),
-.waste-queue-table td:nth-child(2),
-.waste-queue-table td:nth-child(3),
-.waste-queue-table td:nth-child(5),
-.waste-queue-table td:nth-child(6) {
-    white-space: nowrap;
-}
+/* ------------------------------------------------------------- 5. Pages */
+/* Styles that belong to one page or one kind of item. */
 
 /* Storage: how full a drive is, with a tick where its limit sits. */
 
@@ -2104,6 +2027,32 @@ a.action-row-title .bi {
     min-width: 0;
 }
 
+/* The inside of a card or panel under its heading. */
+.pad-body {
+    padding: 0 1.1rem 1.1rem;
+}
+
+/* A line between the parts of a card. */
+.divider-top {
+    border-top: 1px solid var(--app-border);
+}
+
+/* Box widths: small number boxes, short pickers, wider fields. They are
+   maximums, so a box still shrinks on a phone. */
+.mw-5rem { max-width: 5rem; }
+.mw-6rem { max-width: 6rem; }
+.mw-7rem { max-width: 7rem; }
+.mw-8rem { max-width: 8rem; }
+.mw-10rem { max-width: 10rem; }
+.mw-18rem { max-width: 18rem; }
+.mw-32rem { max-width: 32rem; }
+
+/* A filter box in a toolbar: a set width, but never wider than the screen. */
+.w-14rem {
+    width: 14rem;
+    max-width: 100%;
+}
+
 /* Something the rules leave out, shown only when asked for. */
 .group-card.is-left-out,
 tr.is-left-out > td {
@@ -2130,11 +2079,9 @@ tr.is-left-out > td {
 
 /* Storage: the plan's rules */
 .plan-rules-title {
-  float: none;
-  width: auto;
-  margin-bottom: .35rem;
-  font-size: .9375rem;
-  font-weight: 600;
+    margin-bottom: .35rem;
+    font-size: .9375rem;
+    font-weight: 600;
 }
 
 /* Metadata Fixer */
@@ -2262,6 +2209,7 @@ tr.is-left-out > td {
 .metadata-plot {
     display: -webkit-box;
     -webkit-line-clamp: 4;
+    line-clamp: 4;
     -webkit-box-orient: vertical;
     overflow: hidden;
 }
@@ -2270,7 +2218,7 @@ tr.is-left-out > td {
     width: 5rem;
     aspect-ratio: 2 / 3;
     object-fit: cover;
-    border-radius: 4px;
+    border-radius: var(--app-radius-sm);
     border: 1px solid var(--app-border);
 }
 
@@ -2358,7 +2306,7 @@ tr.is-left-out > td {
     align-items: center;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 860px) {
     .drive-media-row {
         grid-template-columns: minmax(0, 1fr);
     }
@@ -2369,13 +2317,13 @@ tr.is-left-out > td {
 }
 
 /* On a wide screen the "Library" / "Downloads" labels show once, as headings. */
-@media (min-width: 761px) {
+@media (min-width: 861px) {
     .drive-media-row:not(:first-child) .form-label {
         position: absolute;
         width: 1px;
         height: 1px;
         overflow: hidden;
-        clip: rect(0 0 0 0);
+        clip-path: inset(50%);
         white-space: nowrap;
     }
 
@@ -2403,16 +2351,9 @@ tr.is-left-out > td {
     grid-column: 1 / -1;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 860px) {
     .custom-library-row {
         grid-template-columns: minmax(0, 1fr);
-    }
-}
-
-/* On a phone the top bar has no room for the version: just "Update". */
-@media (max-width: 860px) {
-    .update-pill-version {
-        display: none;
     }
 }
 
@@ -2473,7 +2414,7 @@ tr.is-left-out > td {
     gap: 0.5rem;
     padding: 0.75rem;
     border: 1px solid var(--app-border);
-    border-radius: 0.5rem;
+    border-radius: var(--app-radius-sm);
 }
 
 .metadata-split-tracks {

@@ -144,7 +144,7 @@ else if (_settings is not null)
                 </label>
                 <div class="d-flex flex-wrap align-items-center gap-2 ms-4">
                     <label class="cell-note" for="nightly-time">at</label>
-                    <input id="nightly-time" type="time" class="form-control form-control-sm" style="max-width: 8rem" value="@_settings.MetadataRules.NightlyTime"
+                    <input id="nightly-time" type="time" class="form-control form-control-sm mw-8rem" value="@_settings.MetadataRules.NightlyTime"
                            @onchange="e => SetNightlyTimeAsync(e.Value?.ToString())" />
                     <span class="cell-note">(the same time for every tab; they're checked one after another)</span>
                 </div>
@@ -1103,7 +1103,11 @@ else if (_settings is not null)
 
     private async Task SaveRulesAsync()
     {
-        await SettingsService.SaveSettingsAsync(_settings!);
+        // Only the rules this page changes; the rest stays as it is now,
+        // whatever was changed elsewhere since this page opened.
+        var rules = _settings!.MetadataRules;
+
+        await SettingsService.UpdateAsync(settings => settings.MetadataRules = rules);
     }
 
     private async Task SetNightlyAsync(bool on)

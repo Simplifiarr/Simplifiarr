@@ -96,8 +96,7 @@ else
             <label class="visually-hidden" for="history-filter">Filter by file name</label>
             <input id="history-filter"
                    type="search"
-                   class="form-control form-control-sm"
-                   style="width: 14rem"
+                   class="form-control form-control-sm w-14rem"
                    placeholder="Filter by file name"
                    @bind="_filter"
                    @bind:event="oninput"
@@ -127,7 +126,7 @@ else
                     @foreach (var record in Filtered.Take(_shown))
                     {
                         <tr @key="record.Id">
-                            <td style="white-space: nowrap">@record.TimestampUtc.ToLocalTime().ToString("g")</td>
+                            <td class="text-nowrap">@record.TimestampUtc.ToLocalTime().ToString("g")</td>
 
                             <td>
                                 <span class="@(record.Success ? null : "status-warn")">@Describe(record)</span>

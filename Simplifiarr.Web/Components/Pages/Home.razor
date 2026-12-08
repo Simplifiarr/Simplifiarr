@@ -441,15 +441,7 @@ else
             return "Never";
         }
 
-        var age = DateTime.UtcNow - utc.Value;
-
-        return age.TotalMinutes < 1 ? "just now"
-            : age.TotalMinutes < 2 ? "a minute ago"
-            : age.TotalHours < 1 ? $"{(int)age.TotalMinutes} minutes ago"
-            : age.TotalHours < 2 ? "an hour ago"
-            : age.TotalDays < 1 ? $"{(int)age.TotalHours} hours ago"
-            : age.TotalDays < 2 ? "yesterday"
-            : $"{(int)age.TotalDays} days ago";
+        return Simplifiarr.Core.Utilities.TimeAgo.Since(utc.Value);
     }
 
     public void Dispose() =>

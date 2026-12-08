@@ -128,7 +128,7 @@
         <div class="mt-2">
             <label class="detail-label" for="cs-recent">Skip torrents searched in the last</label>
             <div class="d-flex gap-2 align-items-center">
-                <input id="cs-recent" class="form-control" style="max-width: 6rem" type="number" min="0" max="365"
+                <input id="cs-recent" class="form-control mw-6rem" type="number" min="0" max="365"
                        value="@_settings.CrossSeedSkipRecentDays" @onchange="e => SetRecentAsync(e.Value)" />
                 <span>days</span>
             </div>
@@ -661,16 +661,15 @@ else
 
     private async Task SaveAsync(Action<SimplifiarrSettings> change)
     {
-        var settings = await SettingsService.GetSettingsAsync();
+        await SettingsService.UpdateAsync(settings =>
+        {
+            change(settings);
 
-        change(settings);
+            // The old "after a scan" tick is folded into the timing here.
+            settings.AutoScanCrossSeed = false;
 
-        // The old "after a scan" tick is folded into the timing here.
-        settings.AutoScanCrossSeed = false;
-
-        await SettingsService.SaveSettingsAsync(settings);
-
-        _settings = settings;
+            _settings = settings;
+        });
     }
 
     private Task ToggleTrackerAsync(ProwlarrIndexer indexer, bool chosen) =>

@@ -46,7 +46,7 @@ public class PromotionExecuteService
         if (File.Exists(plan.TargetFilePath))
         {
             result.Reason =
-                "Target file already exists.";
+                $"{Path.GetFileName(plan.TargetFilePath)} is already in the library at {Path.GetDirectoryName(plan.TargetFilePath)}.";
 
             return result;
         }

@@ -122,7 +122,7 @@ else
                 </div>
             </div>
 
-            <div style="padding: 0 1.1rem 1.1rem">
+            <div class="pad-body">
                 <p class="cell-note">
                     Libraries of your own, like Holiday, Music videos or YouTube. Each works like the kind you pick, and
                     gets its folders on each drive under Media folders. What lands in its downloads folder is linked into it
@@ -240,7 +240,7 @@ else
             var index = _settings.DriveProfiles.IndexOf(profile);
 
             <div class="group-card" @key="profile">
-                <div class="group-card-header" style="align-items: center">
+                <div class="group-card-header align-items-center">
                     <div class="group-card-title">
                         @(string.IsNullOrWhiteSpace(profile.Name) ? "Unnamed drive" : profile.Name)
 
@@ -450,11 +450,10 @@ else
                                         <label class="form-label" for="@($"drive-full-{index}")">Start moving titles off above</label>
                                         <div class="d-flex align-items-center gap-2">
                                             <input id="@($"drive-full-{index}")"
-                                                   class="form-control"
+                                                   class="form-control mw-7rem"
                                                    type="number"
                                                    min="10"
                                                    max="100"
-                                                   style="max-width: 7rem"
                                                    placeholder="@_settings.StorageFullAtPercent"
                                                    @bind="profile.FullAtPercent" />
                                             <span>% used</span>
@@ -466,11 +465,10 @@ else
                                         <label class="form-label" for="@($"drive-back-{index}")">And bring it back down to</label>
                                         <div class="d-flex align-items-center gap-2">
                                             <input id="@($"drive-back-{index}")"
-                                                   class="form-control"
+                                                   class="form-control mw-7rem"
                                                    type="number"
                                                    min="5"
                                                    max="100"
-                                                   style="max-width: 7rem"
                                                    placeholder="@((profile.FullAtPercent ?? _settings.StorageFullAtPercent) - 10)"
                                                    @bind="profile.BringBackToPercent" />
                                             <span>% used</span>
@@ -484,10 +482,9 @@ else
                                         <label class="form-label" for="@($"drive-keep-free-{index}")">Always leave free</label>
                                         <div class="d-flex align-items-center gap-2">
                                             <input id="@($"drive-keep-free-{index}")"
-                                                   class="form-control"
+                                                   class="form-control mw-7rem"
                                                    type="number"
                                                    min="0"
-                                                   style="max-width: 7rem"
                                                    placeholder="@TenthOfDriveGb(profile)"
                                                    @bind="profile.KeepFreeGb" />
                                             <span>GB</span>
@@ -516,7 +513,7 @@ else
                                     Cancel
                                 </button>
 
-                                <span class="cell-note" style="white-space: normal">
+                                <span class="cell-note text-wrap">
                                     Only removes it from Simplifiarr - no files are touched.
                                 </span>
                             }
@@ -544,10 +541,10 @@ else
         <div class="group-card">
             <div class="group-card-header">
                 <div class="group-card-title">Torrent client</div>
-                <div class="group-card-meta" style="white-space: normal">Knows which downloads are still seeding, and adds and moves torrents when you ask</div>
+                <div class="group-card-meta text-wrap">Knows which downloads are still seeding, and adds and moves torrents when you ask</div>
             </div>
 
-            <div style="padding: 0 1.1rem 1.1rem">
+            <div class="pad-body">
                 <div class="row g-3">
                     <div class="col-md-4">
                         <label class="form-label" for="client-kind">Client</label>
@@ -577,7 +574,7 @@ else
                     (in qBittorrent: "Bypass authentication for clients on localhost").
                 </div>
 
-                <div class="cell-actions mt-3" style="flex-wrap: wrap; align-items: center">
+                <div class="cell-actions mt-3 flex-wrap align-items-center">
                     <button type="button" class="btn btn-secondary btn-sm" disabled="@_isTestingClient" @onclick="TestTorrentClientAsync">
                         @(_isTestingClient ? "Testing..." : "Test connection")
                     </button>
@@ -654,10 +651,10 @@ else
         <div class="group-card">
             <div class="group-card-header">
                 <div class="group-card-title">Music fixes</div>
-                <div class="group-card-meta" style="white-space: normal">Where the Metadata Fixer, Music and Edit an Album put corrected music tags</div>
+                <div class="group-card-meta text-wrap">Where the Metadata Fixer, Music and Edit an Album put corrected music tags</div>
             </div>
 
-            <div style="padding: 0 1.1rem 1.1rem">
+            <div class="pad-body">
                 <div class="form-check">
                     <input class="form-check-input"
                            type="radio"
@@ -696,10 +693,10 @@ else
         <div class="group-card">
             <div class="group-card-header">
                 <div class="group-card-title">fanart.tv</div>
-                <div class="group-card-meta" style="white-space: normal">Optional. Adds fanart.tv's posters, backdrops, logos and more to the Posters page and the Metadata Fixer</div>
+                <div class="group-card-meta text-wrap">Optional. Adds fanart.tv's posters, backdrops, logos and more to the Posters page and the Metadata Fixer</div>
             </div>
 
-            <div style="padding: 0 1.1rem 1.1rem">
+            <div class="pad-body">
                 <label class="form-label" for="fanart-key">Personal API key</label>
                 <input id="fanart-key"
                        class="form-control"
@@ -715,10 +712,10 @@ else
         <div class="group-card">
             <div class="group-card-header">
                 <div class="group-card-title">TMDB</div>
-                <div class="group-card-meta" style="white-space: normal">For the Metadata Fixer's movies and TV: titles, plots, genres, cast, ratings and pictures</div>
+                <div class="group-card-meta text-wrap">For the Metadata Fixer's movies and TV: titles, plots, genres, cast, ratings and pictures</div>
             </div>
 
-            <div style="padding: 0 1.1rem 1.1rem">
+            <div class="pad-body">
                 <label class="form-label" for="tmdb-key">API key or read access token</label>
                 <input id="tmdb-key"
                        class="form-control"
@@ -731,8 +728,7 @@ else
 
                 <label class="form-label mt-3" for="metadata-language">Metadata language</label>
                 <input id="metadata-language"
-                       class="form-control"
-                       style="max-width: 10rem"
+                       class="form-control mw-10rem"
                        autocomplete="off"
                        placeholder="en-US"
                        @bind="_settings.MetadataLanguage" />
@@ -745,10 +741,10 @@ else
         <div class="group-card">
             <div class="group-card-header">
                 <div class="group-card-title">OMDb</div>
-                <div class="group-card-meta" style="white-space: normal">Optional. IMDb's details for the Metadata Fixer's movies and TV, used only when TMDB and TVDB don't have a title or episode</div>
+                <div class="group-card-meta text-wrap">Optional. IMDb's details for the Metadata Fixer's movies and TV, used only when TMDB and TVDB don't have a title or episode</div>
             </div>
 
-            <div style="padding: 0 1.1rem 1.1rem">
+            <div class="pad-body">
                 <label class="form-label" for="omdb-key">API key</label>
                 <input id="omdb-key"
                        class="form-control"
@@ -776,10 +772,10 @@ else
         <div class="group-card">
             <div class="group-card-header">
                 <div class="group-card-title">AcoustID</div>
-                <div class="group-card-meta" style="white-space: normal">Optional. Knows a song by its sound, for the Metadata Fixer's music where names fail: albums it couldn't find, titles that don't line up, cut-off file names</div>
+                <div class="group-card-meta text-wrap">Optional. Knows a song by its sound, for the Metadata Fixer's music where names fail: albums it couldn't find, titles that don't line up, cut-off file names</div>
             </div>
 
-            <div style="padding: 0 1.1rem 1.1rem">
+            <div class="pad-body">
                 <label class="form-label" for="acoustid-key">Application key</label>
                 <input id="acoustid-key"
                        class="form-control"
@@ -819,10 +815,10 @@ else
         <div class="group-card">
             <div class="group-card-header">
                 <div class="group-card-title">TVDB</div>
-                <div class="group-card-meta" style="white-space: normal">For the Metadata Fixer's TV, asked before TMDB: the episode numbering Sonarr and Jellyfin use</div>
+                <div class="group-card-meta text-wrap">For the Metadata Fixer's TV, asked before TMDB: the episode numbering Sonarr and Jellyfin use</div>
             </div>
 
-            <div style="padding: 0 1.1rem 1.1rem">
+            <div class="pad-body">
                 <label class="form-label" for="tvdb-key">API key</label>
                 <input id="tvdb-key"
                        class="form-control"
@@ -847,10 +843,10 @@ else
         <div class="group-card">
             <div class="group-card-header">
                 <div class="group-card-title">Hardcover</div>
-                <div class="group-card-meta" style="white-space: normal">For the Metadata Fixer's Books: series and each book's number in it, blurbs, genres and covers</div>
+                <div class="group-card-meta text-wrap">For the Metadata Fixer's Books: series and each book's number in it, blurbs, genres and covers</div>
             </div>
 
-            <div style="padding: 0 1.1rem 1.1rem">
+            <div class="pad-body">
                 <label class="form-label" for="hardcover-token">API token (optional)</label>
                 <input id="hardcover-token"
                        class="form-control"
@@ -868,10 +864,10 @@ else
         <div class="group-card">
             <div class="group-card-header">
                 <div class="group-card-title">Google Books</div>
-                <div class="group-card-meta" style="white-space: normal">For the Metadata Fixer's Books: publishers' descriptions, an edition's ISBN and publisher</div>
+                <div class="group-card-meta text-wrap">For the Metadata Fixer's Books: publishers' descriptions, an edition's ISBN and publisher</div>
             </div>
 
-            <div style="padding: 0 1.1rem 1.1rem">
+            <div class="pad-body">
                 <label class="form-label" for="google-books-key">API key (optional)</label>
                 <input id="google-books-key"
                        class="form-control"
@@ -888,10 +884,10 @@ else
         <div class="group-card">
             <div class="group-card-header">
                 <div class="group-card-title">AniDB</div>
-                <div class="group-card-meta" style="white-space: normal">For anime in the Metadata Fixer's TV: plots, ratings, voice cast and pictures</div>
+                <div class="group-card-meta text-wrap">For anime in the Metadata Fixer's TV: plots, ratings, voice cast and pictures</div>
             </div>
 
-            <div style="padding: 0 1.1rem 1.1rem">
+            <div class="pad-body">
                 <div class="row g-3">
                     <div class="col-md-8">
                         <label class="form-label" for="anidb-client">Client name</label>
@@ -919,10 +915,10 @@ else
         <div class="group-card">
             <div class="group-card-header">
                 <div class="group-card-title">Thanks</div>
-                <div class="group-card-meta" style="white-space: normal">Projects whose ideas shaped the Metadata Fixer. Simplifiarr uses none of their code.</div>
+                <div class="group-card-meta text-wrap">Projects whose ideas shaped the Metadata Fixer. Simplifiarr uses none of their code.</div>
             </div>
 
-            <div style="padding: 0 1.1rem 1.1rem">
+            <div class="pad-body">
                 <ul class="mb-0">
                     <li><a href="https://github.com/EgleAudioSuite/egle" target="_blank" rel="noreferrer noopener">Egle</a>: knowing a song by its sound, and filling only what's empty.</li>
                     <li><a href="https://github.com/wow-signal-dev/metadata-remote" target="_blank" rel="noreferrer noopener">Metadata Remote</a>: suggestions for one field at a time, ranked by how sure they are, starting from the folder itself.</li>
@@ -936,10 +932,10 @@ else
         <div class="group-card">
             <div class="group-card-header">
                 <div class="group-card-title">Automatic scanning</div>
-                <div class="group-card-meta" style="white-space: normal">Runs Scan by itself, so every page is up to date when you open it</div>
+                <div class="group-card-meta text-wrap">Runs Scan by itself, so every page is up to date when you open it</div>
             </div>
 
-            <div style="padding: 0 1.1rem 1.1rem">
+            <div class="pad-body">
                 <div class="row g-3">
                     <div class="col-md-4">
                         <label class="form-label" for="auto-scan">Scan</label>
@@ -993,10 +989,10 @@ else
         <div class="group-card">
             <div class="group-card-header">
                 <div class="group-card-title">Size Reduction</div>
-                <div class="group-card-meta" style="white-space: normal">Searches your indexers for smaller releases by itself and saves what it finds</div>
+                <div class="group-card-meta text-wrap">Searches your indexers for smaller releases by itself and saves what it finds</div>
             </div>
 
-            <div style="padding: 0 1.1rem 1.1rem">
+            <div class="pad-body">
                 <div class="row g-3">
                     <div class="col-md-4">
                         <label class="form-label" for="sr-auto">Search</label>
@@ -1069,19 +1065,18 @@ else
         <div class="group-card">
             <div class="group-card-header">
                 <div class="group-card-title">Storage</div>
-                <div class="group-card-meta" style="white-space: normal">When a drive counts as full, and when an unwatched title is worth a look</div>
+                <div class="group-card-meta text-wrap">When a drive counts as full, and when an unwatched title is worth a look</div>
             </div>
 
-            <div style="padding: 0 1.1rem 1.1rem">
-                <div style="max-width: 32rem">
+            <div class="pad-body">
+                <div class="mw-32rem">
                     <label class="form-label" for="storage-full">Protected drives start moving titles off above</label>
                     <div class="d-flex align-items-center gap-2">
                         <input id="storage-full"
-                               class="form-control"
+                               class="form-control mw-7rem"
                                type="number"
                                min="10"
                                max="100"
-                               style="max-width: 7rem"
                                @bind="_settings.StorageFullAtPercent" />
                         <span>% used</span>
                     </div>
@@ -1091,14 +1086,13 @@ else
                     </div>
                 </div>
 
-                <div class="mt-3" style="max-width: 32rem">
+                <div class="mt-3 mw-32rem">
                     <label class="form-label" for="storage-largest">Leave titles bigger than this for me to move</label>
                     <div class="d-flex align-items-center gap-2">
                         <input id="storage-largest"
-                               class="form-control"
+                               class="form-control mw-7rem"
                                type="number"
                                min="0"
-                               style="max-width: 7rem"
                                @bind="_settings.StorageLargestToMoveGb" />
                         <span>GB</span>
                     </div>
@@ -1108,14 +1102,13 @@ else
                     </div>
                 </div>
 
-                <div class="mt-3" style="max-width: 32rem">
+                <div class="mt-3 mw-32rem">
                     <label class="form-label" for="storage-recent">Leave titles added or changed in the last</label>
                     <div class="d-flex align-items-center gap-2">
                         <input id="storage-recent"
-                               class="form-control"
+                               class="form-control mw-7rem"
                                type="number"
                                min="0"
-                               style="max-width: 7rem"
                                @bind="_settings.StorageRecentDays" />
                         <span>days</span>
                     </div>
@@ -1124,7 +1117,7 @@ else
                     </div>
                 </div>
 
-                <div class="form-check mt-3" style="max-width: 32rem">
+                <div class="form-check mt-3 mw-32rem">
                     <input class="form-check-input"
                            type="checkbox"
                            id="storage-auto-move"
@@ -1139,7 +1132,7 @@ else
                     </div>
                 </div>
 
-                <div class="mt-3" style="max-width: 32rem">
+                <div class="mt-3 mw-32rem">
                     <label class="form-label" for="storage-unwatched">Suggest reviewing titles nobody has watched after</label>
                     <select id="storage-unwatched" class="form-select" style="max-width: 12rem" @bind="_settings.StorageUnwatchedMonths">
                         <option value="3">3 months</option>
@@ -1158,8 +1151,8 @@ else
                 <div class="group-card-title">Simplifiarr's own files</div>
             </div>
 
-            <div style="padding: 0 1.1rem 1.1rem">
-                <div class="detail-label" style="margin-top: 0">Settings are saved in</div>
+            <div class="pad-body">
+                <div class="detail-label mt-0">Settings are saved in</div>
                 <code>@AppPaths.SettingsFile</code>
 
                 <div class="detail-label">Scan results and logs are kept in</div>
@@ -1188,7 +1181,7 @@ else
                         <PathInput Label="History file"
                                    IsFile="true"
                                    EmptyText="@($"Default: {AppPaths.DefaultHistoryFile}")"
-                                   Help="The record of everything Simplifiarr has changed"
+                                   Help="The record of everything Simplifiarr has changed. It's kept beside this name as .jsonl, one line per change."
                                    @bind-Value="_settings.HistoryPath" />
 
                         <button type="button"
@@ -1211,7 +1204,7 @@ else
                 <div class="group-card-title">Cross-Seed</div>
             </div>
 
-            <div style="padding: 0 1.1rem 1.1rem">
+            <div class="pad-body">
                 <PathInput Label="Cross-seed folder"
                            Help="Matched torrents are hardlinked here and their .torrent files saved here"
                            @bind-Value="_settings.CrossSeedTorrentStoragePath" />
@@ -1240,7 +1233,7 @@ else
                 <div class="group-card-title">Video details (ffprobe)</div>
             </div>
 
-            <div style="padding: 0 1.1rem 1.1rem">
+            <div class="pad-body">
                 <p class="cell-note">
                     Simplifiarr uses ffprobe, part of ffmpeg, to read each video's resolution
                     and codec. It looks for it in the usual places by itself.
@@ -1255,7 +1248,7 @@ else
                 }
                 else
                 {
-                    <div class="detail-label" style="margin-top: 0">Currently using</div>
+                    <div class="detail-label mt-0">Currently using</div>
                     <code>@_ffprobeFound</code>
                 }
 
@@ -1293,7 +1286,7 @@ else
 
     @if (HasUnsavedChanges)
     {
-        <div class="cell-actions mt-3" style="align-items: center">
+        <div class="cell-actions mt-3 align-items-center">
             <button type="button"
                     class="btn btn-primary"
                     disabled="@_isSaving"
@@ -1571,6 +1564,16 @@ else
     private static string Snapshot(SimplifiarrSettings settings) =>
         JsonSerializer.Serialize(settings);
 
+    // Every setting, from what this page shows into what gets saved.
+    private static void CopyAll(SimplifiarrSettings from, SimplifiarrSettings to)
+    {
+        foreach (var property in typeof(SimplifiarrSettings).GetProperties()
+                     .Where(property => property.CanRead && property.CanWrite && property.GetIndexParameters().Length == 0))
+        {
+            property.SetValue(to, property.GetValue(from));
+        }
+    }
+
     private void Toggle(DriveProfile profile)
     {
         if (!_openDrives.Remove(profile))
@@ -1716,16 +1719,34 @@ else
                 profile.Name = profile.Name.Trim();
             }
 
-            // The junk rules and picture types are set on their own pages,
-            // which save them as they change; keep those rather than the
-            // copy loaded here.
-            var onDisk = await SettingsService.GetSettingsAsync();
+            // These are set on their own pages, which save them as they
+            // change; keep them as they are now rather than the copy loaded
+            // when this page opened.
+            var edited = _settings;
 
-            _settings.Junk = onDisk.Junk;
-            _settings.PictureTypes = onDisk.PictureTypes;
-            _settings.SizeReductionRules = onDisk.SizeReductionRules;
+            await SettingsService.UpdateAsync(onDisk =>
+            {
+                edited.Junk = onDisk.Junk;
+                edited.PictureTypes = onDisk.PictureTypes;
+                edited.SizeReductionRules = onDisk.SizeReductionRules;
+                edited.MetadataRules = onDisk.MetadataRules;
+                edited.MetadataNoticeHidden = onDisk.MetadataNoticeHidden;
+                edited.MusicConvertFormat = onDisk.MusicConvertFormat;
+                edited.MusicConvertMode = onDisk.MusicConvertMode;
+                edited.MusicConvertOutputFolder = onDisk.MusicConvertOutputFolder;
+                edited.MusicConvertHideSeeding = onDisk.MusicConvertHideSeeding;
+                edited.StoragePlanRules = onDisk.StoragePlanRules;
+                edited.DetailedLoggingUntilUtc = onDisk.DetailedLoggingUntilUtc;
+                edited.CrossSeedIndexerIds = onDisk.CrossSeedIndexerIds;
+                edited.CrossSeedNoTrackers = onDisk.CrossSeedNoTrackers;
+                edited.CrossSeedEveryHours = onDisk.CrossSeedEveryHours;
+                edited.CrossSeedSkipRecentDays = onDisk.CrossSeedSkipRecentDays;
+                edited.CrossSeedAllowExtras = onDisk.CrossSeedAllowExtras;
+                edited.CrossSeedAutoAdd = onDisk.CrossSeedAutoAdd;
+                edited.AutoScanCrossSeed = onDisk.AutoScanCrossSeed;
 
-            await SettingsService.SaveSettingsAsync(_settings);
+                CopyAll(edited, onDisk);
+            });
 
             _savedSnapshot = Snapshot(_settings);
 

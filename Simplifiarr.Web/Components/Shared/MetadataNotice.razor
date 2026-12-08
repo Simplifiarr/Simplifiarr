@@ -47,9 +47,7 @@
 
         if (_hide)
         {
-            var settings = await SettingsService.GetSettingsAsync();
-            settings.MetadataNoticeHidden = true;
-            await SettingsService.SaveSettingsAsync(settings);
+            await SettingsService.UpdateAsync(settings => settings.MetadataNoticeHidden = true);
         }
     }
 }

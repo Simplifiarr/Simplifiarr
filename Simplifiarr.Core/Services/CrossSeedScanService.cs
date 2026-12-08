@@ -77,6 +77,16 @@ public class CrossSeedScanService : ICrossSeedScanService
     /// <summary>Waited between searches when searching by itself, to go easy on the indexers.</summary>
     public TimeSpan SearchPause { get; set; } = TimeSpan.FromSeconds(3);
 
+    /// <summary>
+    /// Waited between searches you started. Without it a search of every
+    /// torrent asks the trackers dozens of times a second, and they start
+    /// refusing.
+    /// </summary>
+    public TimeSpan ManualSearchPause { get; set; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>This many failed searches in a row and the trackers are taken to be refusing: the run stops.</summary>
+    public const int FailuresBeforeStopping = 5;
+
     public DateTime? LastAutomaticUtc
     {
         get
@@ -232,6 +242,17 @@ public class CrossSeedScanService : ICrossSeedScanService
                         ? $"Search stopped after {checkedCount.Done} of {checkedCount.Total} torrent(s). {found} match(es) found so far."
                         : $"Search finished. {found} new match(es) across {checkedCount.Total} torrent(s).";
 
+            if (checkedCount.Refused)
+            {
+                message =
+                    $"Search stopped: Prowlarr's trackers stopped answering ({FailuresBeforeStopping} searches in a row failed). " +
+                    $"They may be limiting how often they can be searched. {found} new match(es) so far; try again later.";
+            }
+            else if (checkedCount.Failed > 0)
+            {
+                message += $" {checkedCount.Failed} torrent(s) couldn't be searched because Prowlarr didn't answer; they'll be tried again next time.";
+            }
+
             if (checkedCount.Recent > 0)
             {
                 message += $" {checkedCount.Recent} torrent(s) searched in the last {settings.CrossSeedSkipRecentDays} day(s) were skipped.";
@@ -243,7 +264,7 @@ public class CrossSeedScanService : ICrossSeedScanService
                     $" {skipped} result(s) were left out because that torrent is already in {_client.Name}.";
             }
 
-            Finish(!token.IsCancellationRequested, message);
+            Finish(!token.IsCancellationRequested && !checkedCount.Refused && checkedCount.Failed == 0, message);
         }
         catch (Exception exception)
         {
@@ -376,7 +397,7 @@ public class CrossSeedScanService : ICrossSeedScanService
         Changed?.Invoke();
     }
 
-    private async Task<(int Done, int Total, int Recent)> ScanTorrentsAsync(
+    private async Task<(int Done, int Total, int Recent, int Failed, bool Refused)> ScanTorrentsAsync(
         List<TorrentRecord> allTorrents,
         IReadOnlyCollection<TorrentRecord> toSearch,
         SimplifiarrSettings settings,
@@ -431,7 +452,7 @@ public class CrossSeedScanService : ICrossSeedScanService
         // Every tracker unticked: nothing is asked.
         if (settings.CrossSeedNoTrackers)
         {
-            return (0, torrents.Count, recent);
+            return (0, torrents.Count, recent, 0, false);
         }
 
         var chosenIds =
@@ -448,6 +469,9 @@ public class CrossSeedScanService : ICrossSeedScanService
 
         var done = 0;
         var searches = 0;
+        var failed = 0;
+        var failedInARow = 0;
+        var refused = false;
 
         foreach (var group in groups)
         {
@@ -502,6 +526,7 @@ public class CrossSeedScanService : ICrossSeedScanService
                 new Dictionary<string, ProwlarrSearchResult>(StringComparer.Ordinal);
 
             var queries = group.Key.Split('\n');
+            var searchFailed = false;
 
             // No ticked tracker carries its kind: there's nothing to ask.
             foreach (var query in noTracker ? [] : queries)
@@ -511,15 +536,25 @@ public class CrossSeedScanService : ICrossSeedScanService
                     break;
                 }
 
-                if (automatic && searches > 0 && SearchPause > TimeSpan.Zero)
+                var pause = automatic ? SearchPause : ManualSearchPause;
+
+                if (searches > 0 && pause > TimeSpan.Zero)
                 {
-                    await Task.Delay(SearchPause, token).ContinueWith(_ => { }, TaskScheduler.Default);
+                    await Task.Delay(pause, token).ContinueWith(_ => { }, TaskScheduler.Default);
                 }
 
                 searches++;
 
                 var releases =
-                    await _prowlarr.SearchAsync(query, null, indexerIds);
+                    await _prowlarr.TrySearchAsync(query, null, indexerIds);
+
+                // The search didn't happen; that's not "nothing there".
+                if (releases is null)
+                {
+                    searchFailed = true;
+
+                    break;
+                }
 
                 foreach (var release in SameContent(releases, sizes).Take(CandidatesPerTorrent * group.Count()))
                 {
@@ -551,7 +586,25 @@ public class CrossSeedScanService : ICrossSeedScanService
                     remembering: !single);
             }
 
-            if (!token.IsCancellationRequested)
+            if (searchFailed)
+            {
+                failed += group.Count();
+                failedInARow++;
+
+                if (failedInARow >= FailuresBeforeStopping)
+                {
+                    refused = true;
+                    done += group.Count();
+
+                    break;
+                }
+            }
+            else
+            {
+                failedInARow = 0;
+            }
+
+            if (!token.IsCancellationRequested && !searchFailed)
             {
                 lock (_sync)
                 {
@@ -567,7 +620,7 @@ public class CrossSeedScanService : ICrossSeedScanService
             done += group.Count();
         }
 
-        return (done, torrents.Count, recent);
+        return (done, torrents.Count, recent, failed, refused);
     }
 
     private static long Length(string path)

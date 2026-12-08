@@ -869,12 +869,7 @@ else if (!string.IsNullOrWhiteSpace(Search.LastMessage))
     {
         change();
 
-        var settings =
-            await SettingsService.GetSettingsAsync();
-
-        settings.SizeReductionRules = _rules;
-
-        await SettingsService.SaveSettingsAsync(settings);
+        await SettingsService.UpdateAsync(settings => settings.SizeReductionRules = _rules);
 
         await LoadAsync();
     }

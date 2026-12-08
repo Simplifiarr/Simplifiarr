@@ -37,17 +37,16 @@
             <div class="group-card-title">@edited.SeriesTitle</div>
         </div>
 
-        <div style="padding: 0 1.1rem 1.1rem">
+        <div class="pad-body">
             <div class="d-flex flex-wrap align-items-center gap-2" style="font-size: 1.1rem">
                 <span>Keep the last</span>
-                <input class="form-control"
+                <input class="form-control mw-6rem"
                        type="number"
                        min="1"
-                       style="max-width: 6rem"
                        aria-label="How many"
                        value="@_count"
                        @oninput="e => SetCount(e.Value)" />
-                <select class="form-select" style="max-width: 10rem" aria-label="Of what" value="@_unit" @onchange="e => SetUnit(e.Value)">
+                <select class="form-select mw-10rem" aria-label="Of what" value="@_unit" @onchange="e => SetUnit(e.Value)">
                     <option value="@KeepUnit.Episodes">episodes</option>
                     <option value="@KeepUnit.Days">days</option>
                     <option value="@KeepUnit.Weeks">weeks</option>
@@ -130,7 +129,7 @@
                 }
             </div>
 
-            <div class="cell-actions mt-3" style="flex-wrap: wrap; align-items: center">
+            <div class="cell-actions mt-3 flex-wrap align-items-center">
                 <button type="button" class="btn btn-primary" disabled="@(_busy || !CanSave)" @onclick="() => SaveAsync(turnOn: true)">
                     @(_busy ? "Working..." : "Turn on")
                 </button>
@@ -149,7 +148,7 @@
                 <summary>More options</summary>
 
                 <div class="mt-2">
-                    <div class="detail-label" style="margin-top: 0">Deleted episodes go</div>
+                    <div class="detail-label mt-0">Deleted episodes go</div>
                     <div class="form-check">
                         <input id="del-recycle" class="form-check-input" type="radio" name="permanent" checked="@(!edited.Permanent)" @onchange="() => edited.Permanent = false" />
                         <label class="form-check-label" for="del-recycle">to Quarantine, where you can restore them</label>
@@ -163,7 +162,7 @@
                     {
                         <div class="detail-label">But always keep at least</div>
                         <div class="d-flex align-items-center gap-2">
-                            <input class="form-control" type="number" min="0" style="max-width: 6rem" placeholder="0" aria-label="At least" value="@edited.MinimumKeep" @oninput="e => SetFloor(e.Value)" />
+                            <input class="form-control mw-6rem" type="number" min="0" placeholder="0" aria-label="At least" value="@edited.MinimumKeep" @oninput="e => SetFloor(e.Value)" />
                             <span>episodes, for when the show is on a break</span>
                         </div>
                     }
@@ -172,14 +171,14 @@
                     {
                         <div class="detail-label">A new season takes over</div>
                         <div class="d-flex flex-wrap align-items-center gap-2">
-                            <select class="form-select" style="max-width: 18rem" aria-label="When" value="@edited.SeasonSwitch" @onchange="e => SetSwitch(e.Value)">
+                            <select class="form-select mw-18rem" aria-label="When" value="@edited.SeasonSwitch" @onchange="e => SetSwitch(e.Value)">
                                 <option value="@SeasonSwitch.FirstEpisode">with its first episode</option>
                                 <option value="@SeasonSwitch.AfterEpisodes">once this many episodes are in</option>
                                 <option value="@SeasonSwitch.AfterDays">this many days after it starts</option>
                             </select>
                             @if (edited.SeasonSwitch != SeasonSwitch.FirstEpisode)
                             {
-                                <input class="form-control" type="number" min="1" style="max-width: 6rem" aria-label="How many" value="@edited.SeasonSwitchValue" @oninput="e => SetSwitchValue(e.Value)" />
+                                <input class="form-control mw-6rem" type="number" min="1" aria-label="How many" value="@edited.SeasonSwitchValue" @oninput="e => SetSwitchValue(e.Value)" />
                             }
                         </div>
                     }
@@ -188,7 +187,7 @@
                     {
                         <div class="detail-label">Unwatched episodes still go after</div>
                         <div class="d-flex align-items-center gap-2">
-                            <input class="form-control" type="number" min="1" style="max-width: 6rem" placeholder="Never" aria-label="Days" value="@edited.UnwatchedAfterDays" @oninput="e => SetUnwatched(e.Value)" />
+                            <input class="form-control mw-6rem" type="number" min="1" placeholder="Never" aria-label="Days" value="@edited.UnwatchedAfterDays" @oninput="e => SetUnwatched(e.Value)" />
                             <span>days (blank: never)</span>
                         </div>
                     }
@@ -199,9 +198,9 @@
                         and is removed from @Client.Name when it stops, or after:
                     </div>
                     <div class="d-flex flex-wrap align-items-center gap-2">
-                        <input class="form-control" type="number" min="0" style="max-width: 6rem" placeholder="-" aria-label="Days" @bind="edited.SeedDays" />
+                        <input class="form-control mw-6rem" type="number" min="0" placeholder="-" aria-label="Days" @bind="edited.SeedDays" />
                         <span>days, or ratio</span>
-                        <input class="form-control" type="number" min="0" step="0.1" style="max-width: 6rem" placeholder="-" aria-label="Ratio" @bind="edited.SeedRatio" />
+                        <input class="form-control mw-6rem" type="number" min="0" step="0.1" placeholder="-" aria-label="Ratio" @bind="edited.SeedRatio" />
                     </div>
 
                     @if (IsSaved(edited))

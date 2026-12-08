@@ -29,6 +29,9 @@ public sealed partial class OmdbSource : IMetadataSource
     private static readonly SemaphoreSlim Gate = new(1, 1);
     private static DateTime _restUntilUtc = DateTime.MinValue;
 
+    // The key OMDb turned down; a new key in Settings is tried straight away.
+    private static string? _rejectedKey;
+
     private readonly HttpClient _http;
     private readonly string _cacheFolder;
 
@@ -251,6 +254,12 @@ public sealed partial class OmdbSource : IMetadataSource
             }
         }
 
+        // Said without asking OMDb again.
+        if (_rejectedKey is not null && _rejectedKey == key)
+        {
+            throw new InvalidOperationException("OMDb didn't accept the API key in Settings.");
+        }
+
         if (_restUntilUtc > DateTime.UtcNow)
         {
             return null;
@@ -278,6 +287,11 @@ public sealed partial class OmdbSource : IMetadataSource
             if (response.StatusCode == HttpStatusCode.Unauthorized || error.Contains("API key", StringComparison.OrdinalIgnoreCase))
             {
                 document.Dispose();
+
+                // Asking again with the same key only gets the same answer;
+                // it's left out until the key in Settings changes.
+                _rejectedKey = key;
+                AppLog.Warn("OMDb didn't accept the API key in Settings; it's left out until the key is changed.");
 
                 throw new InvalidOperationException("OMDb didn't accept the API key in Settings.");
             }

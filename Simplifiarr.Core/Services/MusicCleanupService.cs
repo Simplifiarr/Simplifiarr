@@ -442,7 +442,14 @@ public sealed class MusicCleanupService : IMusicCleanupService
         {
             foreach (var path in issue.Paths)
             {
-                var size = File.Exists(path) ? new FileInfo(path).Length : 0;
+                // Already moved or removed (by the step above, or by hand):
+                // there's nothing left to send, and nothing failed.
+                if (!File.Exists(path))
+                {
+                    continue;
+                }
+
+                var size = new FileInfo(path).Length;
                 var where = await _quarantine.QuarantineFileAsync(path);
 
                 await _history.AddRecordAsync(
@@ -454,7 +461,7 @@ public sealed class MusicCleanupService : IMusicCleanupService
                         QuarantinePath = where ?? string.Empty,
                         SizeBytes = size,
                         Success = where is not null,
-                        Message = where is not null ? $"Music: {Path.GetFileName(path)} was in two folders of {issue.Title}." : "Music: couldn't move it to Quarantine."
+                        Message = where is not null ? $"Music: {Path.GetFileName(path)} was in two folders of {issue.Title}." : $"Music: couldn't move {Path.GetFileName(path)} to Quarantine (the log says why)."
                     });
 
                 if (where is null)
@@ -532,7 +539,16 @@ public sealed class MusicCleanupService : IMusicCleanupService
                 continue;
             }
 
-            var size = File.Exists(path) ? new FileInfo(path).Length : 0;
+            // Already gone (moved with its folder, or removed by hand):
+            // nothing to send, and nothing failed.
+            if (!File.Exists(path))
+            {
+                done++;
+
+                continue;
+            }
+
+            var size = new FileInfo(path).Length;
             var quarantined = await _quarantine.QuarantineFileAsync(path);
 
             await _history.AddRecordAsync(
@@ -544,7 +560,7 @@ public sealed class MusicCleanupService : IMusicCleanupService
                     QuarantinePath = quarantined ?? string.Empty,
                     SizeBytes = size,
                     Success = quarantined is not null,
-                    Message = quarantined is not null ? $"Music: {issue.Title} - {issue.Detail}" : "Music: couldn't move it to Quarantine."
+                    Message = quarantined is not null ? $"Music: {issue.Title} - {issue.Detail}" : $"Music: couldn't move {Path.GetFileName(path)} to Quarantine (the log says why)."
                 });
 
             if (quarantined is null)

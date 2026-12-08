@@ -10,6 +10,53 @@ public static class FileContentComparer
 {
     private const int BufferSize = 1024 * 1024;
 
+    // Answers already worked out, for as long as neither file has changed.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> Remembered =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The same answer as <see cref="AreIdenticalAsync"/>, remembered while
+    /// both files keep their size and time: a scan that runs every hour
+    /// otherwise reads every real duplicate end to end each time. Only for
+    /// finding things to show; anything that deletes on the strength of the
+    /// answer must check again with <see cref="AreIdenticalAsync"/>.
+    /// </summary>
+    public static async Task<bool> AreIdenticalRememberedAsync(
+        string pathA,
+        string pathB,
+        CancellationToken cancellationToken = default)
+    {
+        string key;
+
+        try
+        {
+            var infoA = new FileInfo(pathA);
+            var infoB = new FileInfo(pathB);
+
+            if (!infoA.Exists || !infoB.Exists || infoA.Length != infoB.Length)
+            {
+                return false;
+            }
+
+            key = $"{pathA}|{infoA.LastWriteTimeUtc.Ticks}|{pathB}|{infoB.LastWriteTimeUtc.Ticks}|{infoA.Length}";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return false;
+        }
+
+        if (Remembered.TryGetValue(key, out var known))
+        {
+            return known;
+        }
+
+        var identical = await AreIdenticalAsync(pathA, pathB, cancellationToken);
+
+        Remembered[key] = identical;
+
+        return identical;
+    }
+
     public static async Task<bool> AreIdenticalAsync(
         string pathA,
         string pathB,

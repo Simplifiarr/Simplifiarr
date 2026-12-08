@@ -20,6 +20,12 @@ public class ProwlarrClient : IProwlarrClient
     public async Task<List<ProwlarrSearchResult>> SearchAsync(
         string query,
         int? categoryId = null,
+        IReadOnlyCollection<int>? indexerIds = null) =>
+        await TrySearchAsync(query, categoryId, indexerIds) ?? [];
+
+    public async Task<List<ProwlarrSearchResult>?> TrySearchAsync(
+        string query,
+        int? categoryId = null,
         IReadOnlyCollection<int>? indexerIds = null)
     {
         try
@@ -42,7 +48,7 @@ public class ProwlarrClient : IProwlarrClient
 
             if (json is null)
             {
-                return [];
+                return null;
             }
 
             using var document =
@@ -78,7 +84,7 @@ public class ProwlarrClient : IProwlarrClient
         }
         catch
         {
-            return [];
+            return null;
         }
     }
 

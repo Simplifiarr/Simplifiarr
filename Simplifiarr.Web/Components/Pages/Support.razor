@@ -163,11 +163,8 @@ else
 
         try
         {
-            var settings = await SettingsService.GetSettingsAsync();
-
-            settings.DetailedLoggingUntilUtc = on ? DateTime.UtcNow.AddHours(24) : null;
-
-            await SettingsService.SaveSettingsAsync(settings);
+            await SettingsService.UpdateAsync(settings =>
+                settings.DetailedLoggingUntilUtc = on ? DateTime.UtcNow.AddHours(24) : null);
 
             AppLog.Info(on ? "Detailed logging turned on for 24 hours." : "Detailed logging turned off.");
 

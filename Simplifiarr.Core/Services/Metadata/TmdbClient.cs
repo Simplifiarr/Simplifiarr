@@ -2,12 +2,15 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Net;
 using System.Text.Json;
+using Simplifiarr.Core.Utilities;
 
 namespace Simplifiarr.Core.Services.Metadata;
 
 /// <summary>
 /// TMDB's web API, shared by the movie and TV sources: a v3 key or a v4
-/// read access token, and each answer kept for half an hour.
+/// read access token, and each answer kept for half an hour. "TMDB
+/// doesn't have that" is kept for a week, on disk, so the nightly check
+/// doesn't ask about the same missing season every night.
 /// </summary>
 public sealed class TmdbClient
 {
@@ -15,6 +18,11 @@ public sealed class TmdbClient
     public const string Images = "https://image.tmdb.org/t/p/original";
 
     private static readonly TimeSpan KeptFor = TimeSpan.FromMinutes(30);
+    private static readonly TimeSpan NotFoundKeptFor = TimeSpan.FromDays(7);
+    private const string NotFoundFileName = "tmdb-not-found.json";
+
+    private readonly object _notFoundSync = new();
+    private Dictionary<string, DateTime>? _notFound;
 
     private readonly HttpClient _httpClient;
     private readonly ConcurrentDictionary<string, (DateTime Fetched, string Json)> _cache = new();
@@ -37,6 +45,11 @@ public sealed class TmdbClient
         if (_cache.TryGetValue(pathAndQuery, out var kept) && DateTime.UtcNow - kept.Fetched < KeptFor)
         {
             return kept.Json.Length == 0 ? null : kept.Json;
+        }
+
+        if (KnownMissing(pathAndQuery))
+        {
+            return null;
         }
 
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
@@ -64,6 +77,7 @@ public sealed class TmdbClient
             if (response.StatusCode == HttpStatusCode.NotFound)
             {
                 _cache[pathAndQuery] = (DateTime.UtcNow, string.Empty);
+                RememberMissing(pathAndQuery);
 
                 return null;
             }
@@ -83,6 +97,33 @@ public sealed class TmdbClient
             _cache[pathAndQuery] = (DateTime.UtcNow, json);
 
             return json;
+        }
+    }
+
+    private bool KnownMissing(string pathAndQuery)
+    {
+        lock (_notFoundSync)
+        {
+            _notFound ??= JsonFileStore.Load<Dictionary<string, DateTime>>(AppPaths.DataFile(NotFoundFileName)) ?? [];
+
+            return _notFound.TryGetValue(pathAndQuery, out var at) && DateTime.UtcNow - at < NotFoundKeptFor;
+        }
+    }
+
+    private void RememberMissing(string pathAndQuery)
+    {
+        lock (_notFoundSync)
+        {
+            _notFound ??= JsonFileStore.Load<Dictionary<string, DateTime>>(AppPaths.DataFile(NotFoundFileName)) ?? [];
+            _notFound[pathAndQuery] = DateTime.UtcNow;
+
+            // Old answers go, so the file stays small.
+            foreach (var stale in _notFound.Where(entry => DateTime.UtcNow - entry.Value >= NotFoundKeptFor).Select(entry => entry.Key).ToList())
+            {
+                _notFound.Remove(stale);
+            }
+
+            JsonFileStore.Save(AppPaths.DataFile(NotFoundFileName), _notFound);
         }
     }
 

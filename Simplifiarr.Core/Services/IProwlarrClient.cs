@@ -17,6 +17,18 @@ public interface IProwlarrClient
         IReadOnlyCollection<int>? indexerIds = null);
 
     /// <summary>
+    /// Like <see cref="SearchAsync"/>, but null when the search itself
+    /// failed - Prowlarr couldn't be reached, timed out, or said its
+    /// trackers were unavailable - rather than finding nothing. A failed
+    /// search shouldn't be remembered as "nothing there".
+    /// </summary>
+    async Task<List<ProwlarrSearchResult>?> TrySearchAsync(
+        string query,
+        int? categoryId = null,
+        IReadOnlyCollection<int>? indexerIds = null) =>
+        await SearchAsync(query, categoryId, indexerIds);
+
+    /// <summary>
     /// Prowlarr's torrent indexers, so a search can be kept to some of
     /// them. Empty when Prowlarr can't be reached.
     /// </summary>

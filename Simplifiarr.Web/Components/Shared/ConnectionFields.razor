@@ -7,10 +7,10 @@
 <div class="group-card">
     <div class="group-card-header">
         <div class="group-card-title">@Name</div>
-        <div class="group-card-meta" style="white-space: normal">@Purpose</div>
+        <div class="group-card-meta text-wrap">@Purpose</div>
     </div>
 
-    <div style="padding: 0 1.1rem 1.1rem">
+    <div class="pad-body">
         <div class="row g-3">
             <div class="@(HasApiKey ? "col-md-6" : "col-12")">
                 <label class="form-label" for="@($"{_id}-url")">Address</label>
@@ -35,7 +35,7 @@
             }
         </div>
 
-        <div class="cell-actions mt-3" style="flex-wrap: wrap; align-items: center">
+        <div class="cell-actions mt-3 flex-wrap align-items-center">
             <button type="button"
                     class="btn btn-secondary btn-sm"
                     disabled="@_isTesting"

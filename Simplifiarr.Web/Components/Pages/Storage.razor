@@ -726,10 +726,8 @@ else
 
     private async Task SetRuleAsync(StoragePlanRules rule, bool on)
     {
-        var settings = await SettingsService.GetSettingsAsync();
-
-        settings.StoragePlanRules = on ? settings.StoragePlanRules | rule : settings.StoragePlanRules & ~rule;
-        await SettingsService.SaveSettingsAsync(settings);
+        await SettingsService.UpdateAsync(settings =>
+            settings.StoragePlanRules = on ? settings.StoragePlanRules | rule : settings.StoragePlanRules & ~rule);
 
         _showPlanList = false;
         await LoadAsync();

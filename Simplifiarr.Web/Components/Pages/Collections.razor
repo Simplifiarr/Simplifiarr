@@ -253,8 +253,7 @@ else
                     <label class="visually-hidden" for="member-filter">Filter by title</label>
                     <input id="member-filter"
                            type="search"
-                           class="form-control form-control-sm"
-                           style="width: 14rem"
+                           class="form-control form-control-sm w-14rem"
                            placeholder="Filter by title"
                            @bind="_memberFilter"
                            @bind:event="oninput"
@@ -348,8 +347,7 @@ else
                     <label class="visually-hidden" for="add-filter">Filter by title</label>
                     <input id="add-filter"
                            type="search"
-                           class="form-control form-control-sm"
-                           style="width: 14rem"
+                           class="form-control form-control-sm w-14rem"
                            placeholder="Filter by title"
                            @bind="_addFilter"
                            @bind:event="oninput"
@@ -393,7 +391,7 @@ else
                     var showOpen = _openShows.Contains(show.Title);
 
                     <div class="group-card" @key="show.Title">
-                        <div class="group-card-header" style="align-items: center">
+                        <div class="group-card-header align-items-center">
                             <div class="group-card-title">
                                 @show.Title
                                 <span class="cell-note ms-1">· @show.EpisodeCount episode(s)</span>
@@ -420,7 +418,7 @@ else
                         {
                             @foreach (var season in show.Seasons)
                             {
-                                <div class="action-row" style="border-top: 1px solid var(--app-border)">
+                                <div class="action-row divider-top">
                                     <div>
                                         <div class="action-row-title">
                                             @(season.Season.HasValue ? $"Season {season.Season:00}" : "Season unknown")
@@ -536,7 +534,7 @@ else
         }
     }
 
-    <div class="cell-actions mt-4" style="align-items: center; flex-wrap: wrap">
+    <div class="cell-actions mt-4 flex-wrap align-items-center">
         @if (_confirmDelete)
         {
             <button type="button"
@@ -551,7 +549,7 @@ else
                 Cancel
             </button>
 
-            <span class="cell-note" style="white-space: normal">
+            <span class="cell-note text-wrap">
                 Removes the list from Simplifiarr only. No files are touched, and a collection already
                 sent to Jellyfin stays there until you delete it in Jellyfin.
             </span>
@@ -1050,14 +1048,6 @@ else
             return "never";
         }
 
-        var age = DateTime.UtcNow - utc.Value;
-
-        return age.TotalMinutes < 1 ? "just now"
-            : age.TotalMinutes < 2 ? "a minute ago"
-            : age.TotalHours < 1 ? $"{(int)age.TotalMinutes} minutes ago"
-            : age.TotalHours < 2 ? "an hour ago"
-            : age.TotalDays < 1 ? $"{(int)age.TotalHours} hours ago"
-            : age.TotalDays < 2 ? "yesterday"
-            : $"{(int)age.TotalDays} days ago";
+        return Simplifiarr.Core.Utilities.TimeAgo.Since(utc.Value);
     }
 }

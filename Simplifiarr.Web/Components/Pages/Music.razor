@@ -140,7 +140,7 @@ else
                         <div class="group-card-header">
                             <div>
                                 <div class="group-card-title">@issue.Title</div>
-                                <div class="group-card-meta" style="white-space: normal">@issue.Detail</div>
+                                <div class="group-card-meta text-wrap">@issue.Detail</div>
                                 <div class="cell-note mt-1"><code>@issue.Folder</code></div>
                             </div>
                             @if (issue.Bytes > 0)
@@ -386,7 +386,7 @@ else
 
             <div class="toolbar">
                 <div class="toolbar-summary">
-                    <input type="search" class="form-control form-control-sm d-inline-block" style="width: 14rem" placeholder="Filter by artist or album"
+                    <input type="search" class="form-control form-control-sm d-inline-block w-14rem" placeholder="Filter by artist or album"
                            @bind="_filter" @bind:event="oninput" aria-label="Filter albums" />
                     <span class="ms-2"><strong>@albums.Count</strong> album(s) with tracks that can become @MusicFormats.Label(_format)</span>
                     @if (HidingSeeding)
@@ -782,14 +782,13 @@ else
 
     private async Task SaveDefaultsAsync()
     {
-        var settings = await SettingsService.GetSettingsAsync();
-
-        settings.MusicConvertFormat = _format;
-        settings.MusicConvertMode = _mode;
-        settings.MusicConvertOutputFolder = _outputFolder;
-        settings.MusicConvertHideSeeding = _hideSeeding;
-
-        await SettingsService.SaveSettingsAsync(settings);
+        await SettingsService.UpdateAsync(settings =>
+        {
+            settings.MusicConvertFormat = _format;
+            settings.MusicConvertMode = _mode;
+            settings.MusicConvertOutputFolder = _outputFolder;
+            settings.MusicConvertHideSeeding = _hideSeeding;
+        });
 
         _defaultsSaved = true;
     }

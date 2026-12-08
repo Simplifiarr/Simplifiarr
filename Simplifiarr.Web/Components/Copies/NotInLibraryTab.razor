@@ -357,7 +357,7 @@ else if (_activeTab == TvTab)
                     </div>
                 </div>
 
-                <div class="action-row" style="border-top: 1px solid var(--app-border)">
+                <div class="action-row divider-top">
                     @if (_confirmingGroups.Contains(key))
                     {
                         <div>
@@ -427,7 +427,7 @@ else if (_activeTab == TvTab)
                     }
                     else
                     {
-                        <div class="cell-actions" style="flex-wrap: wrap">
+                        <div class="cell-actions flex-wrap">
                             <button type="button"
                                     class="btn btn-primary btn-sm"
                                     disabled="@(_isExecuting || _isScanning)"
@@ -455,7 +455,7 @@ else if (_activeTab == TvTab)
                     }
                 </div>
 
-                <details style="border-top: 1px solid var(--app-border)">
+                <details class="divider-top">
                     <summary style="padding: .7rem 1.1rem">Episodes one by one</summary>
 
                     <div class="table-scroll">

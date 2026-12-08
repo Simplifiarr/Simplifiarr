@@ -939,7 +939,8 @@ public class DownloadCleanupService
 
         foreach (var library in others)
         {
-            if (await FileContentComparer.AreIdenticalAsync(
+            // Removing it checks again, byte for byte.
+            if (await FileContentComparer.AreIdenticalRememberedAsync(
                     download.FullPath,
                     library.FullPath,
                     cancellationToken))

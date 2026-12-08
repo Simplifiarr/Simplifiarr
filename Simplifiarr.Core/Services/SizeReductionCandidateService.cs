@@ -67,6 +67,9 @@ public class SizeReductionCandidateService
 
     public event Action? Changed;
 
+    /// <summary>This many failed searches in a row and Prowlarr is taken to have stopped answering: the search stops.</summary>
+    public const int FailuresBeforeStopping = 5;
+
     public async Task SearchAsync(
         string? driveName = null)
     {
@@ -108,18 +111,28 @@ public class SizeReductionCandidateService
             }
 
             var filesWithSmaller = 0;
+            var notSearched = 0;
 
             foreach (var profile in profiles)
             {
-                filesWithSmaller +=
+                var (withSmaller, failed) =
                     await SearchDriveAsync(profile, token);
+
+                filesWithSmaller += withSmaller;
+                notSearched += failed;
             }
 
-            Finish(
-                true,
+            var message =
                 filesWithSmaller == 0
                     ? "Search finished. No smaller releases were found."
-                    : $"Search finished. {filesWithSmaller} file(s) have a smaller release.");
+                    : $"Search finished. {filesWithSmaller} file(s) have a smaller release.";
+
+            if (notSearched > 0)
+            {
+                message += $" {notSearched} file(s) couldn't be searched because Prowlarr didn't answer in time; they kept their earlier results.";
+            }
+
+            Finish(notSearched == 0, message);
         }
         catch (OperationCanceledException)
         {
@@ -198,7 +211,7 @@ public class SizeReductionCandidateService
     /// drive's results in one go. Returns how many files have a smaller
     /// release.
     /// </summary>
-    private async Task<int> SearchDriveAsync(
+    private async Task<(int WithSmaller, int Failed)> SearchDriveAsync(
         DriveProfile profile,
         CancellationToken token)
     {
@@ -225,6 +238,11 @@ public class SizeReductionCandidateService
                 StringComparer.OrdinalIgnoreCase);
 
         var anyResults = false;
+        var anySearched = false;
+        var failedInARow = 0;
+
+        // Files whose search failed keep what was found for them before.
+        var notSearched = new HashSet<Guid>();
 
         for (var index = 0; index < assets.Count; index++)
         {
@@ -247,9 +265,25 @@ public class SizeReductionCandidateService
 
             if (!searchesByQuery.TryGetValue(key, out var releases))
             {
-                releases =
-                    await _prowlarrClient.SearchAsync(query, categoryId);
+                var answer =
+                    await _prowlarrClient.TrySearchAsync(query, categoryId);
 
+                if (answer is null)
+                {
+                    notSearched.Add(asset.Id);
+
+                    if (++failedInARow >= FailuresBeforeStopping)
+                    {
+                        throw new InvalidOperationException(
+                            $"Prowlarr stopped answering ({FailuresBeforeStopping} searches in a row failed or timed out). Its trackers may be busy or limiting searches.");
+                    }
+
+                    continue;
+                }
+
+                failedInARow = 0;
+                anySearched = true;
+                releases = answer;
                 searchesByQuery[key] = releases;
             }
 
@@ -265,7 +299,7 @@ public class SizeReductionCandidateService
 
         // Every single search coming back empty means Prowlarr stopped
         // answering part-way, not that the indexers have nothing at all.
-        if (assets.Count > 0 && !anyResults)
+        if (assets.Count > 0 && anySearched && !anyResults)
         {
             throw new InvalidOperationException(
                 $"Prowlarr returned nothing for any of the {assets.Count} file(s) on {profile.Name}.");
@@ -273,17 +307,26 @@ public class SizeReductionCandidateService
 
         foreach (var tier in TierNames)
         {
+            var kept =
+                _candidateCache.GetCandidates(profile.Name, tier)
+                    .Where(candidate => notSearched.Contains(candidate.MediaAssetId))
+                    .ToList();
+
             _candidateCache.SetCandidates(
                 profile.Name,
                 tier,
-                found.Where(candidate =>
-                    string.Equals(candidate.AssetResolution, tier, StringComparison.OrdinalIgnoreCase)));
+                found
+                    .Where(candidate =>
+                        string.Equals(candidate.AssetResolution, tier, StringComparison.OrdinalIgnoreCase))
+                    .Concat(kept));
         }
 
-        return found
-            .Select(candidate => candidate.MediaAssetId)
-            .Distinct()
-            .Count();
+        return (
+            found
+                .Select(candidate => candidate.MediaAssetId)
+                .Distinct()
+                .Count(),
+            notSearched.Count);
     }
 
     /// <summary>

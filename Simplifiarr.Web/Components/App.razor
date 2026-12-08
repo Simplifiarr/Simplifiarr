@@ -89,6 +89,39 @@
 
             window.simplifiarrTheme.apply(
                 window.simplifiarrTheme.getPreference());
+
+            // The phone menu. Listening on the document (not the button)
+            // keeps working however often Blazor re-draws the layout, and
+            // the open state lives on <html>, which it never replaces.
+            function setNavOpen(open) {
+                document.documentElement.classList.toggle("nav-open", open);
+
+                var button = document.querySelector("[data-nav-toggle]");
+
+                if (button) {
+                    button.setAttribute("aria-expanded", open ? "true" : "false");
+                }
+            }
+
+            document.addEventListener("click", function (event) {
+                var target = event.target;
+
+                if (!target || !target.closest) {
+                    return;
+                }
+
+                if (target.closest("[data-nav-toggle]")) {
+                    setNavOpen(!document.documentElement.classList.contains("nav-open"));
+                } else if (target.closest("[data-nav-close]") || target.closest(".app-sidebar a")) {
+                    setNavOpen(false);
+                }
+            });
+
+            document.addEventListener("keydown", function (event) {
+                if (event.key === "Escape" && document.documentElement.classList.contains("nav-open")) {
+                    setNavOpen(false);
+                }
+            });
         })();
     </script>
     <link rel="stylesheet" href="@Assets["lib/bootstrap/dist/css/bootstrap.min.css"]" />
