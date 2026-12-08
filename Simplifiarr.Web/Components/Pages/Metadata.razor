@@ -332,10 +332,12 @@ else if (_settings is not null)
                                 <button type="button" class="btn btn-link btn-sm" title="The episodes were matched to another show (the original instead of a remake...): say which it is." @onclick="() => ToggleChoose(group.Key)">
                                     Wrong show...
                                 </button>
-                                @EditButton(group.Key)
-                                <button type="button" class="btn btn-link btn-sm" title="It's right as it is: never suggest changes to this show or its episodes. Undo it under Handled." @onclick="() => LockShowAsync(group.Key)">
-                                    <i class="bi bi-check2-circle" aria-hidden="true"></i> Leave as is
-                                </button>
+                                <MoreMenu Title="More for this show">
+                                    @EditButton(group.Key)
+                                    <button type="button" class="btn btn-link btn-sm" title="It's right as it is: never suggest changes to this show or its episodes. Undo it under Handled." @onclick="() => LockShowAsync(group.Key)">
+                                        <i class="bi bi-check2-circle" aria-hidden="true"></i> Leave as is
+                                    </button>
+                                </MoreMenu>
                             </div>
                         </div>
                         @if (_choosing == group.Key)
@@ -849,12 +851,14 @@ else if (_settings is not null)
             }
             else
             {
-                <button type="button" class="btn btn-secondary btn-sm" disabled="@(exact.Count == 0)" @onclick="() => _confirm = exact">
-                    Apply all exact matches (@exact.Count)...
-                </button>
                 <button type="button" class="btn btn-primary btn-sm" disabled="@(ticked.Count == 0)" @onclick="() => _confirm = ticked">
                     Apply ticked (@ticked.Count)...
                 </button>
+                <MoreMenu Title="More ways to apply" ButtonClass="btn-secondary">
+                    <button type="button" class="btn btn-link btn-sm" disabled="@(exact.Count == 0)" @onclick="() => _confirm = exact">
+                        Apply all exact matches (@exact.Count)...
+                    </button>
+                </MoreMenu>
             }
         </div>
     };
@@ -1047,6 +1051,14 @@ else if (_settings is not null)
     }
 
     private string? _editing;
+
+    /// <summary>"Find it..." / "Wrong show..." / "Not this one...": say which it really is.</summary>
+    private RenderFragment ChooseButton(MetadataItem item, MetadataReview review) => __builder =>
+    {
+        <button type="button" class="btn btn-link btn-sm" @onclick="() => ToggleChoose(item.Id)">
+            @(review.Match == MetadataMatch.None ? "Find it..." : item.Level == MetadataLevel.Series ? "Wrong show..." : "Not this one...")
+        </button>
+    };
 
     /// <summary>"Edit...": every detail by hand; an album's tags, and its tracks'.</summary>
     private RenderFragment EditButton(string itemId) => __builder =>
@@ -1351,22 +1363,30 @@ else if (_settings is not null)
                         as <a href="@review.Link" target="_blank" rel="noreferrer noopener">@review.FoundAs</a> on @review.MatchSource
                     </span>
                 }
-                @if (!episode)
-                {
-                    <button type="button" class="btn btn-link btn-sm" @onclick="() => ToggleChoose(item.Id)">
-                        @(review.Match == MetadataMatch.None ? "Find it..." : item.Level == MetadataLevel.Series ? "Wrong show..." : "Not this one...")
-                    </button>
+                @{
+                    // One likely action stays out; the rest are under "⋯".
+                    var chooseOut = !episode && review.Match != MetadataMatch.Exact;
                 }
-                @if (review.Partial && review.MatchSource == MusicAlbumSources.MusicBrainz)
+                @if (chooseOut)
                 {
-                    <button type="button" class="btn btn-link btn-sm" title="The folder holds tracks of more than one release: move each to its own release's folder, and what can't be checked to a Sort folder" @onclick="() => ToggleSplitAsync(review)">
-                        <i class="bi bi-diagram-2" aria-hidden="true"></i> Split into releases...
-                    </button>
+                    @ChooseButton(item, review)
                 }
-                @EditButton(item.Id)
-                <button type="button" class="btn btn-link btn-sm" title="@(item.Level == MetadataLevel.Series ? "It's right as it is: never suggest changes to this show or its episodes. Undo it under Handled." : "It's right as it is: never suggest changes to it. Undo it under Handled.")" @onclick="() => LockItem(item)">
-                    <i class="bi bi-check2-circle" aria-hidden="true"></i> Leave as is
-                </button>
+                <MoreMenu Title="More for this one">
+                    @if (!episode && !chooseOut)
+                    {
+                        @ChooseButton(item, review)
+                    }
+                    @if (review.Partial && review.MatchSource == MusicAlbumSources.MusicBrainz)
+                    {
+                        <button type="button" class="btn btn-link btn-sm" title="The folder holds tracks of more than one release: move each to its own release's folder, and what can't be checked to a Sort folder" @onclick="() => ToggleSplitAsync(review)">
+                            <i class="bi bi-diagram-2" aria-hidden="true"></i> Split into releases...
+                        </button>
+                    }
+                    @EditButton(item.Id)
+                    <button type="button" class="btn btn-link btn-sm" title="@(item.Level == MetadataLevel.Series ? "It's right as it is: never suggest changes to this show or its episodes. Undo it under Handled." : "It's right as it is: never suggest changes to it. Undo it under Handled.")" @onclick="() => LockItem(item)">
+                        <i class="bi bi-check2-circle" aria-hidden="true"></i> Leave as is
+                    </button>
+                </MoreMenu>
             </div>
             @if (_kind == MetadataKind.Books && review.Match == MetadataMatch.None)
             {

@@ -44,9 +44,11 @@
             }
             else
             {
-                <button type="button" class="btn btn-outline-danger btn-sm" disabled="@_checkingArr" @onclick="() => _confirmRemoveAll = true">
-                    Remove all not found (@removable)...
-                </button>
+                <MoreMenu Title="More" ButtonClass="btn-secondary">
+                    <button type="button" class="btn btn-link btn-sm text-danger" disabled="@_checkingArr" @onclick="() => _confirmRemoveAll = true">
+                        <i class="bi bi-trash" aria-hidden="true"></i> Remove all not found (@removable)...
+                    </button>
+                </MoreMenu>
             }
         }
     </div>

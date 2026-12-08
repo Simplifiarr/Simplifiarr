@@ -286,6 +286,14 @@ else if (!string.IsNullOrWhiteSpace(Search.LastMessage))
                                 <button type="button" class="btn btn-danger btn-sm" disabled="@_busy" @onclick="() => CancelAsync(download)">Cancel it</button>
                                 <button type="button" class="btn btn-secondary btn-sm" @onclick="() => _confirmCancel = null">Keep</button>
                             }
+                            else if (download.Status == SizeReductionDownloadStatus.ReadyToSwap)
+                            {
+                                <MoreMenu Title="More for this download">
+                                    <button type="button" class="btn btn-link btn-sm text-danger" @onclick="() => _confirmCancel = download.Id">
+                                        <i class="bi bi-x-circle" aria-hidden="true"></i> Cancel the download...
+                                    </button>
+                                </MoreMenu>
+                            }
                             else
                             {
                                 <button type="button" class="btn btn-outline-danger btn-sm" @onclick="() => _confirmCancel = download.Id">Cancel...</button>
@@ -440,12 +448,11 @@ else if (!string.IsNullOrWhiteSpace(Search.LastMessage))
                             }
                             else
                             {
-                                <button type="button"
-                                        class="btn btn-outline-secondary btn-sm"
-                                        title="Never offer a smaller copy of this file"
-                                        @onclick="() => IgnoreFileAsync(group)">
-                                    Ignore file
-                                </button>
+                                <MoreMenu Title="More for this file">
+                                    <button type="button" class="btn btn-link btn-sm" title="Never offer a smaller copy of this file" @onclick="() => IgnoreFileAsync(group)">
+                                        <i class="bi bi-eye-slash" aria-hidden="true"></i> Ignore this file
+                                    </button>
+                                </MoreMenu>
                             }
                         </div>
                     </div>
@@ -531,13 +538,11 @@ else if (!string.IsNullOrWhiteSpace(Search.LastMessage))
                                                             else
                                                             {
                                                                 <button type="button" class="btn btn-secondary btn-sm" @onclick="() => _confirmDownload = release">Download</button>
-                                                                <button type="button"
-                                                                        class="btn btn-outline-secondary btn-sm"
-                                                                        title="Ignore this release: hide it from now on"
-                                                                        aria-label="Ignore this release"
-                                                                        @onclick="() => IgnoreReleaseAsync(release)">
-                                                                    <i class="bi bi-eye-slash" aria-hidden="true"></i>
-                                                                </button>
+                                                                <MoreMenu Title="More for this release">
+                                                                    <button type="button" class="btn btn-link btn-sm" title="Hide this release from now on" @onclick="() => IgnoreReleaseAsync(release)">
+                                                                        <i class="bi bi-eye-slash" aria-hidden="true"></i> Ignore this release
+                                                                    </button>
+                                                                </MoreMenu>
                                                             }
                                                         }
                                                     </div>

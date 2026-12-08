@@ -1,0 +1,47 @@
+@* A "⋯" menu for a row's or a page's less-used actions, so each shows one main button.
+   Its items are ordinary buttons; picking one, clicking outside or pressing Escape closes it. *@
+
+<div class="more-menu" @onkeydown="OnKey">
+    <button type="button" class="btn @ButtonClass btn-sm more-menu-toggle" aria-haspopup="menu" aria-expanded="@_open" title="@Title" @onclick="() => _open = !_open">
+        @if (Label is null)
+        {
+            <i class="bi bi-three-dots" aria-hidden="true"></i>
+            <span class="visually-hidden">@Title</span>
+        }
+        else
+        {
+            @Label <i class="bi bi-chevron-down small" aria-hidden="true"></i>
+        }
+    </button>
+    @if (_open)
+    {
+        <div class="more-menu-backdrop" @onclick="() => _open = false"></div>
+        <div class="more-menu-list @(Up ? "up" : null)" role="menu" @onclick="() => _open = false">
+            @ChildContent
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    /// <summary>Text for the button; just "⋯" when there is none.</summary>
+    [Parameter] public string? Label { get; set; }
+
+    [Parameter] public string Title { get; set; } = "More";
+
+    [Parameter] public string ButtonClass { get; set; } = "btn-link";
+
+    /// <summary>Opens above the button, for a bar at the bottom of the page.</summary>
+    [Parameter] public bool Up { get; set; }
+
+    private bool _open;
+
+    private void OnKey(KeyboardEventArgs args)
+    {
+        if (args.Key == "Escape")
+        {
+            _open = false;
+        }
+    }
+}

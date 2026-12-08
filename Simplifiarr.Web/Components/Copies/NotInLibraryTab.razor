@@ -157,18 +157,20 @@ else if (_activeTab == MoviesTab)
 
                 <div class="toolbar-actions">
                     <button type="button"
-                            class="btn btn-secondary btn-sm"
-                            disabled="@(_isScanning || _isExecuting || GetPromotableMovieCandidates().Count == 0)"
-                            @onclick="() => RequestMovieBatchConfirm(GetPromotableMovieCandidates())">
-                        Link all
-                    </button>
-
-                    <button type="button"
                             class="btn btn-primary btn-sm"
                             disabled="@(_isScanning || _isExecuting || _movieSelection.Count == 0)"
                             @onclick="() => RequestMovieBatchConfirm(GetSelectedPromotableMovieCandidates())">
                         Link selected (@_movieSelection.Count)
                     </button>
+
+                    <MoreMenu Title="More ways to link" ButtonClass="btn-secondary">
+                        <button type="button"
+                                class="btn btn-link btn-sm"
+                                disabled="@(_isScanning || _isExecuting || GetPromotableMovieCandidates().Count == 0)"
+                                @onclick="() => RequestMovieBatchConfirm(GetPromotableMovieCandidates())">
+                            Link all (@GetPromotableMovieCandidates().Count)...
+                        </button>
+                    </MoreMenu>
                 </div>
             </div>
         }
@@ -269,22 +271,24 @@ else if (_activeTab == MoviesTab)
                                             </button>
                                         }
 
-                                        @if (candidate.WasPreviouslyPromoted)
-                                        {
+                                        <MoreMenu Title="More for this movie">
                                             <button type="button"
-                                                    class="btn btn-outline-danger btn-sm"
+                                                    class="btn btn-link btn-sm"
                                                     disabled="@(_isScanning || _isExecuting)"
-                                                    @onclick="() => _confirmingDownloadDelete.Add(candidate.SourcePath)">
-                                                Remove download
+                                                    @onclick="() => IgnoreMovieCandidate(candidate)">
+                                                <i class="bi bi-eye-slash" aria-hidden="true"></i> Ignore
                                             </button>
-                                        }
 
-                                        <button type="button"
-                                                class="btn btn-secondary btn-sm"
-                                                disabled="@(_isScanning || _isExecuting)"
-                                                @onclick="() => IgnoreMovieCandidate(candidate)">
-                                            Ignore
-                                        </button>
+                                            @if (candidate.WasPreviouslyPromoted)
+                                            {
+                                                <button type="button"
+                                                        class="btn btn-link btn-sm text-danger"
+                                                        disabled="@(_isScanning || _isExecuting)"
+                                                        @onclick="() => _confirmingDownloadDelete.Add(candidate.SourcePath)">
+                                                    <i class="bi bi-trash" aria-hidden="true"></i> Remove download...
+                                                </button>
+                                            }
+                                        </MoreMenu>
                                     </div>
                                 }
                             </td>
@@ -435,22 +439,24 @@ else if (_activeTab == TvTab)
                                 Link all @episodes.Count
                             </button>
 
-                            <button type="button"
-                                    class="btn btn-secondary btn-sm"
-                                    disabled="@(_isExecuting || _isScanning)"
-                                    @onclick="() => _confirmingIgnoreSeason.Add(key)">
-                                Ignore season
-                            </button>
-
-                            @if (showEpisodes.Count > episodes.Count)
-                            {
+                            <MoreMenu Title="More for this season">
                                 <button type="button"
-                                        class="btn btn-secondary btn-sm"
+                                        class="btn btn-link btn-sm"
                                         disabled="@(_isExecuting || _isScanning)"
-                                        @onclick="() => _confirmingIgnoreShow.Add(key.Title)">
-                                    Ignore whole show (@showEpisodes.Count)
+                                        @onclick="() => _confirmingIgnoreSeason.Add(key)">
+                                    <i class="bi bi-eye-slash" aria-hidden="true"></i> Ignore season...
                                 </button>
-                            }
+
+                                @if (showEpisodes.Count > episodes.Count)
+                                {
+                                    <button type="button"
+                                            class="btn btn-link btn-sm"
+                                            disabled="@(_isExecuting || _isScanning)"
+                                            @onclick="() => _confirmingIgnoreShow.Add(key.Title)">
+                                        <i class="bi bi-eye-slash" aria-hidden="true"></i> Ignore whole show (@showEpisodes.Count)...
+                                    </button>
+                                }
+                            </MoreMenu>
                         </div>
                     }
                 </div>
@@ -507,12 +513,14 @@ else if (_activeTab == TvTab)
                                                     </button>
                                                 }
 
-                                                <button type="button"
-                                                        class="btn btn-secondary btn-sm"
-                                                        disabled="@(_isExecuting || _isScanning)"
-                                                        @onclick="() => IgnoreMovieCandidate(episode)">
-                                                    Ignore
-                                                </button>
+                                                <MoreMenu Title="More for this episode">
+                                                    <button type="button"
+                                                            class="btn btn-link btn-sm"
+                                                            disabled="@(_isExecuting || _isScanning)"
+                                                            @onclick="() => IgnoreMovieCandidate(episode)">
+                                                        <i class="bi bi-eye-slash" aria-hidden="true"></i> Ignore
+                                                    </button>
+                                                </MoreMenu>
                                             </div>
                                         </td>
 

@@ -2562,3 +2562,82 @@ tr.is-left-out > td {
 .metadata-split-tracks li {
     overflow-wrap: anywhere;
 }
+
+/* "⋯" More menu: a row's or a page's less-used actions. */
+
+.more-menu {
+    position: relative;
+    display: inline-block;
+}
+
+.more-menu-toggle .bi-three-dots {
+    font-size: 1.1em;
+}
+
+.more-menu-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 1040;
+}
+
+.more-menu-list {
+    position: absolute;
+    top: 100%;
+    right: 0;
+    z-index: 1041;
+    min-width: 13rem;
+    margin-top: .25rem;
+    padding: .3rem;
+    display: flex;
+    flex-direction: column;
+    background: var(--app-surface);
+    border: 1px solid var(--app-border);
+    border-radius: var(--app-radius-sm);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, .16);
+}
+
+.more-menu-list.up {
+    top: auto;
+    bottom: 100%;
+    margin: 0 0 .25rem;
+}
+
+.more-menu-list > .btn,
+.more-menu-list > label {
+    display: block;
+    width: 100%;
+    text-align: left;
+    white-space: nowrap;
+    padding: .35rem .6rem;
+    border: 0;
+    border-radius: calc(var(--app-radius-sm) - 2px);
+    color: var(--app-text);
+    text-decoration: none;
+}
+
+.more-menu-list > .btn:hover:not(:disabled),
+.more-menu-list > .btn:focus-visible {
+    background: var(--app-raised);
+}
+
+.more-menu-list > .btn.text-danger {
+    color: var(--app-danger);
+}
+
+.more-menu-list > .btn .bi {
+    width: 1.25em;
+    margin-right: .35rem;
+    color: var(--app-muted);
+}
+
+.more-menu-list > hr {
+    margin: .25rem 0;
+}
+
+/* Let an open menu show past a card's clipped edges. */
+.group-card:has(.more-menu-list),
+.panel:has(.more-menu-list),
+.table-responsive:has(.more-menu-list),
+.table-scroll:has(.more-menu-list) {
+    overflow: visible;
+}

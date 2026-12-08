@@ -133,13 +133,17 @@ else
                             }
                             else
                             {
-                                @if (last is not null)
-                                {
-                                    <button type="button" class="btn btn-secondary btn-sm" disabled="@(_working || Cleanup.IsBusy)" @onclick="() => _confirmUndo = true">Undo tidy all...</button>
-                                }
                                 @if (tidyable.Count > 0)
                                 {
                                     <button type="button" class="btn btn-primary btn-sm" disabled="@(_working || Cleanup.IsBusy)" @onclick="() => _confirmTidyAll = true">Tidy all...</button>
+                                }
+                                @if (last is not null)
+                                {
+                                    <MoreMenu Title="More" ButtonClass="btn-secondary">
+                                        <button type="button" class="btn btn-link btn-sm" disabled="@(_working || Cleanup.IsBusy)" @onclick="() => _confirmUndo = true">
+                                            <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> Undo the last tidy all...
+                                        </button>
+                                    </MoreMenu>
                                 }
                             }
                         </div>
