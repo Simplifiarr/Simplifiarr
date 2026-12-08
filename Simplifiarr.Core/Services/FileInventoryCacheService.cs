@@ -215,6 +215,41 @@ public class FileInventoryCacheService
         }
     }
 
+    public void Forget(
+        IEnumerable<string> paths)
+    {
+        var gone =
+            paths
+                .Where(path => !string.IsNullOrWhiteSpace(path))
+                .Select(NormalizeKey)
+                .ToList();
+
+        if (gone.Count == 0)
+        {
+            return;
+        }
+
+        bool IsGone(string fullPath) =>
+            gone.Any(path =>
+                string.Equals(fullPath, path, StringComparison.OrdinalIgnoreCase) ||
+                fullPath.StartsWith(path + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase));
+
+        lock (_sync)
+        {
+            var changed = 0;
+
+            foreach (var entry in _entries.Values)
+            {
+                changed += entry.Files.RemoveAll(file => IsGone(file.FullPath));
+            }
+
+            if (changed > 0 && _session is null)
+            {
+                SaveToDisk();
+            }
+        }
+    }
+
     private static string NormalizeKey(
         string folderPath)
     {

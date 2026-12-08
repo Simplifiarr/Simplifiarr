@@ -618,6 +618,12 @@ public sealed class CopiesService : ICopiesService
             return null;
         }
 
+        // The listing can be a saved one: what's been deleted since isn't offered again.
+        if (!Directory.Exists(folder) && !File.Exists(folder))
+        {
+            return null;
+        }
+
         // An unfinished part written to lately is still downloading, even
         // if no torrent seems to own it (one added since, say).
         if (entries.Any(seen =>
@@ -1345,6 +1351,7 @@ public sealed class CopiesService : ICopiesService
                 {
                     result.Done++;
                     result.FreedBytes += leftover.FreedBytes;
+                    _inventory.Forget([leftover.Path]);
                     Forget(last => last.ToDelete.RemoveAll(row => string.Equals(row.Path, leftover.Path, StringComparison.OrdinalIgnoreCase)));
                 }
             }
@@ -1556,6 +1563,8 @@ public sealed class CopiesService : ICopiesService
         {
             return "it couldn't be moved to Quarantine (open in another program?).";
         }
+
+        _inventory.Forget(names);
 
         foreach (var name in others)
         {

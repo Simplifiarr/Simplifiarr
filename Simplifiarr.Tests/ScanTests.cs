@@ -191,6 +191,29 @@ public class FileInventorySessionTests : TempFolderTest
     }
 
     [TestMethod]
+    public async Task A_deleted_folder_is_gone_from_the_saved_listing()
+    {
+        WriteFile(@"downloads\Low.Tide.S01E01\low.tide.s01e01.mkv.!qB");
+        WriteFile(@"downloads\Low.Tide.S01E01\low.tide.s01e01.torrent");
+        WriteFile(@"downloads\Low.Tide.S01E01x\keep.mkv");
+
+        var downloads = Path.Combine(Folder, "downloads");
+        var inventory = new FileInventoryCacheService(new CountingFileScanner());
+
+        await inventory.GetInventoryAsync(downloads, forceRefresh: true);
+
+        inventory.Forget([Path.Combine(downloads, "Low.Tide.S01E01")]);
+
+        // Only the folder itself, not one whose name merely starts the same way.
+        var left = await inventory.GetInventoryAsync(downloads);
+        Assert.HasCount(1, left);
+        Assert.AreEqual("keep.mkv", left[0].FileName);
+
+        // And it stays forgotten after a restart.
+        Assert.HasCount(1, await new FileInventoryCacheService(new CountingFileScanner()).GetInventoryAsync(downloads));
+    }
+
+    [TestMethod]
     public async Task What_a_scan_read_is_still_there_after_a_restart()
     {
         WriteFile(@"downloads\a.mkv");
