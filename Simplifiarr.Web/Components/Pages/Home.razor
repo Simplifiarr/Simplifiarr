@@ -8,6 +8,7 @@
 
 @inject IDashboardSummaryService DashboardSummaryService
 @inject IScanCoordinator Scans
+@inject ISettingsService SettingsService
 
 <PageTitle>Simplifiarr</PageTitle>
 
@@ -89,6 +90,17 @@ else
                             }
                         </div>
                         <a class="btn btn-secondary" href="settings">Fix in Settings</a>
+                    </div>
+                }
+
+                @foreach (var (title, detail, href, button) in Unreachable())
+                {
+                    <div class="action-row action-row-warn">
+                        <div>
+                            <div class="action-row-title">@title</div>
+                            <div class="action-row-detail">@detail</div>
+                        </div>
+                        <a class="btn btn-secondary" href="@href">@button</a>
                     </div>
                 }
 
@@ -338,6 +350,7 @@ else
         _dashboard.JunkFileCount == 0 &&
         _dashboard.PlaybackErrorCount == 0 &&
         ScanProblems.Count == 0 &&
+        !Unreachable().Any() &&
         _dashboard.DownloadsDriveProblems.Count == 0 &&
         _dashboard.Drives.All(drive => drive.SetupProblems.Count == 0);
 
@@ -367,6 +380,28 @@ else
 
         _dashboard =
             await DashboardSummaryService.GetDashboardSummaryAsync();
+
+        _omdbRejected = Simplifiarr.Core.Services.Metadata.OmdbSource.IsRejected((await SettingsService.GetSettingsAsync()).OmdbApiKey);
+    }
+
+    private bool _omdbRejected;
+
+    // Things Simplifiarr can't reach right now, said plainly.
+    private IEnumerable<(string Title, string Detail, string Href, string Button)> Unreachable()
+    {
+        if (QbittorrentClient.NotAnsweringSinceUtc is { } since)
+        {
+            yield return ("qBittorrent isn't answering",
+                $"It stopped answering {TimeAgo.Since(since)}. Pages that need to know what's seeding wait until it's back. Check it's running, or its address in Settings.",
+                "settings", "Open Settings");
+        }
+
+        if (_omdbRejected)
+        {
+            yield return ("OMDb didn't accept your API key",
+                "The Metadata Fixer carries on without OMDb's details until the key in Settings is fixed.",
+                "settings", "Open Settings");
+        }
     }
 
     // When a scan finishes, show its results without making the user

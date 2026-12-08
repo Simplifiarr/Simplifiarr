@@ -38,8 +38,10 @@ public static class AutoScanSchedule
             {
                 var hours = Math.Clamp(everyHours, 1, 24 * 31);
 
+                // Counted in real hours: across a clock change, "every 6
+                // hours" stays 6 hours apart rather than 5 or 7.
                 return lastScanLocal is { } last
-                    ? last.AddHours(hours)
+                    ? DateTime.SpecifyKind(last, DateTimeKind.Local).ToUniversalTime().AddHours(hours).ToLocalTime()
                     : nowLocal;
             }
 

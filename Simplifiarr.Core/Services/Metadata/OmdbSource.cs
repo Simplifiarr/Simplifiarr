@@ -32,6 +32,10 @@ public sealed partial class OmdbSource : IMetadataSource
     // The key OMDb turned down; a new key in Settings is tried straight away.
     private static string? _rejectedKey;
 
+    /// <summary>True when OMDb turned this key down while the app has been running.</summary>
+    public static bool IsRejected(string? key) =>
+        !string.IsNullOrWhiteSpace(key) && _rejectedKey == key;
+
     private readonly HttpClient _http;
     private readonly string _cacheFolder;
 

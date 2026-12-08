@@ -1,0 +1,66 @@
+@inject NavigationManager Navigation
+
+@*
+    Pages that share one menu link: a row of links at the top of each, so
+    moving between them is one tap. The menu link is lit for all of them.
+*@
+
+<nav class="page-switch" aria-label="@Label">
+    @foreach (var tab in Group)
+    {
+        var current = IsCurrent(tab);
+
+        <a class="page-switch-link @(current ? "active" : null)" href="@tab.Href" aria-current="@(current ? "page" : null)">
+            <i class="bi @tab.Icon" aria-hidden="true"></i> @tab.Name
+        </a>
+    }
+</nav>
+
+@code
+{
+    public sealed record Tab(string Name, string Href, string Icon);
+
+    public static readonly IReadOnlyList<Tab> Metadata =
+    [
+        new("Fix details", "metadata", "bi-tags"),
+        new("Edit Details", "metadata-editor", "bi-input-cursor-text"),
+        new("Edit an Album", "music-editor", "bi-pencil-square")
+    ];
+
+    public static readonly IReadOnlyList<Tab> Pictures =
+    [
+        new("Posters", "posters", "bi-image"),
+        new("Covers", "covers", "bi-images")
+    ];
+
+    public static readonly IReadOnlyList<Tab> Rolling =
+    [
+        new("Rolling Shows", "rolling-shows", "bi-tv"),
+        new("Rolling Movies", "rolling-movies", "bi-film")
+    ];
+
+    public static readonly IReadOnlyList<Tab> SettingsGroup =
+    [
+        new("Settings", "settings", "bi-gear"),
+        new("Setup checklist", "setup", "bi-ui-checks")
+    ];
+
+    public static readonly IReadOnlyList<Tab> About =
+    [
+        new("Updates", "updates", "bi-cloud-arrow-down"),
+        new("Logs & support", "support", "bi-life-preserver")
+    ];
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<Tab> Group { get; set; } = [];
+
+    [Parameter]
+    public string Label { get; set; } = "Pages";
+
+    private bool IsCurrent(Tab tab)
+    {
+        var path = Navigation.ToBaseRelativePath(Navigation.Uri).Split('?', '#')[0].TrimEnd('/');
+
+        return path.Equals(tab.Href, StringComparison.OrdinalIgnoreCase) || path.StartsWith(tab.Href + "/", StringComparison.OrdinalIgnoreCase);
+    }
+}

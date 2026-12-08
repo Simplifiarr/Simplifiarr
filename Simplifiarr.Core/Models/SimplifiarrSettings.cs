@@ -111,6 +111,14 @@ public class SimplifiarrSettings
         string.Empty;
 
     /// <summary>
+    /// Shows the power-user tools in the menu: Cross-Seed, Torrent
+    /// Rebuilder, Size Reduction and Rolling. Off for a new install; on for
+    /// one from before this switch, so nothing disappears on an update.
+    /// The pages still open from their address either way.
+    /// </summary>
+    public bool ShowAdvancedTools { get; set; } = true;
+
+    /// <summary>
     /// An OMDb API key (free for 1,000 lookups a day), for IMDb's details
     /// on the Metadata Fixer's TV and movies when TMDB and TVDB miss.
     /// </summary>

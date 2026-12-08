@@ -13,8 +13,11 @@
 @inject ITorrentClient TorrentClient
 @inject IScanCoordinator Scans
 @inject ISeerrClient SeerrClient
+@inject IHttpClientFactory HttpClientFactory
 
 <PageTitle>Settings - Simplifiarr</PageTitle>
+
+<PageTabs Group="PageTabs.SettingsGroup" Label="Settings" />
 
 <PageHeader Title="Settings"
             Subtitle="Where your files are, which other apps Simplifiarr talks to, and where it keeps its own data. Nothing changes until you press Save.">
@@ -930,6 +933,21 @@ else
     {
         <div class="group-card">
             <div class="group-card-header">
+                <div class="group-card-title">Advanced tools</div>
+                <div class="group-card-meta text-wrap">Cross-Seed, Torrent Rebuilder, Size Reduction and Rolling: tools for people who want more control over seeding and space</div>
+            </div>
+
+            <div class="pad-body">
+                <div class="form-check">
+                    <input id="show-advanced" class="form-check-input" type="checkbox" @bind="_settings.ShowAdvancedTools" />
+                    <label class="form-check-label" for="show-advanced">Show advanced tools in the menu</label>
+                </div>
+                <div class="cell-note mt-1">Hiding them only tidies the menu: what they're set to do still runs. The menu changes once you press Save.</div>
+            </div>
+        </div>
+
+        <div class="group-card">
+            <div class="group-card-header">
                 <div class="group-card-title">Automatic scanning</div>
                 <div class="group-card-meta text-wrap">Runs Scan by itself, so every page is up to date when you open it</div>
             </div>
@@ -1839,7 +1857,7 @@ else
         }
     }
 
-    private static Task<string?> TestArrAsync(
+    private Task<string?> TestArrAsync(
         string url,
         string apiKey,
         string statusPath)
@@ -1852,50 +1870,9 @@ else
         return TryGetAsync(uri, apiKey);
     }
 
-    /// <summary>
-    /// Null when the app answered; otherwise what went wrong, in words.
-    /// </summary>
-    private static async Task<string?> TryGetAsync(
-        Uri uri,
-        string? apiKey)
-    {
-        try
-        {
-            using var client =
-                new HttpClient
-                {
-                    Timeout = TimeSpan.FromSeconds(5)
-                };
-
-            using var request =
-                new HttpRequestMessage(HttpMethod.Get, uri);
-
-            if (apiKey is not null)
-            {
-                request.Headers.Add("X-Api-Key", apiKey);
-            }
-
-            using var response =
-                await client.SendAsync(request);
-
-            if (response.IsSuccessStatusCode)
-            {
-                return null;
-            }
-
-            return (int)response.StatusCode is 401 or 403
-                ? "It answered, but refused the request. Check the API key."
-                : $"It answered with an error: {(int)response.StatusCode} {response.ReasonPhrase}.";
-        }
-        catch (TaskCanceledException)
-        {
-            return "No answer within 5 seconds. Check the address and that the app is running.";
-        }
-        catch (HttpRequestException ex)
-        {
-            return $"Couldn't reach it: {ex.Message}";
-        }
-    }
+    // Through the app's shared connections, not a new one per test.
+    private Task<string?> TryGetAsync(Uri uri, string? apiKey) =>
+        ConnectionTest.TryGetAsync(HttpClientFactory.CreateClient(nameof(ConnectionTest)), uri, apiKey);
 
     private async Task<string?> TestJellyfinAsync()
     {

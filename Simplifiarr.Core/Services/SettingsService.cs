@@ -37,7 +37,9 @@ public class SettingsService : ISettingsService
 
         if (!file.Exists)
         {
-            var defaults = new SimplifiarrSettings();
+            // A new install starts with the power-user tools tucked away;
+            // one from before the switch existed keeps them (the property's default).
+            var defaults = new SimplifiarrSettings { ShowAdvancedTools = false };
 
             // First run: write the defaults out so there is a file to look at.
             JsonFileStore.Save(_path, defaults, indented: true);

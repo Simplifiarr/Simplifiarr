@@ -226,8 +226,6 @@
 
     private static readonly HelpPage[] SpacePages =
     [
-        new("copies", "copy", "Copies",
-            "Everything on your drives more than once, every drive checked together, and each download in one tab only. Same file twice: a download with the same bytes as a library file is deleted when nothing seeds it (after every byte is compared), or the library copy becomes a second name for it while it seeds. More than one version: the same movie, episode, book or album as different files; you pick which to keep and the rest go to Quarantine. Episodes are listed under their show, and songs under their artist and album. Two shows with the same name (a remake and the original) are told apart by their years, or mark them Not the same show; a song on two discs of one album is never a version of itself, and a single and its album can be marked Not the same album. Undo either on Ignored. Not in your library: link finished downloads in without copying, with Sonarr's own folder names for new seasons."),
         new("storage", "device-hdd", "Storage",
             "How full each drive is, and what fills it. The downloads drive (or, without one, each protected drive) is kept under a limit you set: titles nobody watches move off it to the overflow drive with the most free space, one at a time, telling Radarr or Sonarr the new folder. Titles a torrent seeds, shows still airing, and titles added recently or being watched stay put. A moved title's old folder, and any leftover download name of its files, are deleted once the copy is checked, so the space really comes back. Also lists titles worth a look, which can be deleted through Radarr or Sonarr."),
         new("junk-cleanup", "trash3", "Junk",
@@ -236,21 +234,21 @@
             "Smaller releases of films and episodes you have, found on your indexers, kept to the encodes you accept. Download one and it is swapped in for yours.")
     ];
 
-    private static readonly HelpPage[] FixPages =
+    private static readonly HelpPage[] LibraryPages =
     [
+        new("copies", "copy", "Copies",
+            "Everything on your drives more than once, every drive checked together, and each download in one tab only. Same file twice: a download with the same bytes as a library file is deleted when nothing seeds it (after every byte is compared), or the library copy becomes a second name for it while it seeds. More than one version: the same movie, episode, book or album as different files; you pick which to keep and the rest go to Quarantine. Episodes are listed under their show, and songs under their artist and album. Two shows with the same name (a remake and the original) are told apart by their years, or mark them Not the same show; a song on two discs of one album is never a version of itself, and a single and its album can be marked Not the same album. Undo either on Ignored. Not in your library: link finished downloads in without copying, with Sonarr's own folder names for new seasons."),
         new("folder-fixer", "signpost-split", "Folder Fixer",
             "Movies and shows Radarr or Sonarr point at a folder that no longer exists, usually because it was moved by hand: points them at where the folder is now. Also finds seasons split across two folders (Season 6 and Season 06), explains why, and merges them."),
         new("playback-errors", "exclamation-octagon", "Playback Errors",
             "Files your media server may not be able to open: blocked by Windows, permissions it can't read, still packed in an archive, empty, unfinished, or badly named. Several can be fixed in one click."),
         new("music", "music-note-beamed", "Music",
-            "Tidies music libraries: tracks not in an album folder, several albums in one folder, an album split across folders, the same album twice, leftovers and broken tracks. Converts tracks to MP3, AAC, Opus or FLAC, keeping their tags and cover art.")
-    ];
-
-    private static readonly HelpPage[] JellyfinPages =
-    [
-        new("posters", "image", "Posters",
+            "Tidies music libraries: tracks not in an album folder, several albums in one folder, an album split across folders, the same album twice, leftovers and broken tracks. Tidy all does every folder at once, and Undo tidy all puts them back. Converts tracks to MP3, AAC, Opus or FLAC, keeping their tags and cover art."),
+        new("metadata", "tags", "Metadata",
+            "Finds titles with missing or wrong details, looks them up, and shows what would change. Nothing is written until you apply it, and every change can be undone. Its Edit Details and Edit an Album tabs change one title or album by hand."),
+        new("posters", "image", "Pictures: Posters",
             "Choose the poster, backdrop, logo and other artwork for any film, show, season or collection in Jellyfin from everything found online, or drop in your own. You pick which kinds of picture to work with."),
-        new("covers", "images", "Covers",
+        new("covers", "images", "Pictures: Covers",
             "Finds covers for albums, books and audiobooks, and pictures for music artists: Audible for audiobooks, iTunes and Deezer for albums, Open Library for books, at the biggest size each has. Pick an artist or author to change any of their covers (and a music artist's own picture), or look at only the ones without a cover, where you can add every sure match at once. Each is saved in the title's own folder for Jellyfin to pick up, or given to Jellyfin when it can't be; a cover you choose for a title that has one replaces the old one. Artist pictures are given to Jellyfin, which keeps them itself."),
         new("collections", "collection", "Collections",
             "Group anything in your libraries and send the group to Jellyfin as a collection. Sending again only changes what changed.")
@@ -268,16 +266,15 @@
 
     private static readonly HelpGroup[] Groups =
     [
-        new("torrents", "Torrents & seeding", TorrentPages),
-        new("space", "Free up space", SpacePages),
-        new("fix", "Fix & tidy", FixPages),
-        new("jellyfin", "Jellyfin", JellyfinPages),
+        new("library", "Library", LibraryPages),
+        new("torrents", "Torrents", TorrentPages),
+        new("space", "Space", SpacePages),
         new("automatic", "Automatic", AutomaticPages)
     ];
 
     private static readonly HelpPage[] SafetyPages =
     [
-        new("setup", "ui-checks", "Setup",
+        new("setup", "ui-checks", "Setup checklist (under Settings)",
             "Checks that your torrent client, Radarr, Sonarr and Seerr fit how Simplifiarr works: new torrents saved on the downloads drive, new titles added to a library there, each title already elsewhere downloading to its own drive (by its tag), and imports hardlinked. Fixes what it safely can with one click, and says how to change the rest yourself. When Storage moves a title, its tag moves with it."),
         new("quarantine", "box-seam", "Quarantine",
             "Everything Simplifiarr took out of a library, waiting for you to restore or delete it."),

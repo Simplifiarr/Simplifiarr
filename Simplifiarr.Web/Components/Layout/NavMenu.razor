@@ -1,14 +1,17 @@
 @inject Simplifiarr.Core.Services.IUpdateService Updates
+@inject Simplifiarr.Core.Services.ISettingsService SettingsService
+@inject NavigationManager Navigation
 
 @*
     The whole app's navigation, grouped by what you're there to do:
-      Torrents & seeding - keep seeding where it costs the least
-      Free up space      - what takes space and doesn't need to (Copies
-                           also links downloads into the library)
-      Fix & tidy         - put wrong things right
-      Jellyfin           - how the library looks
-      Automatic          - rules that run by themselves
-      Safety net         - undo, review and exceptions
+      Library    - what's in it, how it's named and how it looks
+      Torrents   - keep seeding where it costs the least
+      Space      - what takes space and doesn't need to
+      Automatic  - rules that run by themselves
+      Safety net - undo, review and exceptions
+    Pages that belong together share one link and switch with tabs at the
+    top of the page (see PageTabs). The power-user tools show only with
+    "Show advanced tools" in Settings.
 *@
 
 <nav class="app-nav" aria-label="Main">
@@ -19,83 +22,75 @@
     </div>
 
     <div class="nav-group">
-        <div class="nav-group-label">Torrents &amp; seeding</div>
-
-        <NavLink class="nav-link" href="move-seeds">
-            <i class="bi bi-truck" aria-hidden="true"></i> Move Seeds
-        </NavLink>
-        <NavLink class="nav-link" href="cross-seed">
-            <i class="bi bi-share" aria-hidden="true"></i> Cross-Seed
-        </NavLink>
-        <NavLink class="nav-link" href="torrent-rebuilder">
-            <i class="bi bi-hammer" aria-hidden="true"></i> Torrent Rebuilder
-        </NavLink>
-    </div>
-
-    <div class="nav-group">
-        <div class="nav-group-label">Free up space</div>
+        <div class="nav-group-label">Library</div>
 
         <NavLink class="nav-link" href="copies">
             <i class="bi bi-copy" aria-hidden="true"></i> Copies
         </NavLink>
-        <NavLink class="nav-link" href="storage">
-            <i class="bi bi-device-hdd" aria-hidden="true"></i> Storage
-        </NavLink>
-        <NavLink class="nav-link" href="junk-cleanup">
-            <i class="bi bi-trash3" aria-hidden="true"></i> Junk
-        </NavLink>
-        <NavLink class="nav-link" href="size-reduction">
-            <i class="bi bi-file-earmark-zip" aria-hidden="true"></i> Size Reduction
-        </NavLink>
-    </div>
-
-    <div class="nav-group">
-        <div class="nav-group-label">Fix &amp; tidy</div>
-
         <NavLink class="nav-link" href="folder-fixer">
             <i class="bi bi-signpost-split" aria-hidden="true"></i> Folder Fixer
         </NavLink>
         <NavLink class="nav-link" href="playback-errors">
             <i class="bi bi-exclamation-octagon" aria-hidden="true"></i> Playback Errors
         </NavLink>
+        <a class="nav-link @Active(PageTabs.Metadata)" href="metadata">
+            <i class="bi bi-tags" aria-hidden="true"></i> Metadata
+        </a>
         <NavLink class="nav-link" href="music">
             <i class="bi bi-music-note-beamed" aria-hidden="true"></i> Music
         </NavLink>
-        <NavLink class="nav-link" href="metadata">
-            <i class="bi bi-tags" aria-hidden="true"></i> Metadata
-        </NavLink>
-        <NavLink class="nav-link" href="music-editor">
-            <i class="bi bi-pencil-square" aria-hidden="true"></i> Edit an Album
-        </NavLink>
-        <NavLink class="nav-link" href="metadata-editor">
-            <i class="bi bi-input-cursor-text" aria-hidden="true"></i> Edit Details
-        </NavLink>
-    </div>
-
-    <div class="nav-group">
-        <div class="nav-group-label">Jellyfin</div>
-
-        <NavLink class="nav-link" href="posters">
-            <i class="bi bi-image" aria-hidden="true"></i> Posters
-        </NavLink>
-        <NavLink class="nav-link" href="covers">
-            <i class="bi bi-images" aria-hidden="true"></i> Covers
-        </NavLink>
+        <a class="nav-link @Active(PageTabs.Pictures)" href="posters">
+            <i class="bi bi-image" aria-hidden="true"></i> Pictures
+        </a>
         <NavLink class="nav-link" href="collections">
             <i class="bi bi-collection" aria-hidden="true"></i> Collections
         </NavLink>
     </div>
 
     <div class="nav-group">
-        <div class="nav-group-label">Automatic</div>
+        <div class="nav-group-label">Torrents</div>
 
-        <NavLink class="nav-link" href="rolling-shows">
-            <i class="bi bi-tv" aria-hidden="true"></i> Rolling Shows
+        <NavLink class="nav-link" href="move-seeds">
+            <i class="bi bi-truck" aria-hidden="true"></i> Move Seeds
         </NavLink>
-        <NavLink class="nav-link" href="rolling-movies">
-            <i class="bi bi-film" aria-hidden="true"></i> Rolling Movies
-        </NavLink>
+        @if (_advanced)
+        {
+            <NavLink class="nav-link" href="cross-seed">
+                <i class="bi bi-share" aria-hidden="true"></i> Cross-Seed
+            </NavLink>
+            <NavLink class="nav-link" href="torrent-rebuilder">
+                <i class="bi bi-hammer" aria-hidden="true"></i> Torrent Rebuilder
+            </NavLink>
+        }
     </div>
+
+    <div class="nav-group">
+        <div class="nav-group-label">Space</div>
+
+        <NavLink class="nav-link" href="storage">
+            <i class="bi bi-device-hdd" aria-hidden="true"></i> Storage
+        </NavLink>
+        <NavLink class="nav-link" href="junk-cleanup">
+            <i class="bi bi-trash3" aria-hidden="true"></i> Junk
+        </NavLink>
+        @if (_advanced)
+        {
+            <NavLink class="nav-link" href="size-reduction">
+                <i class="bi bi-file-earmark-zip" aria-hidden="true"></i> Size Reduction
+            </NavLink>
+        }
+    </div>
+
+    @if (_advanced)
+    {
+        <div class="nav-group">
+            <div class="nav-group-label">Automatic</div>
+
+            <a class="nav-link @Active(PageTabs.Rolling)" href="rolling-shows">
+                <i class="bi bi-arrow-repeat" aria-hidden="true"></i> Rolling
+            </a>
+        </div>
+    }
 
     <div class="nav-group">
         <div class="nav-group-label">Safety net</div>
@@ -112,21 +107,42 @@
     </div>
 
     <div class="nav-group nav-group-bottom">
-        <NavLink class="nav-link" href="settings">
+        <a class="nav-link @Active(PageTabs.SettingsGroup)" href="settings">
             <i class="bi bi-gear" aria-hidden="true"></i> Settings
-        </NavLink>
-        <NavLink class="nav-link" href="setup">
-            <i class="bi bi-ui-checks" aria-hidden="true"></i> Setup
-        </NavLink>
-        <NavLink class="nav-link" href="updates">
-            <i class="bi bi-cloud-arrow-down" aria-hidden="true"></i> Updates
-            <span class="nav-version">v@(Updates.CurrentVersion)</span>
-        </NavLink>
+        </a>
         <NavLink class="nav-link" href="help">
             <i class="bi bi-question-circle" aria-hidden="true"></i> Help
         </NavLink>
-        <NavLink class="nav-link" href="support">
-            <i class="bi bi-life-preserver" aria-hidden="true"></i> Logs &amp; support
-        </NavLink>
+        <a class="nav-link @Active(PageTabs.About)" href="updates">
+            <i class="bi bi-info-circle" aria-hidden="true"></i> About &amp; support
+            <span class="nav-version">v@(Updates.CurrentVersion)</span>
+        </a>
     </div>
 </nav>
+
+@code
+{
+    private bool _advanced = true;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            _advanced = (await SettingsService.GetSettingsAsync()).ShowAdvancedTools;
+        }
+        catch (IOException)
+        {
+            // Settings can't be read this moment: show everything.
+        }
+    }
+
+    // "active" on a link that stands for several pages, when any of them is open.
+    private string? Active(IReadOnlyList<PageTabs.Tab> group)
+    {
+        var path = Navigation.ToBaseRelativePath(Navigation.Uri).Split('?', '#')[0].TrimEnd('/');
+
+        return group.Any(tab => path.Equals(tab.Href, StringComparison.OrdinalIgnoreCase) || path.StartsWith(tab.Href + "/", StringComparison.OrdinalIgnoreCase))
+            ? "active"
+            : null;
+    }
+}

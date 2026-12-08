@@ -11,6 +11,8 @@
 
 <PageTitle>Updates · Simplifiarr</PageTitle>
 
+<PageTabs Group="PageTabs.About" Label="About and support" />
+
 <PageHeader Title="Updates" Subtitle="@($"You're running version {Updater.CurrentVersion}{(Updater.OnNightly ? ", a nightly build" : null)}.")" />
 
 @if (Updater.LastResult is { } result)

@@ -988,3 +988,36 @@ public class MetadataCastTests
         Assert.IsFalse(MetadataPlanner.Same(Cast, ["Low Tide|Low"], ["Low Tide", "Sam Pier"]));
     }
 }
+
+[TestClass]
+public class TmdbYearSeasonTests : TempFolderTest
+{
+    [TestMethod]
+    public async Task A_season_named_by_its_year_is_found_by_the_day_it_aired()
+    {
+        var web = new FakeMetadataWeb();
+        web.Tmdb["tv/77?language=en-US"] = """{"seasons":[{"season_number":1,"air_date":"1979-09-10"},{"season_number":2,"air_date":"1980-09-08"}]}""";
+        web.Tmdb["tv/77/season/1?language=en-US"] = """{"episodes":[{"episode_number":21,"air_date":"1980-03-04","name":"Harbour Lights"}]}""";
+
+        var item = new MetadataItem
+        {
+            Id = "e",
+            Kind = MetadataKind.Tv,
+            Name = "Harbour Lights",
+            Path = Path.Combine(Folder, "Season 1980", "Gulls - 1980-03-04.mkv"),
+            Level = MetadataLevel.Episode,
+            Season = 1980,
+            Episode = 5,
+            SeriesIds = ["tmdb:77"],
+            Current = new() { [MetadataFields.Aired] = ["1980-03-04"] }
+        };
+
+        var settings = new SimplifiarrSettings { TmdbApiKey = "0123456789abcdef0123456789abcdef" };
+        var found = await new TmdbTvSource(new TmdbClient(new HttpClient(web))).LookupAsync(item, [], settings, null, CancellationToken.None);
+
+        Assert.IsNotNull(found, string.Join(" | ", web.Requests));
+        Assert.AreEqual(MetadataMatch.Exact, found.Match);
+        StringAssert.EndsWith(found.Link, "/season/1/episode/21");
+        Assert.IsFalse(web.Requests.Any(request => request.Contains("/season/1980")), "TMDB is never asked for a season it can't have.");
+    }
+}

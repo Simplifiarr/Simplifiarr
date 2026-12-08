@@ -11,6 +11,18 @@ public class SettingsServiceTests : TempFolderTest
     private string SettingsPath => Path.Combine(Folder, "settings.json");
 
     [TestMethod]
+    public async Task Advanced_tools_are_hidden_on_a_new_install_but_kept_on_an_old_one()
+    {
+        Assert.IsFalse((await new SettingsService(SettingsPath).GetSettingsAsync()).ShowAdvancedTools, "A new install starts simple.");
+
+        var old = Path.Combine(Folder, "old", "settings.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(old)!);
+        File.WriteAllText(old, """{ "MusicConvertOutputFolder": "M:\\Out" }""");
+
+        Assert.IsTrue((await new SettingsService(old).GetSettingsAsync()).ShowAdvancedTools, "An update hides nothing.");
+    }
+
+    [TestMethod]
     public async Task Each_caller_gets_its_own_copy()
     {
         var service = new SettingsService(SettingsPath);

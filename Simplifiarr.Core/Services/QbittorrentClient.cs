@@ -540,11 +540,45 @@ public class QbittorrentClient : ITorrentClient
             request.Headers.Add("Cookie", $"SID={session}");
         }
 
+        // While it refuses connections, every page asking would only fail
+        // again and fill the log: wait a little before trying it again.
+        if (DateTime.UtcNow < _retryAfterUtc)
+        {
+            request.Dispose();
+
+            throw new HttpRequestException("qBittorrent isn't answering.");
+        }
+
         using (request)
         {
-            return await _httpClient.SendAsync(request);
+            try
+            {
+                var response = await _httpClient.SendAsync(request);
+
+                NotAnsweringSinceUtc = null;
+
+                return response;
+            }
+            catch (HttpRequestException exception) when (exception.InnerException is System.Net.Sockets.SocketException)
+            {
+                NotAnsweringSinceUtc ??= DateTime.UtcNow;
+                _retryAfterUtc = DateTime.UtcNow + RetryPause;
+
+                throw;
+            }
         }
     }
+
+    /// <summary>How long to wait after a refused connection before asking again.</summary>
+    public static TimeSpan RetryPause { get; set; } = TimeSpan.FromSeconds(30);
+
+    private static DateTime _retryAfterUtc;
+
+    /// <summary>
+    /// When qBittorrent started refusing connections, or null while it
+    /// answers. Home shows it as "qBittorrent isn't answering".
+    /// </summary>
+    public static DateTime? NotAnsweringSinceUtc { get; private set; }
 
     /// <summary>True when qBittorrent accepted the login.</summary>
     private async Task<bool> LogInAsync(

@@ -45,6 +45,10 @@
     --app-radius-control: 10px;
     --app-radius-sm: 8px;
 
+    /* Behind a logo: dark in both themes, since most logos are white. */
+    --app-checker-a: #2a2d33;
+    --app-checker-b: #34383f;
+
     /* A filled delete button keeps white text readable in both themes. */
     --app-danger-solid: #b91c1c;
     --app-danger-solid-hover: #991b1b;
@@ -1038,7 +1042,7 @@ a.stat-card:focus-visible {
     background: var(--app-accent);
 }
 
-@media (max-width: 575.98px) {
+@media (max-width: 520px) {
     .saved-grid {
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
@@ -1100,6 +1104,47 @@ a.stat-card:focus-visible {
     color: var(--app-muted);
 }
 
+/* Pages that share one menu link: a pill row above the page's title. */
+
+.page-switch {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: .25rem;
+    padding: .25rem;
+    margin-bottom: 1rem;
+    border: 1px solid var(--app-border);
+    border-radius: var(--app-radius-control);
+    background: var(--app-surface);
+}
+
+.page-switch-link {
+    display: inline-flex;
+    align-items: center;
+    gap: .4rem;
+    padding: .35rem .8rem;
+    border-radius: var(--app-radius-sm);
+    color: var(--app-muted);
+    font-size: .875rem;
+    font-weight: 500;
+    text-decoration: none;
+    white-space: nowrap;
+}
+
+.page-switch-link:hover {
+    color: var(--app-text);
+}
+
+.page-switch-link.active {
+    background: var(--app-raised);
+    color: var(--app-text);
+    font-weight: 600;
+}
+
+.page-switch-link:focus-visible {
+    outline: 2px solid var(--app-accent);
+    outline-offset: 1px;
+}
+
 /* Tabs across the top of a page's content. */
 
 .app-tabs {
@@ -1111,6 +1156,8 @@ a.stat-card:focus-visible {
 }
 
 .app-tab {
+    display: inline-flex;
+    align-items: center;
     height: 2.6rem;
     padding: 0 .9rem;
     border: 0;
@@ -1645,10 +1692,10 @@ a.action-row-title .bi {
     aspect-ratio: 16 / 9;
     object-fit: contain;
     padding: .5rem;
-    background-color: #2a2d33;
+    background-color: var(--app-checker-a);
     background-image:
-        linear-gradient(45deg, #34383f 25%, transparent 25%, transparent 75%, #34383f 75%),
-        linear-gradient(45deg, #34383f 25%, transparent 25%, transparent 75%, #34383f 75%);
+        linear-gradient(45deg, var(--app-checker-b) 25%, transparent 25%, transparent 75%, var(--app-checker-b) 75%),
+        linear-gradient(45deg, var(--app-checker-b) 25%, transparent 25%, transparent 75%, var(--app-checker-b) 75%);
     background-size: 16px 16px;
     background-position: 0 0, 8px 8px;
 }

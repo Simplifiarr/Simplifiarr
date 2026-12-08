@@ -50,12 +50,54 @@ public class MediaPromotionService
     private readonly Dictionary<MediaType, DriveCandidateCache<MediaPromotionCandidate>> _caches;
 
     // Reading tags means opening the file. A download that hasn't changed
-    // since the last scan has the same tags it had then, so remember them
-    // for as long as the app is running.
-    private readonly Dictionary<string, RememberedMetadata> _metadataMemory =
-        new(StringComparer.OrdinalIgnoreCase);
+    // since the last scan has the same tags it had then, so they're
+    // remembered, on disk too: a restart (every nightly update) doesn't
+    // read every track again.
+    private Dictionary<string, RememberedMetadata>? _metadataMemory;
+    private bool _memoryChanged;
+    private bool _memoryPruned;
 
     private readonly object _memorySync = new();
+
+    private static string MemoryFile => AppPaths.DataFile("download-tags.json");
+
+    private Dictionary<string, RememberedMetadata> Memory =>
+        _metadataMemory ??=
+            new Dictionary<string, RememberedMetadata>(
+                JsonFileStore.Load<Dictionary<string, RememberedMetadata>>(MemoryFile) ?? [],
+                StringComparer.OrdinalIgnoreCase);
+
+    // Saves what was read since last time; files gone since are dropped once per run.
+    private void SaveMemory()
+    {
+        lock (_memorySync)
+        {
+            if (!_memoryChanged || _metadataMemory is null)
+            {
+                return;
+            }
+
+            if (!_memoryPruned)
+            {
+                foreach (var key in _metadataMemory.Keys.Where(key => !File.Exists(key[(key.IndexOf('|') + 1)..])).ToList())
+                {
+                    _metadataMemory.Remove(key);
+                }
+
+                _memoryPruned = true;
+            }
+
+            try
+            {
+                JsonFileStore.Save(MemoryFile, _metadataMemory);
+                _memoryChanged = false;
+            }
+            catch (IOException exception)
+            {
+                AppLog.Warn("Couldn't save the remembered download tags; they'll be read again next time.", exception);
+            }
+        }
+    }
 
     public MediaPromotionService(
         ISettingsService settingsService,
@@ -180,6 +222,8 @@ public class MediaPromotionService
                             StringComparison.OrdinalIgnoreCase))
                     .ToList());
         }
+
+        SaveMemory();
 
         return sortedResults;
     }
@@ -379,7 +423,7 @@ public class MediaPromotionService
 
         lock (_memorySync)
         {
-            if (_metadataMemory.TryGetValue(key, out var remembered) &&
+            if (Memory.TryGetValue(key, out var remembered) &&
                 remembered.SizeBytes == file.SizeBytes &&
                 remembered.LastModifiedUtc == file.LastModifiedUtc)
             {
@@ -391,11 +435,13 @@ public class MediaPromotionService
 
         lock (_memorySync)
         {
-            _metadataMemory[key] =
+            Memory[key] =
                 new RememberedMetadata(
                     file.SizeBytes,
                     file.LastModifiedUtc,
                     metadata);
+
+            _memoryChanged = true;
         }
 
         return metadata;

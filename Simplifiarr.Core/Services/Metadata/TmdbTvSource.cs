@@ -325,6 +325,18 @@ public class TmdbTvSource : IMetadataSource
             return null;
         }
 
+        // A season named by its year ("Season 1980") isn't a season TMDB
+        // has: the episode is found by the day it aired instead.
+        if (season >= 1900)
+        {
+            if (await ByAirDateAsync(show, season, item.Get(MetadataFields.Aired).FirstOrDefault(), key, language, cancellationToken) is not { } dated)
+            {
+                return null;
+            }
+
+            (season, number) = dated;
+        }
+
         var json =
             await _tmdb.GetAsync(
                 $"/tv/{Uri.EscapeDataString(show)}/season/{season}?language={Uri.EscapeDataString(language)}",
@@ -357,6 +369,58 @@ public class TmdbTvSource : IMetadataSource
             Link = $"https://www.themoviedb.org/tv/{Uri.EscapeDataString(show)}/season/{season}/episode/{number}",
             Values = values
         };
+    }
+
+    /// <summary>
+    /// TMDB's season and episode for one that aired on <paramref name="aired"/>
+    /// ("yyyy-MM-dd"), looking only in the seasons that aired around
+    /// <paramref name="year"/>. Null when it isn't found.
+    /// </summary>
+    private async Task<(int Season, int Episode)?> ByAirDateAsync(string show, int year, string? aired, string key, string language, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(aired) ||
+            await _tmdb.GetAsync($"/tv/{Uri.EscapeDataString(show)}?language={Uri.EscapeDataString(language)}", key, cancellationToken) is not { } details)
+        {
+            return null;
+        }
+
+        List<int> seasons;
+
+        using (var document = JsonDocument.Parse(details))
+        {
+            seasons =
+                TmdbClient.Array(document.RootElement, "seasons")
+                    .Where(entry =>
+                        entry.TryGetProperty("season_number", out var number) && number.ValueKind == JsonValueKind.Number &&
+                        TmdbClient.Text(entry, "air_date") is { Length: >= 4 } date &&
+                        int.TryParse(date[..4], out var started) && started >= year - 1 && started <= year)
+                    .Select(entry => entry.GetProperty("season_number").GetInt32())
+                    .OrderByDescending(number => number)
+                    .Take(3)
+                    .ToList();
+        }
+
+        foreach (var season in seasons)
+        {
+            if (await _tmdb.GetAsync($"/tv/{Uri.EscapeDataString(show)}/season/{season}?language={Uri.EscapeDataString(language)}", key, cancellationToken) is not { } json)
+            {
+                continue;
+            }
+
+            using var document = JsonDocument.Parse(json);
+
+            var episode =
+                TmdbClient.Array(document.RootElement, "episodes")
+                    .FirstOrDefault(entry => TmdbClient.Text(entry, "air_date") == aired);
+
+            if (episode.ValueKind == JsonValueKind.Object &&
+                episode.TryGetProperty("episode_number", out var number) && number.ValueKind == JsonValueKind.Number)
+            {
+                return (season, number.GetInt32());
+            }
+        }
+
+        return null;
     }
 
     /// <summary>Every field from one episode in a season's details.</summary>
