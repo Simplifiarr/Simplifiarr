@@ -88,6 +88,11 @@ else
 
             <p class="cell-note">@current.Explain</p>
 
+            @if (shownKind == MusicIssueKind.Folder)
+            {
+                <p class="cell-note">Folders are named by @Cleanup.Layout.Source: @(Cleanup.Layout.ArtistFormat)\@(Cleanup.Layout.AlbumFormat), discs in @(Cleanup.Layout.DiscFormat). Track file names are left as they are.</p>
+            }
+
             @if (shownKind == MusicIssueKind.Broken)
             {
                 <div class="toolbar">
@@ -513,7 +518,7 @@ else
     private static readonly Tab[] Tabs =
     [
         new("folders", "Folders", MusicIssueKind.Folder,
-            "Tracks not in an album folder, several albums sharing one folder, and folders whose name doesn't match the album or artist in the tags. Tidying moves the files into Artist\\Album (Year) folders on the same drive: instant, and seeding keeps working."),
+            "Tracks not in an album folder, several albums sharing one folder, album folders not named the way Lidarr names them, and discs not in disc folders. Tidying moves the files on the same drive: instant, and seeding keeps working."),
         new("duplicates", "Same album twice", MusicIssueKind.Duplicate,
             "Albums found in more than one folder with mostly the same tracks, and tracks there in two formats. The other copies go to Quarantine, so you can still restore them. Folders holding different parts of one album, like a bonus disc, are under Folders, to merge."),
         new("tags", "Tags", MusicIssueKind.Tags,

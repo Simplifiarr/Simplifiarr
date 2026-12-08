@@ -34,6 +34,9 @@ public interface IMusicCleanupService
     /// <summary>Stops a deep check after the current track.</summary>
     void Stop();
 
+    /// <summary>How tidying names albums and their disc folders.</summary>
+    MusicLayout Layout => MusicLayout.Default;
+
     /// <summary>The MusicBrainz releases that best fit an album folder, best first.</summary>
     Task<IReadOnlyList<MusicMatch>> LookUpAsync(string albumFolder);
 
@@ -55,8 +58,14 @@ public sealed class MusicCleanupService : IMusicCleanupService
 
     public static string CacheFile => Path.Combine(AppPaths.DataDirectory, "music-tags.json");
 
-    public MusicCleanupService(ISettingsService settings, IQuarantineService quarantine, IHistoryService history, IMusicBrainzClient? musicBrainz = null, ITorrentClient? torrents = null, IJellyfinClient? jellyfin = null)
+    private readonly IArrPathService? _arr;
+
+    /// <summary>How albums are named: Lidarr's naming, read at each scan.</summary>
+    public MusicLayout Layout { get; private set; } = MusicLayout.Default;
+
+    public MusicCleanupService(ISettingsService settings, IQuarantineService quarantine, IHistoryService history, IMusicBrainzClient? musicBrainz = null, ITorrentClient? torrents = null, IJellyfinClient? jellyfin = null, IArrPathService? arr = null)
     {
+        _arr = arr;
         _tagTarget = new MusicTagTarget(settings, jellyfin);
         _torrents = torrents;
         _settings = settings;
@@ -166,7 +175,8 @@ public sealed class MusicCleanupService : IMusicCleanupService
             var roots = LibraryRoots(settings);
             var result = new MusicScanResult { ScannedUtc = DateTime.UtcNow };
 
-            await Task.Run(() => Scan(roots, result));
+            Layout = _arr is null ? MusicLayout.Default : await _arr.GetMusicLayoutAsync();
+            await Task.Run(() => Scan(roots, result, Layout));
 
             Result = result;
 
@@ -181,7 +191,7 @@ public sealed class MusicCleanupService : IMusicCleanupService
         }
     }
 
-    private void Scan(List<string> roots, MusicScanResult result)
+    private void Scan(List<string> roots, MusicScanResult result, MusicLayout layout)
     {
         var tracks = new List<MusicTrack>();
         var others = new List<string>();
@@ -265,7 +275,7 @@ public sealed class MusicCleanupService : IMusicCleanupService
         result.Formats =
             tracks.GroupBy(track => track.Extension.TrimStart('.').ToUpperInvariant())
                 .ToDictionary(group => group.Key, group => group.Count(), StringComparer.OrdinalIgnoreCase);
-        result.Issues = MusicAnalyzer.Analyze(roots, tracks, others, empty);
+        result.Issues = MusicAnalyzer.Analyze(roots, tracks, others, empty, layout);
     }
 
     public async Task DeepCheckAsync(IReadOnlyCollection<string>? folders = null)

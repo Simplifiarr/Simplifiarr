@@ -240,9 +240,9 @@ public class MusicSplitServiceTests : TempFolderTest
         Assert.IsFalse(Directory.Exists(one));
         Assert.IsFalse(Directory.Exists(two), "Emptied, its folder is gone.");
         Assert.IsTrue(File.Exists(Path.Combine(joined, "notes.txt")), "What else was in it went too.");
-        Assert.AreEqual(2, MusicTagReader.Read(Path.Combine(joined, "01 Pier (demo).flac")).Disc);
-        Assert.AreEqual(1, MusicTagReader.Read(Path.Combine(joined, "01 Pier.flac")).Disc);
-        Assert.AreEqual("Harbour Lights", MusicTagReader.Read(Path.Combine(joined, "02 Gulls (demo).flac")).Album);
+        Assert.AreEqual(2, MusicTagReader.Read(Path.Combine(joined, "CD 02", "01 Pier (demo).flac")).Disc);
+        Assert.AreEqual(1, MusicTagReader.Read(Path.Combine(joined, "CD 01", "01 Pier.flac")).Disc);
+        Assert.AreEqual("Harbour Lights", MusicTagReader.Read(Path.Combine(joined, "CD 02", "02 Gulls (demo).flac")).Album);
 
         var undo = fixer.Undos(MetadataKind.Music).Single();
         var (done, message) = await fixer.UndoAsync(undo.Id);

@@ -116,8 +116,10 @@ public static partial class MusicAnalyzer
         IReadOnlyCollection<string> libraryRoots,
         IReadOnlyList<MusicTrack> tracks,
         IReadOnlyList<string> otherFiles,
-        IReadOnlyList<string> emptyFolders)
+        IReadOnlyList<string> emptyFolders,
+        MusicLayout? layout = null)
     {
+        layout ??= MusicLayout.Default;
         var issues = new List<MusicIssue>();
 
         // An album folder is the one holding the tracks, except that disc
@@ -132,7 +134,7 @@ public static partial class MusicAnalyzer
             var root = album.First().LibraryRoot;
             var list = album.ToList();
 
-            AddFolderIssues(issues, root, album.Key, list);
+            AddFolderIssues(issues, root, album.Key, list, layout);
             AddTagIssues(issues, album.Key, list);
             AddSameTracksTwice(issues, album.Key, list);
         }
@@ -146,7 +148,7 @@ public static partial class MusicAnalyzer
 
     // --------------------------------------------------------------- Folders
 
-    private static void AddFolderIssues(List<MusicIssue> issues, string root, string folder, List<MusicTrack> tracks)
+    private static void AddFolderIssues(List<MusicIssue> issues, string root, string folder, List<MusicTrack> tracks, MusicLayout layout)
     {
         var depth = Depth(root, folder);
         var named = tracks.Where(track => track.Tags.Album is not null).ToList();
@@ -169,7 +171,7 @@ public static partial class MusicAnalyzer
                     Folder = folder,
                     Paths = tracks.Select(track => track.Path).ToList(),
                     Bytes = tracks.Sum(track => track.SizeBytes),
-                    Moves = MovesByTags(root, tracks)
+                    Moves = MovesByTags(root, tracks, layout)
                 });
 
             return;
@@ -190,13 +192,13 @@ public static partial class MusicAnalyzer
                     Folder = folder,
                     Paths = tracks.Select(track => track.Path).ToList(),
                     Bytes = tracks.Sum(track => track.SizeBytes),
-                    Moves = MovesByTags(root, tracks)
+                    Moves = MovesByTags(root, tracks, layout)
                 });
 
             return;
         }
 
-        // One album: does the folder say what it is?
+        // One album: is its folder named the way the layout says?
         if (byAlbum.Count != 1 || named.Count < tracks.Count * 0.8)
         {
             return;
@@ -205,42 +207,56 @@ public static partial class MusicAnalyzer
         var sample = byAlbum[0].First();
         var albumName = sample.Tags.Album!;
         var artistName = AlbumArtistOf(sample);
+        var year = named.Select(track => track.Tags.Year).OfType<string>().GroupBy(value => value).OrderByDescending(group => group.Count()).FirstOrDefault()?.Key;
         var folderName = Path.GetFileName(folder);
         var parent = Path.GetDirectoryName(folder) ?? root;
         var parentName = Path.GetFileName(parent);
 
-        var folderSaysAlbum = NameMatches(folderName, albumName);
-
-        // "Artist - Album" straight under the library counts as named.
-        var flatButNamed = depth == 1 && folderSaysAlbum;
+        // An album beside its other discs ("Harbour Lights Disc 2") is named for the album, with that disc's folder in it.
+        var discOfFolder = DiscInName(folder)?.Disc;
+        var expected = layout.AlbumFolder(WithoutDisc(albumName), year, artistName);
+        var folderSaysAlbum = discOfFolder is null && string.Equals(folderName, expected, StringComparison.OrdinalIgnoreCase);
+        var folderNamesAlbum = NameMatches(folderName, albumName);
 
         var artistFits =
             artistName is null ||
-            flatButNamed ||
             Key(artistName) == VariousArtists.Replace(" ", string.Empty) && depth >= 2 ||
             CollectionFolders.Contains(Key(parentName)) ||
-            NameMatches(parentName, artistName);
+            depth >= 2 && NameMatches(parentName, artistName);
 
         if (folderSaysAlbum && artistFits)
         {
+            AddDiscIssue(issues, folder, tracks, albumName, layout);
+
             return;
         }
 
-        var target = Path.Combine(root, SafeName(artistName ?? "Unknown Artist"), AlbumFolderName(albumName, sample.Tags.Year));
+        // The album's tracks are straight in the artist's own folder.
+        var inArtistFolder = artistName is not null && !folderNamesAlbum && NameMatches(folderName, artistName);
+
+        // Renamed where it is when its artist folder is right (or a Compilations folder); else into its artist's folder.
+        var target =
+            inArtistFolder ? Path.Combine(folder, expected)
+            : artistFits ? Path.Combine(parent, expected)
+            : Path.Combine(root, layout.ArtistFolder(artistName ?? "Unknown Artist"), expected);
+
+        if (discOfFolder is { } disc)
+        {
+            target = Path.Combine(target, layout.DiscFolder(disc));
+        }
 
         if (string.Equals(Path.GetFullPath(target), Path.GetFullPath(folder), StringComparison.OrdinalIgnoreCase))
         {
             return;
         }
 
-        // The album's tracks are straight in the artist's own folder.
-        var inArtistFolder = artistName is not null && !folderSaysAlbum && NameMatches(folderName, artistName);
-
         var why =
             inArtistFolder ? $"The tracks of \"{albumName}\" are straight in the artist folder, not in an album folder of their own."
-            : !folderSaysAlbum && !artistFits ? $"The folder doesn't name the album \"{albumName}\" or sit under its artist \"{artistName}\"."
-            : !folderSaysAlbum ? $"The folder name doesn't say it's \"{albumName}\"."
-            : $"It isn't in a folder for its artist, \"{artistName}\".";
+            : !folderNamesAlbum && !artistFits ? $"The folder doesn't name the album \"{albumName}\" or sit under its artist \"{artistName}\"."
+            : !folderNamesAlbum ? $"The folder name doesn't say it's \"{albumName}\"."
+            : !artistFits ? $"It isn't in a folder for its artist, \"{artistName}\"."
+            : discOfFolder is not null ? $"It's one disc of \"{albumName}\" in a folder of its own; {layout.Source} puts each disc in a folder inside the album's."
+            : $"It isn't named the way {layout.Source} names albums.";
 
         issues.Add(
             new MusicIssue
@@ -257,16 +273,60 @@ public static partial class MusicAnalyzer
             });
     }
 
+    /// <summary>
+    /// A rightly named album whose discs aren't laid out as the layout says:
+    /// two or more discs go in "CD 01", "CD 02" folders inside it, and an
+    /// album of one disc has its tracks in its own folder.
+    /// </summary>
+    private static void AddDiscIssue(List<MusicIssue> issues, string folder, List<MusicTrack> tracks, string albumName, MusicLayout layout)
+    {
+        int DiscOf(MusicTrack track) =>
+            (string.Equals(track.Folder, folder, StringComparison.OrdinalIgnoreCase) ? null : DiscNumber(track.Folder)) ?? track.Tags.Disc ?? 1;
+
+        var discs = tracks.Select(DiscOf).Distinct().Count();
+
+        var moves =
+            tracks
+                .Select(track => new MusicMove(
+                    track.Path,
+                    discs > 1 ? Path.Combine(folder, layout.DiscFolder(DiscOf(track)), Path.GetFileName(track.Path)) : Path.Combine(folder, Path.GetFileName(track.Path))))
+                .Where(move => !string.Equals(move.From, move.To, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+        // Two tracks would end up with one name: left for a person to sort out.
+        var landing = tracks.Select(track => moves.FirstOrDefault(move => move.From == track.Path)?.To ?? track.Path);
+
+        if (moves.Count == 0 || landing.GroupBy(path => path, StringComparer.OrdinalIgnoreCase).Any(group => group.Count() > 1))
+        {
+            return;
+        }
+
+        issues.Add(
+            new MusicIssue
+            {
+                Kind = MusicIssueKind.Folder,
+                Key = "discs|" + folder,
+                Title = discs > 1 ? $"The discs of \"{albumName}\" aren't in disc folders" : $"\"{albumName}\" has one disc but it's in a disc folder",
+                Detail = discs > 1
+                    ? $"{layout.Source} puts each disc in a folder of its own inside the album's (\"{layout.DiscFolder(1)}\", \"{layout.DiscFolder(2)}\"). Tidying moves {moves.Count} track(s) into them."
+                    : $"Tidying moves its {moves.Count} track(s) up into \"{Path.GetFileName(folder)}\".",
+                Folder = folder,
+                Paths = tracks.Select(track => track.Path).ToList(),
+                Bytes = tracks.Sum(track => track.SizeBytes),
+                Moves = moves
+            });
+    }
+
     // Where each track goes by its own tags: Artist\Album (Year)\file.
-    private static List<MusicMove> MovesByTags(string root, IEnumerable<MusicTrack> tracks) =>
+    private static List<MusicMove> MovesByTags(string root, IEnumerable<MusicTrack> tracks, MusicLayout layout) =>
         tracks
             .Where(track => track.Tags.Album is not null)
             .Select(track => new MusicMove(
                 track.Path,
                 Path.Combine(
                     root,
-                    SafeName(AlbumArtistOf(track) ?? "Unknown Artist"),
-                    AlbumFolderName(track.Tags.Album!, track.Tags.Year),
+                    layout.ArtistFolder(AlbumArtistOf(track) ?? "Unknown Artist"),
+                    layout.AlbumFolder(track.Tags.Album!, track.Tags.Year, AlbumArtistOf(track)),
                     Path.GetFileName(track.Path))))
             .Where(move => !string.Equals(move.From, move.To, StringComparison.OrdinalIgnoreCase))
             .ToList();
@@ -772,7 +832,7 @@ public static partial class MusicAnalyzer
     [GeneratedRegex(@"^[\d\s.\-_]+")]
     private static partial Regex LeadingNumber();
 
-    [GeneratedRegex(@"^(?:cd|disc|disk)\s*\d+$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^(?:cd|disc|disk|digital media|vinyl)\s*\d+$", RegexOptions.IgnoreCase)]
     private static partial Regex DiscFolder();
 
     [GeneratedRegex(@"^(?<album>.*?[^\s\(\[\-_.])[\s\-_.]*[\(\[]?\s*(?:cd|disc|disk)\s*(?<disc>\d{1,2})\s*(?:of\s*\d{1,2}\s*)?[\)\]]?$", RegexOptions.IgnoreCase)]

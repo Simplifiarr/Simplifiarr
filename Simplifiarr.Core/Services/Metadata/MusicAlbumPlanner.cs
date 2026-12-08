@@ -83,11 +83,10 @@ public static class MusicAlbumPlanner
     /// <summary>
     /// An album whose discs are each in a folder of their own beside the
     /// others ("Grey Tide Disc 1", "Grey Tide Disc 2"): where each track goes
-    /// to put them in one folder ("Grey Tide"). Two tracks of one name on
-    /// different discs: the later disc's gets its disc in front ("2-01 Pier.flac"). Empty for
-    /// an album in one folder.
+    /// to put them in one album folder ("Grey Tide\CD 01", "Grey Tide\CD 02").
+    /// Empty for an album in one folder.
     /// </summary>
-    public static IReadOnlyList<MusicMove> DiscMoves(IReadOnlyList<MusicTrack> tracks)
+    public static IReadOnlyList<MusicMove> DiscMoves(IReadOnlyList<MusicTrack> tracks, MusicLayout? layoutOrDefault = null)
     {
         var folders = tracks.Select(track => track.Folder).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
@@ -103,18 +102,13 @@ public static class MusicAlbumPlanner
             return [];
         }
 
-        // The first disc's track keeps its name.
-        var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // Each disc in a folder of its own inside the album's, as Lidarr lays them out.
+        var layout = layoutOrDefault ?? MusicLayout.Default;
 
         return tracks
             .OrderBy(track => track.OnDisc)
             .ThenBy(track => track.Path, StringComparer.OrdinalIgnoreCase)
-            .Select(track =>
-            {
-                var name = Path.GetFileName(track.Path);
-
-                return new MusicMove(track.Path, Path.Combine(into, taken.Add(name) ? name : $"{track.OnDisc}-{name}"));
-            })
+            .Select(track => new MusicMove(track.Path, Path.Combine(into, layout.DiscFolder(track.OnDisc), Path.GetFileName(track.Path))))
             .ToList();
     }
 
@@ -268,7 +262,10 @@ public static class MusicAlbumPlanner
         {
             var from = discMoves.Select(move => Path.GetFileName(Path.GetDirectoryName(move.From)!)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
-            changes.Insert(0, new MetadataChange(MetadataFields.DiscFolders, from, [Path.GetFileName(Path.GetDirectoryName(discMoves[0].To)!)], "Its folders"));
+            var album = MusicAnalyzer.AlbumFolder(Path.GetDirectoryName(discMoves[0].To)!);
+            var to = discMoves.Select(move => Path.GetRelativePath(Path.GetDirectoryName(album)!, Path.GetDirectoryName(move.To)!)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+            changes.Insert(0, new MetadataChange(MetadataFields.DiscFolders, from, to, "Its folders"));
         }
         else if (discMoves.Count > 0)
         {

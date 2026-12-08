@@ -49,6 +49,9 @@ public interface IArrPathService
 
     /// <summary>Asks the app to look at the item's files again. Failure is not an error.</summary>
     Task RescanAsync(string kind, ArrItem item);
+
+    /// <summary>How music folders are named: Lidarr's naming settings, or its defaults when Lidarr isn't set up or doesn't answer.</summary>
+    Task<MusicLayout> GetMusicLayoutAsync() => Task.FromResult(MusicLayout.Default);
 }
 
 public class ArrPathService : IArrPathService
@@ -266,6 +269,38 @@ public class ArrPathService : IArrPathService
         catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException)
         {
             AppLog.Warn($"Couldn't ask {app.Name} to rescan {item.Title}.", exception);
+        }
+    }
+
+    public async Task<MusicLayout> GetMusicLayoutAsync()
+    {
+        if (await AppForAsync(StorageKinds.Music) is not { } app)
+        {
+            return MusicLayout.Default;
+        }
+
+        try
+        {
+            using var response = await SendAsync(app, HttpMethod.Get, "/api/v1/config/naming");
+
+            if (!response.IsSuccessStatusCode)
+            {
+                return MusicLayout.Default;
+            }
+
+            using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            var root = document.RootElement;
+
+            string? Text(string name) =>
+                root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+            return MusicLayout.FromLidarr(Text("artistFolderFormat"), Text("standardTrackFormat"), Text("multiDiscTrackFormat"));
+        }
+        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            AppLog.Warn("Couldn't read Lidarr's naming, so music is tidied to Lidarr's standard naming.", exception);
+
+            return MusicLayout.Default;
         }
     }
 

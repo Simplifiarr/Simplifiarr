@@ -77,15 +77,20 @@ public class MusicDiscFolderTests
         var join = review.Changes.First();
         Assert.AreEqual(MetadataFields.DiscFolders, join.Field);
         CollectionAssert.AreEqual(new[] { "Harbour Lights Disc 1", "Harbour Lights Disc 2" }, join.Now.ToList());
-        CollectionAssert.AreEqual(new[] { "Harbour Lights" }, join.New.ToList());
+        CollectionAssert.AreEqual(new[] { @"Harbour Lights\CD 01", @"Harbour Lights\CD 02" }, join.New.ToList());
 
         Assert.AreEqual("Low Tide - Harbour Lights", review.Item.Name, "The card is named for the album, not its first disc.");
 
-        // Two tracks of one file name: the second disc's gets its disc in front.
+        // Each disc in its own folder inside the album's, as Lidarr has them: two tracks of one name don't clash.
         CollectionAssert.AreEquivalent(
-            new[] { "01 Pier.flac", "02 Gulls.flac", "2-02 Gulls.flac", "02 Pier (demo).flac" },
-            review.DiscMoves.Select(move => Path.GetFileName(move.To)).ToList());
-        Assert.IsTrue(review.DiscMoves.All(move => Path.GetDirectoryName(move.To) == Path.Combine(Artist, "Harbour Lights")));
+            new[]
+            {
+                Path.Combine(Artist, "Harbour Lights", "CD 01", "01 Pier.flac"),
+                Path.Combine(Artist, "Harbour Lights", "CD 01", "02 Gulls.flac"),
+                Path.Combine(Artist, "Harbour Lights", "CD 02", "02 Gulls.flac"),
+                Path.Combine(Artist, "Harbour Lights", "CD 02", "02 Pier (demo).flac")
+            },
+            review.DiscMoves.Select(move => move.To).ToList());
 
         // Disc tags even with the tab not overwriting: disc 1 on the second disc is wrong.
         var discs = review.Album!.Tracks.ToDictionary(track => track.Path, track => track.New.Disc);

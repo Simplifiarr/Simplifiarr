@@ -966,7 +966,8 @@ public partial class MetadataFixerService
     private static Dictionary<string, string> JoinDiscFolders(IReadOnlyList<MusicMove> moves, SeedingCheck seeding, MetadataUndo undo, List<string> problems)
     {
         var moved = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var into = Path.GetDirectoryName(moves[0].To)!;
+        // The album's folder; each disc goes in a "CD 01" folder inside it.
+        var into = MusicAnalyzer.AlbumFolder(Path.GetDirectoryName(moves[0].To)!);
         var from = moves.Select(move => Path.GetDirectoryName(move.From)!).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
         if (moves.FirstOrDefault(move => seeding.Check(move.From).State is SeedState.Seeding or SeedState.Unknown) is { } seeded)
@@ -976,7 +977,7 @@ public partial class MetadataFixerService
             return moved;
         }
 
-        if (Directory.Exists(into) && Directory.EnumerateFiles(into).Any(file => MusicFormats.IsAudio(Path.GetExtension(file))))
+        if (Directory.Exists(into) && Directory.EnumerateFiles(into, "*", SearchOption.AllDirectories).Any(file => MusicFormats.IsAudio(Path.GetExtension(file))))
         {
             problems.Add($"there are tracks in \"{Path.GetFileName(into)}\" already, so the discs weren't put in it.");
 
@@ -1000,7 +1001,7 @@ public partial class MetadataFixerService
                 }
                 else if (File.Exists(move.To))
                 {
-                    problems.Add($"{Path.GetFileName(move.From)}: there's already a file of that name in \"{Path.GetFileName(into)}\", so it was left.");
+                    problems.Add($"{Path.GetFileName(move.From)}: there's already a file of that name in \"{Path.GetFileName(Path.GetDirectoryName(move.To))}\", so it was left.");
                 }
                 else
                 {

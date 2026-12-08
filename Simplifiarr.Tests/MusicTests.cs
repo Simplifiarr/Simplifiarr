@@ -34,15 +34,30 @@ public class MusicAnalyzerTests
     {
         var tracks = new[]
         {
-            Track(@"Low Tide\Harbour Lights (2019)\01 Pier.flac", "Harbour Lights", track: 1),
-            Track(@"Low Tide\Harbour Lights (2019)\02 Gulls.flac", "Harbour Lights", track: 2)
+            Track(@"Low Tide\Harbour Lights (2019)\01 Pier.flac", "Harbour Lights", track: 1, year: "2019"),
+            Track(@"Low Tide\Harbour Lights (2019)\02 Gulls.flac", "Harbour Lights", track: 2, year: "2019")
         };
 
         Assert.IsEmpty(Analyze(tracks));
     }
 
     [TestMethod]
-    public void Artist_dash_album_folders_straight_in_the_library_are_fine()
+    public void An_album_folder_without_its_year_is_renamed_where_it_is()
+    {
+        var tracks = new[]
+        {
+            Track(@"Low Tide\Harbour Lights [FLAC]\01 Pier.flac", "Harbour Lights", track: 1, year: "2019-05-03"),
+            Track(@"Low Tide\Harbour Lights [FLAC]\02 Gulls.flac", "Harbour Lights", track: 2, year: "2019-05-03")
+        };
+
+        var issue = Analyze(tracks).Single(found => found.Kind == MusicIssueKind.Folder);
+
+        Assert.AreEqual(Path.Combine(Root, "Low Tide", "Harbour Lights (2019)", "01 Pier.flac"), issue.Moves[0].To);
+        StringAssert.Contains(issue.Detail, "Lidarr");
+    }
+
+    [TestMethod]
+    public void Artist_dash_album_folders_straight_in_the_library_go_in_their_artists_folder()
     {
         var tracks = new[]
         {
@@ -50,21 +65,65 @@ public class MusicAnalyzerTests
             Track(@"Low Tide - Harbour Lights\02 Gulls.mp3", "Harbour Lights", track: 2)
         };
 
-        Assert.IsFalse(Analyze(tracks).Any(issue => issue.Kind == MusicIssueKind.Folder));
+        var issue = Analyze(tracks).Single(found => found.Kind == MusicIssueKind.Folder);
+
+        Assert.AreEqual(Path.Combine(Root, "Low Tide", "Harbour Lights", "01 Pier.mp3"), issue.Moves[0].To);
     }
 
     [TestMethod]
-    public void Disc_folders_belong_to_their_album()
+    public void Disc_folders_named_as_lidarr_names_them_belong_to_their_album()
     {
         var tracks = new[]
         {
-            Track(@"Low Tide\Harbour Lights\CD1\01 Pier.flac", "Harbour Lights", track: 1),
-            Track(@"Low Tide\Harbour Lights\CD2\01 Gulls.flac", "Harbour Lights", track: 1)
+            Track(@"Low Tide\Harbour Lights\CD 01\01 Pier.flac", "Harbour Lights", track: 1),
+            Track(@"Low Tide\Harbour Lights\CD 02\01 Gulls.flac", "Harbour Lights", track: 1)
         };
 
         tracks[1].Tags.Disc = 2;
 
         Assert.IsEmpty(Analyze(tracks));
+    }
+
+    [TestMethod]
+    public void Discs_are_put_in_cd_folders_inside_their_album()
+    {
+        var tracks = new[]
+        {
+            Track(@"Low Tide\Harbour Lights\CD1\01 Pier.flac", "Harbour Lights", track: 1),
+            Track(@"Low Tide\Harbour Lights\02 Gulls.flac", "Harbour Lights", track: 1)
+        };
+
+        tracks[1].Tags.Disc = 2;
+
+        var issue = Analyze(tracks).Single(found => found.Kind == MusicIssueKind.Folder);
+
+        Assert.StartsWith("discs|", issue.Key);
+        CollectionAssert.AreEquivalent(
+            new[] { Path.Combine(Root, "Low Tide", "Harbour Lights", "CD 01", "01 Pier.flac"), Path.Combine(Root, "Low Tide", "Harbour Lights", "CD 02", "02 Gulls.flac") },
+            issue.Moves.Select(move => move.To).ToList());
+    }
+
+    [TestMethod]
+    public void An_album_of_one_disc_comes_out_of_its_disc_folder()
+    {
+        var tracks = new[] { Track(@"Low Tide\Harbour Lights\CD1\01 Pier.flac", "Harbour Lights", track: 1), Track(@"Low Tide\Harbour Lights\CD1\02 Gulls.flac", "Harbour Lights", track: 2) };
+
+        var issue = Analyze(tracks).Single(found => found.Kind == MusicIssueKind.Folder);
+
+        Assert.AreEqual(Path.Combine(Root, "Low Tide", "Harbour Lights", "01 Pier.flac"), issue.Moves[0].To);
+    }
+
+    [TestMethod]
+    public void Lidarrs_own_naming_is_followed()
+    {
+        var layout = MusicLayout.FromLidarr("{Artist NameThe}", "{Album Title} [{Release Year}]/{track:00} {Track Title}", "{Album Title} [{Release Year}]/Disc {medium:0}/{track:00} {Track Title}");
+
+        Assert.AreEqual("Gulls, The", layout.ArtistFolder("The Gulls"));
+        Assert.AreEqual("Harbour Lights [2019]", layout.AlbumFolder("Harbour Lights", "2019", "The Gulls"));
+        Assert.AreEqual("Harbour Lights", layout.AlbumFolder("Harbour Lights", null, "The Gulls"), "No year: no empty brackets.");
+        Assert.AreEqual("Disc 2", layout.DiscFolder(2));
+        Assert.AreEqual("CD 02", MusicLayout.Default.DiscFolder(2));
+        Assert.AreEqual(MusicLayout.Default.AlbumFormat, MusicLayout.FromLidarr("{Artist Name}", "{Album Genre}/{track:00}", null).AlbumFormat, "A token tags can't fill in: the standard naming.");
     }
 
     [TestMethod]
@@ -199,15 +258,20 @@ public class MusicAnalyzerTests
     }
 
     [TestMethod]
-    public void An_album_in_a_Compilations_folder_is_where_it_belongs()
+    public void An_album_in_a_Compilations_folder_stays_there()
     {
         var tracks = new[]
         {
-            Track(@"Compilations\Summer Mix 2021\01.mp3", "Summer Mashup Mix 2021", track: 1, albumArtist: "DJ Gull"),
-            Track(@"Compilations\Summer Mix 2021\02.mp3", "Summer Mashup Mix 2021", track: 2, albumArtist: "DJ Gull")
+            Track(@"Compilations\Summer Mashup Mix 2021\01.mp3", "Summer Mashup Mix 2021", track: 1, albumArtist: "DJ Gull"),
+            Track(@"Compilations\Summer Mashup Mix 2021\02.mp3", "Summer Mashup Mix 2021", track: 2, albumArtist: "DJ Gull")
         };
 
         Assert.IsFalse(Analyze(tracks).Any(issue => issue.Kind == MusicIssueKind.Folder));
+
+        // Misnamed, it's renamed where it is.
+        var misnamed = new[] { Track(@"Compilations\Summer Mix\01.mp3", "Summer Mashup Mix 2021", track: 1, albumArtist: "DJ Gull") };
+
+        Assert.AreEqual(Path.Combine(Root, "Compilations", "Summer Mashup Mix 2021", "01.mp3"), Analyze(misnamed).Single(issue => issue.Kind == MusicIssueKind.Folder).Moves[0].To);
     }
 
     [TestMethod]
