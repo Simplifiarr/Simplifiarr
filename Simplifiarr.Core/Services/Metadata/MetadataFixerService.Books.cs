@@ -221,7 +221,15 @@ public partial class MetadataFixerService
                 }
 
                 // Copied out first; Calibre then takes it out of the library (into its own trash).
-                var files = Directory.EnumerateFiles(book.Path).Where(file => BookShelf.Extensions.Contains(Path.GetExtension(file))).ToList();
+                // Not a book may have no book file at all (a script, a spreadsheet): then whatever
+                // Calibre keeps for it, without its own metadata.opf and cover.
+                var all = Directory.EnumerateFiles(book.Path).ToList();
+                var files = all.Where(file => BookShelf.Extensions.Contains(Path.GetExtension(file))).ToList();
+
+                if (files.Count == 0)
+                {
+                    files = all.Where(file => Path.GetFileName(file) is not ("metadata.opf" or "cover.jpg")).ToList();
+                }
 
                 if (files.Count == 0)
                 {

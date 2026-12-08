@@ -429,6 +429,29 @@ public class BookFixerTests : TempFolderTest
     }
 
     [TestMethod]
+    public async Task A_calibre_entry_with_no_book_file_still_moves_to_sort()
+    {
+        var (library, calibre) = CalibreLibrary();
+        var folder = Path.GetDirectoryName(calibre.Books[7].Formats[0])!;
+        var script = Path.Combine(folder, "pier-tidy - Unknown.ps1");
+        File.WriteAllText(script, "Get-ChildItem");
+        File.WriteAllText(Path.Combine(folder, "metadata.opf"), "<package/>");
+        calibre.Books[7] = calibre.Books[7] with { Title = "pier-tidy", Formats = [script] };
+
+        var (fixer, _) = Fixer(library, calibre);
+
+        await fixer.ScanAsync(MetadataKind.Books);
+
+        var review = fixer.State(MetadataKind.Books).Reviews.Single();
+        var (done, message) = await fixer.MoveBookOutAsync(review, MetadataFixerService.SortFolder);
+
+        Assert.IsTrue(done, message);
+        Assert.IsTrue(File.Exists(Path.Combine(Folder, "Sort", "pier-tidy - Unknown.ps1")));
+        Assert.IsFalse(File.Exists(Path.Combine(Folder, "Sort", "metadata.opf")), "Calibre's own files stay with Calibre.");
+        CollectionAssert.AreEqual(new[] { 7 }, calibre.Removed);
+    }
+
+    [TestMethod]
     public async Task A_loose_read_me_moves_to_sort_with_its_opf_and_undo_puts_it_back()
     {
         var library = Path.Combine(Folder, "books");
