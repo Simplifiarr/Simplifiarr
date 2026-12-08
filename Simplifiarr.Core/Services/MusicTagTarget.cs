@@ -188,6 +188,125 @@ public sealed class MusicTagTarget
         return problems;
     }
 
+    /// <summary>
+    /// Files that were moved keep what was sent for them. Sent again, as
+    /// Jellyfin sees a moved file as a new track once it has scanned it.
+    /// </summary>
+    public void Moved(IEnumerable<(string From, string To)> moves)
+    {
+        var list = moves.ToList();
+
+        if (list.Count == 0 || !File.Exists(_file))
+        {
+            return;
+        }
+
+        var entries = Load();
+
+        if (!list.Any(move => entries.ContainsKey(move.From) || entries.ContainsKey(move.From + "\0unlock")))
+        {
+            return;
+        }
+
+        Change(entries => Follow(entries, list));
+    }
+
+    private static int Follow(Dictionary<string, Entry> entries, IEnumerable<(string From, string To)> moves)
+    {
+        var followed = 0;
+
+        foreach (var (from, to) in moves)
+        {
+            if (entries.Remove(from, out var entry))
+            {
+                entry.Pending = true;
+                entries[to] = entry;
+                followed++;
+            }
+
+            if (entries.Remove(from + "\0unlock", out var unlock))
+            {
+                entries[to + "\0unlock"] = unlock;
+            }
+        }
+
+        return followed;
+    }
+
+    /// <summary>
+    /// What was sent for a file that isn't at its path any more (moved before
+    /// moves were followed, or by hand) goes to where it is now: the one file
+    /// of these with its name, size and time. A file that already has its own
+    /// is left as it is. The file is copied aside once before the first change.
+    /// Returns how many were found.
+    /// </summary>
+    public int Reattach(IEnumerable<FileInfo> files)
+    {
+        var entries = Load();
+        var lost = entries.Where(pair => !pair.Key.Contains('\0') && !File.Exists(pair.Key)).ToList();
+
+        if (lost.Count == 0)
+        {
+            return 0;
+        }
+
+        var only =
+            files
+                .GroupBy(file => (Name: file.Name.ToLowerInvariant(), file.Length, Ticks: file.LastWriteTimeUtc.Ticks))
+                .Where(group => group.Count() == 1)
+                .ToDictionary(group => group.Key, group => group.First().FullName);
+
+        var moves = new List<(string From, string To)>();
+        var extra = new List<string>();
+
+        // A file moved more than once can have several left behind: taken only
+        // when they say the same, as nothing says which was sent last.
+        var byFile =
+            lost
+                .Select(pair => (Path: pair.Key, Entry: pair.Value, Now: only.GetValueOrDefault((Path.GetFileName(pair.Key).ToLowerInvariant(), pair.Value.Size, pair.Value.WriteUtc.Ticks))))
+                .Where(item => item.Now is not null && !(entries.TryGetValue(item.Now, out var own) && Same(own, item.Now)))
+                .GroupBy(item => item.Now!, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var group in byFile)
+        {
+            if (group.Select(item => JsonSerializer.Serialize(new { item.Entry.Parts, item.Entry.Tags })).Distinct().Count() == 1)
+            {
+                moves.Add((group.First().Path, group.Key));
+                extra.AddRange(group.Skip(1).Select(item => item.Path));
+            }
+        }
+
+        if (moves.Count == 0)
+        {
+            return 0;
+        }
+
+        lock (OneAtATime)
+        {
+            var aside = _file + ".before-reattach";
+
+            if (!File.Exists(aside))
+            {
+                File.Copy(_file, aside);
+            }
+        }
+
+        var found = 0;
+        Change(current =>
+        {
+            found = Follow(current, moves);
+
+            foreach (var path in extra)
+            {
+                current.Remove(path);
+            }
+        });
+
+        AppLog.Info($"Music fixes: {found} track(s) that had moved were found again; they're sent to Jellyfin once it has them.");
+
+        return found;
+    }
+
     /// <summary>Sends what Jellyfin didn't have yet; quiet about what still isn't there.</summary>
     public async Task SendPendingAsync()
     {

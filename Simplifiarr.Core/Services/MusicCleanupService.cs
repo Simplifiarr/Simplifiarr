@@ -242,7 +242,8 @@ public sealed class MusicCleanupService : IMusicCleanupService
                 audio.Select(entry => entry.File).ToList(),
                 (done, total) => Report($"Reading tags: {done:N0} of {total:N0}"));
 
-        // As Jellyfin shows them: with the fixes sent there.
+        // As Jellyfin shows them: with the fixes sent there, found again for files moved since.
+        _tagTarget.Reattach(audio.Select(entry => entry.File));
         read = _tagTarget.Overlay(read);
 
         foreach (var (root, file) in audio)
@@ -501,6 +502,7 @@ public sealed class MusicCleanupService : IMusicCleanupService
 
         var back = 0;
         var left = new List<string>();
+        var putBack = new List<(string From, string To)>();
 
         try
         {
@@ -526,6 +528,7 @@ public sealed class MusicCleanupService : IMusicCleanupService
 
                     Directory.CreateDirectory(Path.GetDirectoryName(move.From)!);
                     File.Move(move.To, move.From);
+                    putBack.Add((move.To, move.From));
                     back++;
                 }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -533,6 +536,8 @@ public sealed class MusicCleanupService : IMusicCleanupService
                     left.Add($"{Path.GetFileName(move.To)} ({exception.Message})");
                 }
             }
+
+            _tagTarget.Moved(putBack);
 
             foreach (var folder in batch.Moves.Select(move => Path.GetDirectoryName(move.To)!).Distinct(StringComparer.OrdinalIgnoreCase))
             {
@@ -589,6 +594,7 @@ public sealed class MusicCleanupService : IMusicCleanupService
 
         var moved = 0;
         var skipped = new List<string>();
+        var done = new List<(string From, string To)>();
 
         foreach (var move in moves)
         {
@@ -606,6 +612,7 @@ public sealed class MusicCleanupService : IMusicCleanupService
                 // seeding keeps seeding (the torrent has its own name for it).
                 File.Move(move.From, move.To);
                 moved++;
+                done.Add((move.From, move.To));
                 batch?.Moves.Add(move);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -613,6 +620,10 @@ public sealed class MusicCleanupService : IMusicCleanupService
                 skipped.Add($"{Path.GetFileName(move.From)} ({exception.Message})");
             }
         }
+
+        // What was sent to Jellyfin for them goes with them, or the next scan
+        // reads their old tags and wants them moved back.
+        _tagTarget.Moved(done);
 
         // A split album's tracks that were in both folders: the extra copy goes.
         var quarantined = 0;

@@ -765,9 +765,13 @@ public static partial class MusicAnalyzer
     public static string AlbumFolderName(string album, string? year) =>
         SafeName(year is null ? album : $"{album} ({year})");
 
-    /// <summary>Takes out characters Windows won't allow in a folder name.</summary>
+    /// <summary>
+    /// Takes out characters Windows won't allow in a folder name. A colon
+    /// becomes a dash, as Lidarr writes it: "Pier: Live" is "Pier - Live".
+    /// </summary>
     public static string SafeName(string name)
     {
+        name = name.Replace(": ", " - ").Replace(':', '-');
         var invalid = Path.GetInvalidFileNameChars();
         var cleaned = new string(name.Select(character => invalid.Contains(character) ? '_' : character).ToArray()).Trim().TrimEnd('.');
 

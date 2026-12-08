@@ -796,7 +796,8 @@ public partial class MetadataFixerService
                 keepOthers: true,
                 cancellationToken: cancellationToken);
 
-        // As Jellyfin shows them: with the fixes sent there.
+        // As Jellyfin shows them: with the fixes sent there, found again for files moved since.
+        _tagTarget.Reattach(files.Select(entry => entry.File));
         var shown = _tagTarget.Overlay(tags);
 
         return files
@@ -897,6 +898,9 @@ public partial class MetadataFixerService
             chosen.Contains(MetadataFields.DiscFolders) && review.DiscMoves.Count > 0
                 ? JoinDiscFolders(review.DiscMoves, seeding, undo, problems)
                 : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        // What was sent to Jellyfin for a track goes with it.
+        _tagTarget.Moved(undo.Moves.Select(move => (move.From, move.To)));
 
         foreach (var track in review.Album.Tracks)
         {
@@ -1176,6 +1180,7 @@ public partial class MetadataFixerService
                 {
                     Directory.CreateDirectory(Path.GetDirectoryName(to)!);
                     File.Move(from, to);
+                    _tagTarget.Moved([(from, to)]);
                     moved[from] = to;
                     undo.Moves.Add(new MetadataUndoMove { From = from, To = to });
                 }

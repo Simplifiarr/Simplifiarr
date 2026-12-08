@@ -1553,6 +1553,7 @@ public partial class MetadataFixerService : IMetadataFixerService
                 {
                     Directory.CreateDirectory(Path.GetDirectoryName(move.From)!);
                     File.Move(move.To, move.From);
+                    _tagTarget.Moved([(move.To, move.From)]);
                 }
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)

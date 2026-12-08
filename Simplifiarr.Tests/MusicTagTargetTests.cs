@@ -103,6 +103,90 @@ public class MusicTagTargetTests : TempFolderTest
     }
 
     [TestMethod]
+    public async Task A_fix_goes_with_a_track_that_is_moved()
+    {
+        var (target, _, _, track) = Make();
+        await target.WriteAsync([(track, Fixed(target.Read(track)), Parts)], SeedingCheck.From(null));
+
+        var moved = Path.Combine(Folder, "Low Tide", "Harbour Lights (2001)", "01 Pier.flac");
+        Directory.CreateDirectory(Path.GetDirectoryName(moved)!);
+        File.Move(track, moved);
+        target.Moved([(track, moved)]);
+
+        Assert.AreEqual("Harbour Lights", target.Read(moved).Album, "Otherwise the next scan reads the old tags and wants it moved back.");
+    }
+
+    [TestMethod]
+    public async Task A_fix_left_behind_by_an_earlier_move_is_found_again()
+    {
+        var (target, _, _, track) = Make();
+        await target.WriteAsync([(track, Fixed(target.Read(track)), Parts)], SeedingCheck.From(null));
+
+        var moved = Path.Combine(Folder, "Low Tide", "Harbour Lights (2001)", "01 Pier.flac");
+        Directory.CreateDirectory(Path.GetDirectoryName(moved)!);
+        File.Move(track, moved);
+
+        Assert.AreEqual("harbour lights", target.Read(moved).Album, "Lost until it's found.");
+
+        var found = target.Reattach([new FileInfo(moved)]);
+
+        Assert.AreEqual(1, found);
+        Assert.AreEqual("Harbour Lights", target.Read(moved).Album);
+        Assert.IsTrue(File.Exists(Path.Combine(Folder, MusicTagTarget.FileName + ".before-reattach")), "Copied aside first.");
+        Assert.AreEqual(0, target.Reattach([new FileInfo(moved)]), "Nothing left to find.");
+    }
+
+    [TestMethod]
+    public async Task A_fix_isnt_found_again_where_two_files_could_be_it()
+    {
+        var (target, _, _, track) = Make();
+        await target.WriteAsync([(track, Fixed(target.Read(track)), Parts)], SeedingCheck.From(null));
+
+        var bytes = File.ReadAllBytes(track);
+        var time = File.GetLastWriteTimeUtc(track);
+        File.Delete(track);
+
+        var copies = new[] { Path.Combine(Folder, "Gulls", "01 Pier.flac"), Path.Combine(Folder, "Night Pier", "01 Pier.flac") };
+
+        foreach (var copy in copies)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
+            File.WriteAllBytes(copy, bytes);
+            File.SetLastWriteTimeUtc(copy, time);
+        }
+
+        Assert.AreEqual(0, target.Reattach(copies.Select(copy => new FileInfo(copy))));
+    }
+
+    [TestMethod]
+    public async Task Two_different_fixes_left_behind_for_one_track_are_left_alone()
+    {
+        var (target, _, _, track) = Make();
+        await target.WriteAsync([(track, Fixed(target.Read(track)), Parts)], SeedingCheck.From(null));
+
+        var second = Path.Combine(Folder, "Gulls", "01 Pier.flac");
+        Directory.CreateDirectory(Path.GetDirectoryName(second)!);
+        File.Move(track, second);
+
+        var other = target.Read(second);
+        other.Album = "Night Pier";
+        await target.WriteAsync([(second, other, MusicTagParts.Album)], SeedingCheck.From(null));
+
+        var third = Path.Combine(Folder, "Night Pier", "01 Pier.flac");
+        Directory.CreateDirectory(Path.GetDirectoryName(third)!);
+        File.Move(second, third);
+
+        Assert.AreEqual(0, target.Reattach([new FileInfo(third)]), "Nothing says which was sent last.");
+    }
+
+    [TestMethod]
+    public void A_colon_in_an_album_becomes_a_dash_as_Lidarr_writes_it()
+    {
+        Assert.AreEqual("Harbour Lights - Live at the Pier (2001)", MusicAnalyzer.AlbumFolderName("Harbour Lights: Live at the Pier", "2001"));
+        Assert.AreEqual("Pier-Gulls", MusicAnalyzer.SafeName("Pier:Gulls"));
+    }
+
+    [TestMethod]
     public async Task UndoingFollowsTheFileAgain()
     {
         var (target, jellyfin, _, track) = Make();
