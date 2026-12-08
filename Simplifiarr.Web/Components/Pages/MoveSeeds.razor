@@ -68,7 +68,7 @@
                     @(batch.StopRequested ? "Stopping after this one..." : "Stop after this one")
                 </button>
             </div>
-            <div class="progress mt-2" role="progressbar" aria-label="Moves done" aria-valuenow="@batch.Done" aria-valuemin="0" aria-valuemax="@batch.Total" style="height: .5rem">
+            <div class="progress mt-2 h-half-rem" role="progressbar" aria-label="Moves done" aria-valuenow="@batch.Done" aria-valuemin="0" aria-valuemax="@batch.Total">
                 <div class="progress-bar" style="width: @(batch.Total == 0 ? 0 : batch.Done * 100 / batch.Total)%"></div>
             </div>
             @if (Seeds.Current is { } moving)

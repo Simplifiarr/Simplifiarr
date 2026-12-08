@@ -101,7 +101,7 @@ else
     </div>
 
     <div class="table-scroll">
-        <table class="table">
+        <table class="table table-stack">
             <thead>
                 <tr>
                     <th class="col-check">Select</th>
@@ -117,7 +117,7 @@ else
                         <SelectableCheckboxCell Checked="_pickedDeletes.Contains(row.Path)"
                                                 Disabled="Busy"
                                                 OnChanged="selected => Pick(_pickedDeletes, row.Path, selected)" />
-                        <td>
+                        <td data-label="Download">
                             <div class="file-name">@row.Name</div>
                             <div class="cell-note">@Contents(row) · @Path.GetDirectoryName(row.Path)</div>
                             @if (row.IsFolder && !row.RemovesFolder)
@@ -125,10 +125,19 @@ else
                                 <div class="cell-note status-warn">The folder stays: it also holds @row.Kept.Count other file(s).</div>
                             }
                         </td>
-                        <td>
-                            @if (row.Kind == DownloadLeftoverKind.LeftoversOnly)
+                        <td data-label="Your library has">
+                            @if (row.IsUnusedHardlink)
+                            {
+                                <div class="file-name">Unused hardlink</div>
+                                <span class="cell-note">Another name for this file stays (usually your library's copy), so removing it frees nothing. It just tidies.</span>
+                            }
+                            else if (row.Kind == DownloadLeftoverKind.LeftoversOnly)
                             {
                                 <span class="cell-note">Nothing playable is left in it.</span>
+                                @if (row.SharedBytes > 0)
+                                {
+                                    <div class="cell-note">@SizeFormatter.FormatBytes(row.SharedBytes) of it is another name for a file kept elsewhere, so that part frees nothing.</div>
+                                }
                             }
                             else
                             {
@@ -146,7 +155,7 @@ else
                                 }
                             }
                         </td>
-                        <td class="col-num">@SizeFormatter.FormatBytes(row.FreedBytes)</td>
+                        <td class="col-num" data-label="Frees">@SizeFormatter.FormatBytes(row.FreedBytes)</td>
                     </tr>
                 }
             </tbody>
@@ -192,7 +201,7 @@ else
     </div>
 
     <div class="table-scroll">
-        <table class="table">
+        <table class="table table-stack">
             <thead>
                 <tr>
                     <th class="col-check">Select</th>
@@ -208,18 +217,18 @@ else
                         <SelectableCheckboxCell Checked="_pickedLinks.Contains(row.Library.Path)"
                                                 Disabled="Busy"
                                                 OnChanged="selected => Pick(_pickedLinks, row.Library.Path, selected)" />
-                        <td>
+                        <td data-label="Library file">
                             <div class="file-name">@row.Library.FileName</div>
                             <div class="cell-note">@row.Library.DriveName · @Path.GetDirectoryName(row.Library.Path)</div>
                         </td>
-                        <td>
+                        <td data-label="Seeding download">
                             <div class="file-name">@row.Download.FileName</div>
                             <div class="cell-note">
                                 @(row.Download.SeedingUnknown ? $"{Result.ClientName} couldn't be asked" : $"seeding as \"{row.Download.Torrent}\"")
                                 · @Path.GetDirectoryName(row.Download.Path)
                             </div>
                         </td>
-                        <td class="col-num">@SizeFormatter.FormatBytes(row.FreedBytes)</td>
+                        <td class="col-num" data-label="Frees">@SizeFormatter.FormatBytes(row.FreedBytes)</td>
                     </tr>
                 }
             </tbody>

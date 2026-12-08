@@ -91,6 +91,60 @@ else
             @if (shownKind == MusicIssueKind.Folder)
             {
                 <p class="cell-note">Folders are named by @Cleanup.Layout.Source: @(Cleanup.Layout.ArtistFormat)\@(Cleanup.Layout.AlbumFormat), discs in @(Cleanup.Layout.DiscFormat). Track file names are left as they are.</p>
+
+                var tidyable = issues.Where(issue => issue.CanTidy).ToList();
+                var last = Cleanup.LastTidyAll;
+
+                @if (tidyable.Count > 0 || last is not null)
+                {
+                    <div class="toolbar">
+                        <div class="toolbar-summary">
+                            @if (_confirmTidyAll)
+                            {
+                                <span>Tidy all <strong>@tidyable.Count</strong> folder(s), moving @tidyable.Sum(issue => issue.Moves.Count).ToString("N0") file(s)? Every move is remembered, so Undo tidy all can put them back.</span>
+                            }
+                            else if (_confirmUndo && last is not null)
+                            {
+                                <span>Put back the @last.Moves.Count.ToString("N0") file(s) Tidy all moved at @last.TidiedUtc.ToLocalTime().ToString("g")?</span>
+                            }
+                            else if (tidyable.Count > 0)
+                            {
+                                <span><strong>@tidyable.Count</strong> folder(s) can be tidied</span>
+                            }
+                            else if (last is not null)
+                            {
+                                <span class="cell-note">Last Tidy all: @last.TidiedUtc.ToLocalTime().ToString("g"), @last.Moves.Count.ToString("N0") file(s)</span>
+                            }
+                        </div>
+                        <div class="toolbar-actions">
+                            @if (_confirmTidyAll)
+                            {
+                                <button type="button" class="btn btn-primary btn-sm" disabled="@(_working || Cleanup.IsBusy)" @onclick="() => TidyAllAsync(tidyable)">
+                                    @(_working ? "Tidying..." : "Yes, tidy all")
+                                </button>
+                                <button type="button" class="btn btn-secondary btn-sm" disabled="@_working" @onclick="() => _confirmTidyAll = false">Cancel</button>
+                            }
+                            else if (_confirmUndo)
+                            {
+                                <button type="button" class="btn btn-danger btn-sm" disabled="@(_working || Cleanup.IsBusy)" @onclick="UndoTidyAllAsync">
+                                    @(_working ? "Putting back..." : "Yes, undo")
+                                </button>
+                                <button type="button" class="btn btn-secondary btn-sm" disabled="@_working" @onclick="() => _confirmUndo = false">Cancel</button>
+                            }
+                            else
+                            {
+                                @if (last is not null)
+                                {
+                                    <button type="button" class="btn btn-secondary btn-sm" disabled="@(_working || Cleanup.IsBusy)" @onclick="() => _confirmUndo = true">Undo tidy all...</button>
+                                }
+                                @if (tidyable.Count > 0)
+                                {
+                                    <button type="button" class="btn btn-primary btn-sm" disabled="@(_working || Cleanup.IsBusy)" @onclick="() => _confirmTidyAll = true">Tidy all...</button>
+                                }
+                            }
+                        </div>
+                    </div>
+                }
             }
 
             @if (shownKind == MusicIssueKind.Broken)
@@ -149,7 +203,7 @@ else
                             }
                         </div>
 
-                        <div style="padding: 0 1.1rem 1rem">
+                        <div class="pad-body">
                             @if (issue.Copies.Count > 0)
                             {
                                 <ul class="list-unstyled mb-2">
@@ -717,6 +771,44 @@ else
             _working = false;
             _confirm = null;
         }
+    }
+
+    private bool _confirmTidyAll;
+    private bool _confirmUndo;
+
+    private async Task TidyAllAsync(List<MusicIssue> issues)
+    {
+        _working = true;
+
+        try
+        {
+            _message = await Cleanup.TidyAllAsync(issues);
+            _messageOk = true;
+        }
+        finally
+        {
+            _working = false;
+            _confirmTidyAll = false;
+        }
+    }
+
+    private async Task UndoTidyAllAsync()
+    {
+        _working = true;
+
+        try
+        {
+            _message = await Cleanup.UndoTidyAllAsync();
+            _messageOk = true;
+        }
+        finally
+        {
+            _working = false;
+            _confirmUndo = false;
+        }
+
+        // The folders are back as they were: list them again.
+        await Cleanup.ScanAsync();
     }
 
     private async Task QuarantineAllAsync(List<MusicIssue> issues)

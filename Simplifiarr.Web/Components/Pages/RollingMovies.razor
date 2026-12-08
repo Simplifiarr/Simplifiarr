@@ -39,13 +39,13 @@
 
         <div class="pad-body">
             @* Which movies: what's picked, and one menu to add more. *@
-            <div class="d-flex flex-wrap gap-1 align-items-center" style="font-size: 1.1rem">
+            <div class="d-flex flex-wrap gap-1 align-items-center fs-icon">
                 <span class="me-1">Movies</span>
                 @foreach (var pick in Picks(edited))
                 {
-                    <span class="badge text-bg-primary d-inline-flex align-items-center gap-1" style="font-size: .9rem; font-weight: 500">
+                    <span class="badge text-bg-primary d-inline-flex align-items-center gap-1 fs-sm-90 fw-medium">
                         @pick.Label
-                        <button type="button" class="btn-close btn-close-white" style="font-size: .55rem" aria-label="@($"Take off {pick.Label}")" @onclick="pick.Remove"></button>
+                        <button type="button" class="btn-close btn-close-white fs-tiny" aria-label="@($"Take off {pick.Label}")" @onclick="pick.Remove"></button>
                     </span>
                 }
                 <select @key="_pickCount" class="form-select form-select-sm w-auto" aria-label="Add movies" value="" @onchange="e => AddPick(e.Value?.ToString())">
@@ -98,7 +98,7 @@
             </div>
 
             @* When: one sentence, and its usual partner. *@
-            <div class="form-check mt-3 d-flex flex-wrap align-items-center gap-2" style="font-size: 1.1rem">
+            <div class="form-check mt-3 d-flex flex-wrap align-items-center gap-2 fs-icon">
                 <input id="when-watched" class="form-check-input" type="checkbox" checked="@(edited.DaysAfterWatched is > 0)" @onchange="e => Set(() => edited.DaysAfterWatched = e.Value is true ? (_lastWatchedDays ?? 14) : null)" />
                 <label class="form-check-label" for="when-watched">Delete them</label>
                 <input class="form-control form-control-sm mw-5rem" type="number" min="1" aria-label="Days after watched" value="@(edited.DaysAfterWatched ?? _lastWatchedDays ?? 14)" @oninput="e => SetNumber(e.Value, value => { if (edited.DaysAfterWatched is not null) { edited.DaysAfterWatched = value; } _lastWatchedDays = value; })" />
@@ -304,7 +304,7 @@ else
                                     }
                                 </div>
                             </td>
-                            <td class="text-nowrap" style="width: 1%">
+                            <td class="text-nowrap col-shrink">
                                 <div class="form-check form-switch d-inline-block me-2" title="@(rule.IsOn ? "On" : "Off")">
                                     <input class="form-check-input" type="checkbox" role="switch" id="@($"on-{rule.Id}")" checked="@rule.IsOn" @onchange="e => ToggleOn(rule, e.Value is true)" />
                                     <label class="form-check-label" for="@($"on-{rule.Id}")">@(rule.IsOn ? "On" : "Off")</label>
@@ -321,7 +321,7 @@ else
     <div class="panel mt-3 help-panel">
         <strong>Never deleted, whatever a rule says:</strong> movies anyone has marked a favorite in Jellyfin,
         movies you pressed Keep on in Storage, and movies tagged
-        <input class="form-control form-control-sm d-inline-block" style="max-width: 9rem" aria-label="Keep tag" value="@Rolling.KeepTag" @onchange="e => Rolling.KeepTag = e.Value?.ToString() ?? string.Empty" />
+        <input class="form-control form-control-sm d-inline-block mw-9rem" aria-label="Keep tag" value="@Rolling.KeepTag" @onchange="e => Rolling.KeepTag = e.Value?.ToString() ?? string.Empty" />
         in Radarr.
     </div>
 }

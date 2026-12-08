@@ -84,6 +84,20 @@ public enum MusicIssueKind
 /// <summary>A file that moves to tidy a folder.</summary>
 public sealed record MusicMove(string From, string To);
 
+/// <summary>What the last "Tidy all" moved, kept so it can be put back.</summary>
+public sealed class MusicTidyBatch
+{
+    public DateTime TidiedUtc { get; set; }
+
+    public int Folders { get; set; }
+
+    /// <summary>Every file moved, in the order it was moved.</summary>
+    public List<MusicMove> Moves { get; set; } = [];
+
+    /// <summary>Extra copies of split albums sent to Quarantine (restored from there, not by undo).</summary>
+    public int Quarantined { get; set; }
+}
+
 /// <summary>One copy of an album that exists more than once.</summary>
 public sealed record MusicCopy(
     string Folder,

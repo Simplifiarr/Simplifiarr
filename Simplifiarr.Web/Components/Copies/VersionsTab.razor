@@ -183,7 +183,7 @@ else
             }
 
             <div class="table-scroll">
-                <table class="table table-sm">
+                <table class="table table-sm table-stack">
                     <thead>
                         <tr>
                             <th>File</th>
@@ -224,7 +224,7 @@ else
                                     }
                                 </td>
 
-                                <td>
+                                <td data-label="Where">
                                     <div>@Where(version)</div>
 
                                     @if (version.StillSeeding)
@@ -237,9 +237,9 @@ else
                                     }
                                 </td>
 
-                                <td class="col-num">@SizeFormatter.FormatBytes(version.SizeBytes)</td>
+                                <td class="col-num" data-label="Size">@SizeFormatter.FormatBytes(version.SizeBytes)</td>
 
-                                <td>@(version.Quality.Length > 0 ? version.Quality : "-")</td>
+                                <td data-label="Quality">@(version.Quality.Length > 0 ? version.Quality : "-")</td>
 
                                 <td>
                                     <div class="cell-actions">
@@ -300,7 +300,7 @@ else
         </p>
 
         <div class="table-scroll">
-            <table class="table table-sm">
+            <table class="table table-sm table-stack">
                 <thead>
                     <tr>
                         <th>Title</th>
@@ -320,7 +320,7 @@ else
                                 <div>@entry.Title</div>
                                 <div class="cell-note">Deferred @entry.DeferredUtc.ToLocalTime().ToString("g")</div>
                             </td>
-                            <td>
+                            <td data-label="Torrent">
                                 @if (seeding.Count == 0)
                                 {
                                     <span class="cell-note">Checked again on the next scan.</span>
@@ -331,7 +331,7 @@ else
                                     <div class="cell-note">@(version.Torrent.Length > 0 ? version.Torrent : version.FileName)</div>
                                 }
                             </td>
-                            <td>@(seeding.Count > 0 ? Left(group!) : "-")</td>
+                            <td data-label="Done seeding">@(seeding.Count > 0 ? Left(group!) : "-")</td>
                             <td>
                                 <button type="button"
                                         class="btn btn-secondary btn-sm"

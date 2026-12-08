@@ -101,6 +101,33 @@ public class CopiesTests : TempFolderTest
     }
 
     [TestMethod]
+    public async Task An_unfinished_name_left_on_a_library_file_frees_nothing()
+    {
+        // A cross-seed gone from the client left "Episode.mkv.!qB": another name for the library's episode.
+        var episode = Write(_tv, @"Harbour Lights\Season 01\Harbour Lights S01E01.mkv", "the episode");
+        var folder = Torrent("Harbour.Lights.S01E01.1080p");
+        Directory.CreateDirectory(folder);
+        var part = Path.Combine(folder, "Harbour.Lights.S01E01.1080p.mkv.!qB");
+        Assert.IsNull(NativeHardlinks.CreateHardlink(episode, part));
+        File.SetLastWriteTimeUtc(part, DateTime.UtcNow.AddDays(-3));
+
+        var leftover = (await _service.ScanAsync()).ToDelete.Single();
+
+        Assert.AreEqual(0, leftover.FreedBytes, "The library keeps the file, so no space comes back.");
+        Assert.AreEqual(new FileInfo(episode).Length, leftover.SharedBytes);
+        Assert.IsTrue(leftover.IsUnusedHardlink);
+
+        // Its own leftover with no other name still frees its size.
+        File.Delete(part);
+        File.WriteAllText(part, "half an episode");
+        File.SetLastWriteTimeUtc(part, DateTime.UtcNow.AddDays(-3));
+
+        leftover = (await _service.ScanAsync()).ToDelete.Single();
+        Assert.AreEqual(new FileInfo(part).Length, leftover.FreedBytes);
+        Assert.IsFalse(leftover.IsUnusedHardlink);
+    }
+
+    [TestMethod]
     public async Task A_file_still_downloading_under_its_unfinished_name_is_not_a_leftover()
     {
         // qBittorrent lists "Snow Lodge.mkv"; on disk it is "Snow Lodge.mkv.!qB" until done.

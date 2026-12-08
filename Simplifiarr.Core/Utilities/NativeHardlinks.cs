@@ -34,6 +34,54 @@ public static class NativeHardlinks
             .Any(part => string.Equals(part, "$Recycle.Bin", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
+    /// How much space removing these files gives back. A file only frees
+    /// its size when every name it has goes with it: one that also has a
+    /// name outside <paramref name="folder"/> (the library's copy, say) is
+    /// counted as Shared instead. Two names of one file count once. A file
+    /// Windows can't tell about counts as freed, as before.
+    /// </summary>
+    public static (long Freed, long Shared) MeasureRemoval(IEnumerable<(string Path, long SizeBytes)> files, string folder)
+    {
+        long freed = 0;
+        long shared = 0;
+        var counted = new HashSet<(uint, ulong)>();
+
+        foreach (var (path, size) in files)
+        {
+            if (GetIdentity(path) is not { } identity || identity.LinkCount <= 1)
+            {
+                freed += size;
+                continue;
+            }
+
+            if (!counted.Add((identity.VolumeSerialNumber, identity.FileIndex)))
+            {
+                continue;
+            }
+
+            var names = GetLinkPaths(path);
+
+            var allGo =
+                names.Count >= identity.LinkCount &&
+                names.All(name =>
+                    string.Equals(name, folder, StringComparison.OrdinalIgnoreCase) ||
+                    PathContainment.IsPathUnderRoot(name, folder) ||
+                    IsInRecycleBin(name));
+
+            if (allGo)
+            {
+                freed += size;
+            }
+            else
+            {
+                shared += size;
+            }
+        }
+
+        return (freed, shared);
+    }
+
+    /// <summary>
     /// This file's names other than <paramref name="known"/>, when every one
     /// of them is in the Recycle Bin; null when any is somewhere else, or
     /// they can't be read.

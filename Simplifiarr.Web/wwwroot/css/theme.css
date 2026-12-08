@@ -2046,6 +2046,32 @@ a.action-row-title .bi {
 .mw-10rem { max-width: 10rem; }
 .mw-18rem { max-width: 18rem; }
 .mw-32rem { max-width: 32rem; }
+.mw-9rem { max-width: 9rem; }
+.mw-12rem { max-width: 12rem; }
+.mw-16rem { max-width: 16rem; }
+.mw-22rem { max-width: 22rem; }
+.mw-28rem { max-width: 28rem; }
+.mw-32ch { max-width: 32ch; }
+.mw-70ch { max-width: 70ch; }
+.mw-75ch { max-width: 75ch; }
+
+.w-4-5rem { width: 4.5rem; }
+.w-11rem { width: 11rem; max-width: 100%; }
+.w-16rem { width: 16rem; max-width: 100%; }
+.h-half-rem { height: .5rem; }
+
+/* A table column only as wide as what's in it. */
+.col-shrink { width: 1%; }
+
+/* Card spacing: a row inside a card, a card's own body, and a block set in like the body. */
+.pad-row { padding: .7rem 1.1rem; }
+.pad-card { padding: 1rem 1.1rem; }
+.mx-body { margin: 0 1.1rem 1rem; }
+
+/* Icon and small text sizes used beside titles. */
+.fs-icon { font-size: 1.1rem; }
+.fs-sm-90 { font-size: .9rem; }
+.fs-tiny { font-size: .55rem; }
 
 /* A filter box in a toolbar: a set width, but never wider than the screen. */
 .w-14rem {
@@ -2405,6 +2431,70 @@ tr.is-left-out > td {
         font-size: .8rem;
         color: var(--app-muted);
         margin-bottom: .15rem;
+    }
+}
+
+/* Any list table marked .table-stack: on a phone each row is a small card,
+   the tick on the left and every cell below the one before, named by its
+   data-label, so nothing runs off the side. */
+@media (max-width: 860px) {
+    .app-content .table-scroll > .table.table-stack,
+    .table-stack tbody {
+        display: block;
+        width: 100%;
+        min-width: 0;
+    }
+
+    .table-stack thead {
+        display: none;
+    }
+
+    .table-stack tr {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: .4rem .75rem;
+        padding: .75rem 1rem;
+        border-bottom: 1px solid var(--app-border);
+    }
+
+    .table-stack tr:last-child {
+        border-bottom: 0;
+    }
+
+    .table-stack tr:has(> td.col-check) {
+        grid-template-columns: auto minmax(0, 1fr);
+    }
+
+    .table-stack tr:has(> td.col-check) > td {
+        grid-column: 2;
+    }
+
+    .table-stack td {
+        display: block;
+        padding: 0;
+        border: 0;
+        min-width: 0;
+        text-align: left;
+    }
+
+    .table-stack tr:has(> td.col-check) > td.col-check {
+        grid-column: 1;
+        grid-row: 1 / span 6;
+    }
+
+    .table-stack td .cell-note {
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+
+    .table-stack td[data-label]::before {
+        content: attr(data-label);
+        display: block;
+        font-size: .75rem;
+        text-transform: uppercase;
+        letter-spacing: .04em;
+        color: var(--app-muted);
+        margin-bottom: .1rem;
     }
 }
 

@@ -28,6 +28,18 @@ public interface IMusicCleanupService
     /// <summary>Moves a folder problem's files to where their tags say they belong.</summary>
     Task<string> TidyAsync(MusicIssue issue);
 
+    /// <summary>
+    /// Tidies every one of these that can be tidied, and remembers each file
+    /// it moved so <see cref="UndoTidyAllAsync"/> can put them back.
+    /// </summary>
+    Task<string> TidyAllAsync(IReadOnlyList<MusicIssue> issues) => Task.FromResult("Not available.");
+
+    /// <summary>What the last Tidy all moved, or null when there's nothing to undo.</summary>
+    MusicTidyBatch? LastTidyAll => null;
+
+    /// <summary>Moves every file the last Tidy all moved back where it was.</summary>
+    Task<string> UndoTidyAllAsync() => Task.FromResult("Nothing to undo.");
+
     /// <summary>Sends files to Quarantine (empty folders are just removed).</summary>
     Task<string> QuarantineAsync(MusicIssue issue, IReadOnlyCollection<string>? paths = null);
 
@@ -391,7 +403,173 @@ public sealed class MusicCleanupService : IMusicCleanupService
         }
     }
 
-    public async Task<string> TidyAsync(MusicIssue issue)
+    public Task<string> TidyAsync(MusicIssue issue) => TidyAsync(issue, null);
+
+    /// <summary>Where the last Tidy all's moves are kept for undoing.</summary>
+    public string UndoFile { get; init; } = AppPaths.DataFile("music-tidy-undo.json");
+
+    private MusicTidyBatch? _undo;
+    private bool _undoRead;
+
+    public MusicTidyBatch? LastTidyAll
+    {
+        get
+        {
+            if (!_undoRead)
+            {
+                _undo = JsonFileStore.Load<MusicTidyBatch>(UndoFile);
+                _undoRead = true;
+            }
+
+            return _undo is { Moves.Count: > 0 } ? _undo : null;
+        }
+    }
+
+    public async Task<string> TidyAllAsync(IReadOnlyList<MusicIssue> issues)
+    {
+        var tidy = issues.Where(issue => issue.CanTidy).ToList();
+
+        if (tidy.Count == 0)
+        {
+            return "Nothing here can be tidied.";
+        }
+
+        if (!await _busy.WaitAsync(0))
+        {
+            return "Music is busy with a scan or check. Try again when it's done.";
+        }
+
+        var batch = new MusicTidyBatch { TidiedUtc = DateTime.UtcNow };
+        var problems = new List<string>();
+
+        try
+        {
+            IsBusy = true;
+
+            for (var index = 0; index < tidy.Count; index++)
+            {
+                Report($"Tidying {index + 1:N0} of {tidy.Count:N0}");
+
+                var before = batch.Moves.Count;
+                var message = await TidyAsync(tidy[index], batch);
+
+                if (message.Contains("; left ", StringComparison.Ordinal))
+                {
+                    problems.Add(message);
+                }
+
+                if (batch.Moves.Count > before)
+                {
+                    batch.Folders++;
+                }
+
+                // Saved as it goes, so a crash part way can still be undone.
+                JsonFileStore.Save(UndoFile, batch);
+                _undo = batch;
+                _undoRead = true;
+            }
+        }
+        finally
+        {
+            IsBusy = false;
+            Status = null;
+            _busy.Release();
+            Changed?.Invoke();
+        }
+
+        var summary =
+            $"Tidied {batch.Folders:N0} folder(s): moved {batch.Moves.Count:N0} file(s)" +
+            (batch.Quarantined > 0 ? $", {batch.Quarantined:N0} extra copy(ies) to Quarantine" : null) +
+            (problems.Count > 0 ? $". {problems.Count} folder(s) had files left where they were; see History." : ".");
+
+        AppLog.Info($"Music: {summary}");
+
+        return summary;
+    }
+
+    public async Task<string> UndoTidyAllAsync()
+    {
+        if (LastTidyAll is not { } batch)
+        {
+            return "Nothing to undo.";
+        }
+
+        if (!await _busy.WaitAsync(0))
+        {
+            return "Music is busy with a scan or check. Try again when it's done.";
+        }
+
+        var back = 0;
+        var left = new List<string>();
+
+        try
+        {
+            IsBusy = true;
+            Report("Putting files back");
+
+            // Last moved, first back: a folder moved whole comes back whole.
+            foreach (var move in Enumerable.Reverse(batch.Moves))
+            {
+                try
+                {
+                    if (!File.Exists(move.To))
+                    {
+                        left.Add($"{Path.GetFileName(move.To)} (no longer there)");
+                        continue;
+                    }
+
+                    if (File.Exists(move.From))
+                    {
+                        left.Add($"{Path.GetFileName(move.From)} (something is already in its old place)");
+                        continue;
+                    }
+
+                    Directory.CreateDirectory(Path.GetDirectoryName(move.From)!);
+                    File.Move(move.To, move.From);
+                    back++;
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    left.Add($"{Path.GetFileName(move.To)} ({exception.Message})");
+                }
+            }
+
+            foreach (var folder in batch.Moves.Select(move => Path.GetDirectoryName(move.To)!).Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                RemoveEmptyFolders(folder);
+            }
+
+            File.Delete(UndoFile);
+            _undo = null;
+        }
+        finally
+        {
+            IsBusy = false;
+            Status = null;
+            _busy.Release();
+            Changed?.Invoke();
+        }
+
+        var message =
+            $"Undid Tidy all from {batch.TidiedUtc.ToLocalTime():g}: put {back:N0} file(s) back" +
+            (left.Count > 0 ? $"; left {left.Count:N0}: {string.Join(", ", left.Take(5))}" : null) +
+            (batch.Quarantined > 0 ? $". The {batch.Quarantined:N0} extra copy(ies) it sent to Quarantine can be restored from the Quarantine page." : ".");
+
+        await _history.AddRecordAsync(
+            new HistoryRecord
+            {
+                ActionType = HistoryActionType.MusicTidied,
+                FileName = "Undo Tidy all",
+                Success = left.Count == 0,
+                Message = message
+            });
+
+        AppLog.Info($"Music: {message}");
+
+        return message;
+    }
+
+    private async Task<string> TidyAsync(MusicIssue issue, MusicTidyBatch? batch)
     {
         var moves = issue.Moves.ToList();
 
@@ -428,6 +606,7 @@ public sealed class MusicCleanupService : IMusicCleanupService
                 // seeding keeps seeding (the torrent has its own name for it).
                 File.Move(move.From, move.To);
                 moved++;
+                batch?.Moves.Add(move);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
@@ -471,6 +650,11 @@ public sealed class MusicCleanupService : IMusicCleanupService
                 else
                 {
                     quarantined++;
+
+                    if (batch is not null)
+                    {
+                        batch.Quarantined++;
+                    }
                 }
             }
         }

@@ -38,7 +38,7 @@
         </div>
 
         <div class="pad-body">
-            <div class="d-flex flex-wrap align-items-center gap-2" style="font-size: 1.1rem">
+            <div class="d-flex flex-wrap align-items-center gap-2 fs-icon">
                 <span>Keep the last</span>
                 <input class="form-control mw-6rem"
                        type="number"
@@ -260,7 +260,7 @@ else
                                     }
                                 </div>
                             </td>
-                            <td class="text-nowrap" style="width: 1%">
+                            <td class="text-nowrap col-shrink">
                                 <div class="form-check form-switch d-inline-block me-2" title="@(rule.IsOn ? "On" : "Off")">
                                     <input class="form-check-input" type="checkbox" role="switch" id="@($"on-{rule.Id}")" checked="@rule.IsOn" @onchange="e => Toggle(rule, e.Value is true)" />
                                     <label class="form-check-label" for="@($"on-{rule.Id}")">@(rule.IsOn ? "On" : "Off")</label>

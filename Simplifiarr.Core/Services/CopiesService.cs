@@ -482,7 +482,8 @@ public sealed class CopiesService : ICopiesService
 
         result.ToDelete =
             result.ToDelete
-                .OrderBy(leftover => leftover.Kind)
+                .OrderBy(leftover => leftover.FreedBytes == 0)
+                .ThenBy(leftover => leftover.Kind)
                 .ThenByDescending(leftover => leftover.FreedBytes)
                 .ToList();
 
@@ -684,6 +685,14 @@ public sealed class CopiesService : ICopiesService
         var junkBytes = junkGoes.Sum(file => file.SizeBytes);
         var isFolder = !string.Equals(folder, entries[0].File.FullPath, StringComparison.OrdinalIgnoreCase);
 
+        // A file whose other names stay (the library's copy, say) frees nothing.
+        var (freed, shared) =
+            NativeHardlinks.MeasureRemoval(
+                junkGoes.Select(file => (file.FullPath, file.SizeBytes))
+                    .Concat(media.Where(candidate => candidate.MatchKind == DownloadMatchKind.IdenticalCopy)
+                        .Select(candidate => (candidate.DownloadPath, candidate.SizeBytes))),
+                folder);
+
         return new DownloadLeftover
         {
             Path = folder,
@@ -698,7 +707,8 @@ public sealed class CopiesService : ICopiesService
             JunkBytes = junkBytes,
             Kept = kept,
             SizeBytes = entries.Sum(seen => seen.File.SizeBytes),
-            FreedBytes = junkBytes + media.Where(candidate => candidate.MatchKind == DownloadMatchKind.IdenticalCopy).Sum(candidate => candidate.SizeBytes)
+            FreedBytes = freed,
+            SharedBytes = shared
         };
     }
 

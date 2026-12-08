@@ -492,6 +492,15 @@ public class DownloadCleanupService
             var isFolder = !string.Equals(group.Key, group.First().File.FullPath, StringComparison.OrdinalIgnoreCase);
             var junkBytes = junk.Sum(outcome => outcome.File.SizeBytes);
 
+            // A file whose other names stay (the library's copy, say) frees nothing.
+            var (freed, shared) =
+                NativeHardlinks.MeasureRemoval(
+                    junk.Select(outcome => outcome.File)
+                        .Concat(media.Where(outcome => outcome.Match is { MatchKind: DownloadMatchKind.IdenticalCopy or DownloadMatchKind.OtherRelease })
+                            .Select(outcome => outcome.File))
+                        .Select(file => (file.FullPath, file.SizeBytes)),
+                    group.Key);
+
             leftovers.Add(
                 new DownloadLeftover
                 {
@@ -514,15 +523,14 @@ public class DownloadCleanupService
                     JunkBytes = junkBytes,
                     Kept = kept.Select(outcome => outcome.File.FullPath).ToList(),
                     SizeBytes = group.Sum(outcome => outcome.File.SizeBytes),
-                    FreedBytes =
-                        junkBytes +
-                        media.Where(outcome => outcome.Match is { MatchKind: DownloadMatchKind.IdenticalCopy or DownloadMatchKind.OtherRelease })
-                            .Sum(outcome => outcome.File.SizeBytes)
+                    FreedBytes = freed,
+                    SharedBytes = shared
                 });
         }
 
         return leftovers
-            .OrderBy(leftover => leftover.Kind)
+            .OrderBy(leftover => leftover.FreedBytes == 0)
+            .ThenBy(leftover => leftover.Kind)
             .ThenByDescending(leftover => leftover.FreedBytes)
             .ToList();
     }

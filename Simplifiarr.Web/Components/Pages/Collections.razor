@@ -38,8 +38,7 @@
         <form class="toolbar-actions" @onsubmit="Create" @onsubmit:preventDefault="true">
             <label class="visually-hidden" for="new-collection-name">Name for a new collection</label>
             <input id="new-collection-name"
-                   class="form-control form-control-sm"
-                   style="width: 16rem"
+                   class="form-control form-control-sm w-16rem"
                    placeholder="Name for a new collection"
                    @bind="_newName"
                    @bind:event="oninput" />
@@ -357,8 +356,7 @@ else
                     {
                         <label class="visually-hidden" for="add-genre">Genre</label>
                         <select id="add-genre"
-                                class="form-select form-select-sm"
-                                style="width: 11rem"
+                                class="form-select form-select-sm w-11rem"
                                 @bind="_addGenre"
                                 @bind:after="ResetPaging">
                             <option value="">Any genre</option>

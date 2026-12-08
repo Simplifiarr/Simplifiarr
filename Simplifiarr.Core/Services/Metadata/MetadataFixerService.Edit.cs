@@ -1,4 +1,5 @@
 using Simplifiarr.Core.Models;
+using Simplifiarr.Core.Utilities;
 
 namespace Simplifiarr.Core.Services.Metadata;
 
@@ -169,6 +170,6 @@ public partial class MetadataFixerService
     private async Task<List<MetadataItem>> JellyfinListAsync(string type, MetadataKind kind) =>
         (await _jellyfin.GetMetadataItemsAsync(type))
             .Select(element => JellyfinMetadataMap.FromJellyfin(element, kind))
-            .Where(item => item.Id.Length > 0 && item.Path.Length > 0)
+            .Where(item => item.Id.Length > 0 && item.Path.Length > 0 && !GameFiles.IsGame(item.Path))
             .ToList();
 }

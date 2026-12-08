@@ -174,7 +174,7 @@ else if (_activeTab == MoviesTab)
         }
 
         <div class="table-scroll">
-            <table class="table">
+            <table class="table table-stack">
                 <thead>
                     <tr>
                         <th class="col-check">Select</th>
@@ -216,9 +216,9 @@ else if (_activeTab == MoviesTab)
                                 }
                             </td>
 
-                            <td>@(string.IsNullOrWhiteSpace(candidate.DriveProfileName) ? "-" : candidate.DriveProfileName)</td>
+                            <td data-label="Drive">@(string.IsNullOrWhiteSpace(candidate.DriveProfileName) ? "-" : candidate.DriveProfileName)</td>
 
-                            <td>
+                            <td data-label="Status">
                                 @if (canLink)
                                 {
                                     <span class="status-ok">Ready</span>
@@ -233,7 +233,7 @@ else if (_activeTab == MoviesTab)
                             <td>
                                 @if (_confirmingDownloadDelete.Contains(candidate.SourcePath))
                                 {
-                                    <div class="cell-note mb-1" style="white-space: normal; max-width: 22rem">
+                                    <div class="cell-note mb-1 text-wrap mw-22rem">
                                         Move the download to Quarantine? Your torrent client may still list
                                         the torrent until you remove it there too.
                                     </div>
@@ -456,7 +456,7 @@ else if (_activeTab == TvTab)
                 </div>
 
                 <details class="divider-top">
-                    <summary style="padding: .7rem 1.1rem">Episodes one by one</summary>
+                    <summary class="pad-row">Episodes one by one</summary>
 
                     <div class="table-scroll">
                         <table class="table table-sm">

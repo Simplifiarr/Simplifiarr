@@ -480,6 +480,7 @@ public partial class MetadataFixerService : IMetadataFixerService
             state.Reviews = Screened(
                 kind,
                 reviews
+                    .Select(Blocked)
                     .OrderBy(review => review.Match)
                     .ThenBy(review => review.Item.Level == MetadataLevel.Episode ? review.Item.SeriesName : review.Item.Name, StringComparer.OrdinalIgnoreCase)
                     .ThenBy(review => review.Item.Season)
@@ -639,6 +640,47 @@ public partial class MetadataFixerService : IMetadataFixerService
     /// TMDB knows as a film (or that has a year in its name): a film kept in
     /// the show's folder. Null when it doesn't look like one.
     /// </summary>
+    /// <summary>
+    /// A film or episode whose .nfo name is taken by something that isn't
+    /// details (a release's notes) can't be changed at all, so it isn't
+    /// offered as a sure fix: it's held back with why, and the nightly run
+    /// stops trying it again and again.
+    /// </summary>
+    public static MetadataReview Blocked(MetadataReview review)
+    {
+        if (review.Changes.Count == 0 || review.Film is not null || review.Item.Kind is not (MetadataKind.Movies or MetadataKind.Tv) || review.Item.Path.Length == 0)
+        {
+            return review;
+        }
+
+        string? problem;
+
+        _ = review.Item.Level switch
+        {
+            MetadataLevel.Series => TvNfoWriter.SeriesNfoPath(review.Item.Path, out problem),
+            MetadataLevel.Episode => TvNfoWriter.EpisodeNfoPath(review.Item.Path, out problem),
+            _ => MovieNfoWriter.PathFor(review.Item.Path, out problem)
+        };
+
+        if (problem is null)
+        {
+            return review;
+        }
+
+        return new MetadataReview
+        {
+            Item = review.Item,
+            Match = MetadataMatch.Unsure,
+            FoundAs = review.FoundAs,
+            Link = review.Link,
+            MatchSource = review.MatchSource,
+            Changes = review.Changes,
+            Problem = $"Can't be fixed yet. {problem.Replace(", so it was left alone", string.Empty)} Then check again.",
+            Found = review.Found,
+            MatchId = review.MatchId
+        };
+    }
+
     private async Task<MetadataReview?> FilmReviewAsync(MetadataItem episode, SimplifiarrSettings settings, CancellationToken cancellationToken)
     {
         if (MetadataPlanner.FileNameHasEpisode(episode) || IsNotAFilm(episode.Path))
@@ -1069,7 +1111,7 @@ public partial class MetadataFixerService : IMetadataFixerService
             items.AddRange(
                 (await _jellyfin.GetMetadataItemsAsync(type))
                     .Select(element => JellyfinMetadataMap.FromJellyfin(element, kind))
-                    .Where(item => item.Id.Length > 0));
+                    .Where(item => item.Id.Length > 0 && !GameFiles.IsGame(item.Path)));
         }
 
         return items;
@@ -1261,8 +1303,11 @@ public partial class MetadataFixerService : IMetadataFixerService
 
                 state.Reviews.RemoveAll(existing => existing.Item.Id == review.Item.Id);
 
+                // Gone from disk (moved or removed since): offering it again would fail again, every night.
+                var gone = review.Item.Path.Length > 0 && !File.Exists(review.Item.Path) && !Directory.Exists(review.Item.Path);
+
                 // An album whose discs were put in one folder isn't where its card says: the next check finds it there.
-                if (left.Count > 0 && (review.DiscMoves.Count == 0 || Directory.Exists(review.Item.Path)))
+                if (left.Count > 0 && !gone && (review.DiscMoves.Count == 0 || Directory.Exists(review.Item.Path)))
                 {
                     state.Reviews.Add(new MetadataReview
                     {

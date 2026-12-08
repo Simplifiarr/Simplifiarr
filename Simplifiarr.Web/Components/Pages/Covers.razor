@@ -493,7 +493,7 @@ else
                 <div class="toolbar">
                     <div class="toolbar-actions">
                         <label class="visually-hidden" for="covers-show">Show</label>
-                        <select id="covers-show" class="form-select form-select-sm" style="width: auto" @bind="_show">
+                        <select id="covers-show" class="form-select form-select-sm w-auto" @bind="_show">
                             @foreach (var (show, label) in Shows())
                             {
                                 <option value="@show">@label (@items.Count(item => Is(item, show)))</option>

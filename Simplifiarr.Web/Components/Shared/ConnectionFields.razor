@@ -47,7 +47,7 @@
 
             @if (!string.IsNullOrWhiteSpace(_result))
             {
-                <span class="@(_ok ? "status-ok" : "status-warn")" style="white-space: normal">@_result</span>
+                <span class="text-wrap @(_ok ? "status-ok" : "status-warn")">@_result</span>
             }
         </div>
     </div>

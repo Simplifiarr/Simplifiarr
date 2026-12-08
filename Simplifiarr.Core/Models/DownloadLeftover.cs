@@ -54,6 +54,18 @@ public sealed class DownloadLeftover
     /// <summary>Space removing it gives back (hardlinked media frees nothing).</summary>
     public long FreedBytes { get; set; }
 
+    /// <summary>
+    /// Leftover files that are only another name for a file kept elsewhere
+    /// (the library's copy, say): removing them frees none of this.
+    /// </summary>
+    public long SharedBytes { get; set; }
+
+    /// <summary>
+    /// Nothing but leftover names of files kept elsewhere: removing it tidies,
+    /// and frees nothing.
+    /// </summary>
+    public bool IsUnusedHardlink => Kind == DownloadLeftoverKind.LeftoversOnly && FreedBytes == 0 && SharedBytes > 0;
+
     /// <summary>Whether the folder itself goes once its files have.</summary>
     public bool RemovesFolder => IsFolder && Kept.Count == 0;
 

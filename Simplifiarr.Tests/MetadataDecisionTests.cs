@@ -77,4 +77,30 @@ public class MetadataDecisionTests : TempFolderTest
     {
         Assert.AreEqual(MetadataPlanner.Normal("Rock 'n' Roll Star - Live"), MetadataPlanner.Normal("Rock \u2019n\u2019 Roll\u00A0Star \u2013 Live\u200B"));
     }
+
+    [TestMethod]
+    public void An_episode_whose_nfo_name_is_taken_by_release_notes_isnt_offered_as_a_sure_fix()
+    {
+        var season = Path.Combine(Folder, "TV", "Harbour Lights", "Season 01");
+        Directory.CreateDirectory(season);
+        var video = Path.Combine(season, "Harbour Lights S01E01.mkv");
+        File.WriteAllText(video, "x");
+
+        var review =
+            new MetadataReview
+            {
+                Item = new MetadataItem { Id = "e", Kind = MetadataKind.Tv, Name = "Pier", Path = video, Level = MetadataLevel.Episode, Season = 1, Episode = 1 },
+                Match = MetadataMatch.Exact,
+                Changes = [new MetadataChange(MetadataFields.Genres, [], ["Drama"], "TMDB")]
+            };
+
+        Assert.AreSame(review, MetadataFixerService.Blocked(review), "Nothing in the way: offered as it is.");
+
+        File.WriteAllText(Path.ChangeExtension(video, ".nfo"), "Release notes, not XML.");
+
+        var blocked = MetadataFixerService.Blocked(review);
+
+        Assert.AreEqual(MetadataMatch.Unsure, blocked.Match, "Not applied by Apply all or the nightly run.");
+        StringAssert.StartsWith(blocked.Problem, "Can't be fixed yet.");
+    }
 }

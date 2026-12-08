@@ -506,4 +506,49 @@ public class MusicFileTests : TempFolderTest
         Assert.IsTrue(File.Exists(Path.Combine(target, "folder.jpg")), "The picture moves with the album.");
         Assert.IsFalse(Directory.Exists(old));
     }
+
+    [TestMethod]
+    public async Task Undo_tidy_all_puts_every_file_back()
+    {
+        var root = Path.Combine(Folder, "Music");
+        var issues = new List<MusicIssue>();
+
+        foreach (var (artist, album) in new[] { ("Low Tide", "Harbour Lights"), ("Gulls", "Night Pier") })
+        {
+            var old = Path.Combine(root, artist, "New Folder");
+            Directory.CreateDirectory(old);
+            File.WriteAllText(Path.Combine(old, "01 Pier.flac"), artist);
+            File.WriteAllText(Path.Combine(old, "folder.jpg"), "x");
+
+            issues.Add(new MusicIssue
+            {
+                Kind = MusicIssueKind.Folder,
+                Key = "named|" + old,
+                Folder = old,
+                Moves = [new MusicMove(Path.Combine(old, "01 Pier.flac"), Path.Combine(root, artist, album, "01 Pier.flac"))]
+            });
+        }
+
+        var settings = new DriveSettings(new SimplifiarrSettings());
+        var service =
+            new MusicCleanupService(settings, new FakeQuarantine(), new HistoryService(settings))
+            {
+                UndoFile = Path.Combine(Folder, "music-tidy-undo.json")
+            };
+
+        StringAssert.Contains(await service.TidyAllAsync(issues), "Tidied 2 folder(s): moved 4 file(s)");
+        Assert.IsTrue(File.Exists(Path.Combine(root, "Gulls", "Night Pier", "01 Pier.flac")));
+        Assert.HasCount(4, service.LastTidyAll!.Moves);
+
+        StringAssert.Contains(await service.UndoTidyAllAsync(), "put 4 file(s) back.");
+
+        foreach (var issue in issues)
+        {
+            Assert.IsTrue(File.Exists(Path.Combine(issue.Folder, "01 Pier.flac")));
+            Assert.IsTrue(File.Exists(Path.Combine(issue.Folder, "folder.jpg")));
+        }
+
+        Assert.IsFalse(Directory.Exists(Path.Combine(root, "Low Tide", "Harbour Lights")), "The tidied folder goes once it's empty.");
+        Assert.IsNull(service.LastTidyAll, "Nothing left to undo.");
+    }
 }
