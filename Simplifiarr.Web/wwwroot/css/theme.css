@@ -1237,6 +1237,19 @@ a.stat-card:focus-visible {
     text-align: left;
 }
 
+/* The heading with its buttons under it, at the left, so they stay on screen
+   when a phone has the wide table scrolled to its start. */
+.group-row-line {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: .25rem;
+}
+
+.group-row-line > .group-toggle {
+    width: auto;
+}
+
 .group-caret {
     width: 1ch;
     color: var(--app-muted);

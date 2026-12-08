@@ -26,7 +26,14 @@ public partial class StorageMoveService
     {
         var title = request.Title;
         var source = Path.TrimEndingDirectorySeparator(title.FolderPath);
-        var target = Path.Combine(request.ToLibraryPath, Path.GetFileName(source));
+
+        // Into the folder the title already has on the other drive (one artist in two places), or a new folder there.
+        var merge = request.MergeInto is not null;
+
+        var target =
+            merge
+                ? Path.TrimEndingDirectorySeparator(request.MergeInto!)
+                : Path.Combine(request.ToLibraryPath, Path.GetFileName(source));
 
         Report(request, "Checking", 0, title.SizeBytes);
 
@@ -51,7 +58,19 @@ public partial class StorageMoveService
             return Fail(request, "It is already on that drive.");
         }
 
-        if (Directory.Exists(target) && Directory.EnumerateFileSystemEntries(target).Any())
+        if (merge)
+        {
+            if (!Directory.Exists(target))
+            {
+                return Fail(request, $"{target} isn't there any more. Look again.");
+            }
+
+            if (SamePath(source, target) || PathContainment.IsPathUnderRoot(target, source) || PathContainment.IsPathUnderRoot(source, target))
+            {
+                return Fail(request, "The two folders are one and the same.");
+            }
+        }
+        else if (Directory.Exists(target) && Directory.EnumerateFileSystemEntries(target).Any())
         {
             return Fail(request, $"{target} already exists and isn't empty, so nothing was moved.");
         }
@@ -89,6 +108,35 @@ public partial class StorageMoveService
         if (seeded.Count == 0)
         {
             return Fail(request, "Nothing in it is seeding any more, so it can move the normal way.");
+        }
+
+        // Merging: a file the kept folder already has. The same bytes are
+        // swapped for the torrent's own file; a different version stops it,
+        // since which one to keep is someone's choice.
+        var inTheWay = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        if (merge)
+        {
+            foreach (var entry in seeded)
+            {
+                var relative = Path.GetRelativePath(source, entry.File.FullName);
+                var destination = Path.Combine(target, relative);
+
+                if (!File.Exists(destination))
+                {
+                    continue;
+                }
+
+                if (!await SameBytesAsync(entry.File.FullName, destination, _ => { }))
+                {
+                    return Fail(request, $"{relative} is in both folders but they aren't the same file, so nothing was moved. Keep one of them, then try again.");
+                }
+
+                inTheWay.Add(destination);
+            }
+
+            // Pictures, .nfo files and the like it already has: the kept folder's own stay.
+            extras = extras.Where(file => !File.Exists(Path.Combine(target, Path.GetRelativePath(source, file.FullName)))).ToList();
         }
 
         var moving =
@@ -131,12 +179,14 @@ public partial class StorageMoveService
 
         // Ask before anything moves, so a missing or unreachable app stops it while nothing has changed.
         ArrItem? item = null;
+        ArrItem? atTarget = null;
 
         if (await _arr.IsSetUpAsync(title.Kind))
         {
             try
             {
                 item = await _arr.FindByFolderAsync(title.Kind, source);
+                atTarget = merge ? await _arr.FindByFolderAsync(title.Kind, target) : null;
             }
             catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
             {
@@ -196,6 +246,43 @@ public partial class StorageMoveService
 
         var moved = $"The torrent(s) now seed from {string.Join(", ", targets.Values.Distinct(StringComparer.OrdinalIgnoreCase))}; the library is still on the old drive.";
 
+        // What was made in the kept folder, and its own files set aside for the torrent's: undone if anything fails.
+        var made = new List<string>();
+        var setAside = new List<(string Path, string Aside)>();
+
+        void Undo()
+        {
+            if (!merge)
+            {
+                TryDelete(target);
+                return;
+            }
+
+            foreach (var path in made)
+            {
+                try
+                {
+                    File.Delete(path);
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    AppLog.Warn($"Couldn't remove {path} again.", exception);
+                }
+            }
+
+            foreach (var (path, aside) in setAside)
+            {
+                try
+                {
+                    File.Move(aside, path, overwrite: true);
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    AppLog.Warn($"Couldn't put {path} back from {aside}.", exception);
+                }
+            }
+        }
+
         try
         {
             foreach (var entry in seeded)
@@ -205,19 +292,30 @@ public partial class StorageMoveService
 
                 if (!File.Exists(from))
                 {
-                    TryDelete(target);
+                    Undo();
 
                     return Fail(request, $"{from} isn't there after the move. {moved}");
                 }
 
                 Directory.CreateDirectory(Path.GetDirectoryName(to)!);
 
+                // The kept folder's copy of the same bytes makes way for the torrent's file.
+                if (inTheWay.Contains(to))
+                {
+                    var aside = to + ".simplifiarr-aside";
+
+                    File.Move(to, aside, overwrite: true);
+                    setAside.Add((to, aside));
+                }
+
                 if (NativeHardlinks.CreateHardlink(from, to) is { } linkError)
                 {
-                    TryDelete(target);
+                    Undo();
 
                     return Fail(request, $"Couldn't link {Path.GetFileName(to)}: {linkError}. {moved}");
                 }
+
+                made.Add(to);
             }
 
             foreach (var file in extras)
@@ -226,38 +324,57 @@ public partial class StorageMoveService
                 var to = Path.Combine(target, relative);
 
                 Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+                made.Add(to);
 
                 await CopyAndVerifyAsync(file.FullName, to, _ => Report(request, $"Copying {relative}", torrentBytes, torrentBytes));
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
         {
-            TryDelete(target);
+            Undo();
 
-            return Fail(request, $"Making the new library folder stopped: {exception.Message}. {moved}");
+            return Fail(request, $"Making the library folder stopped: {exception.Message}. {moved}");
         }
 
         // 3. Check it before anyone is told.
         if (CheckNewFolder(seeded, extras, source, target, targets) is { } wrong)
         {
-            TryDelete(target);
+            Undo();
 
-            return Fail(request, $"The new library folder didn't check out: {wrong}. {moved}");
+            return Fail(request, $"The library folder didn't check out: {wrong}. {moved}");
         }
 
-        // 4. Radarr or Sonarr uses the new folder, and looks at it.
-        if (item is not null)
-        {
-            Report(request, $"Telling {item.Source} the new folder", torrentBytes, torrentBytes);
+        // 4. Radarr, Sonarr or Lidarr uses the kept folder, and looks at it.
+        var pointed = item is not null && atTarget is null;
 
-            if (await _arr.SetFolderAsync(title.Kind, item, target, request.ToLibraryPath) is { } refusal)
+        if (pointed)
+        {
+            Report(request, $"Telling {item!.Source} the new folder", torrentBytes, torrentBytes);
+
+            if (await _arr.SetFolderAsync(title.Kind, item, target, Path.GetDirectoryName(target)!) is { } refusal)
             {
-                TryDelete(target);
+                Undo();
 
                 return Fail(request, $"{refusal} {moved}");
             }
+        }
 
-            await _arr.RescanAsync(title.Kind, item);
+        if ((atTarget ?? item) is { } looked)
+        {
+            await _arr.RescanAsync(title.Kind, looked);
+        }
+
+        // The kept folder's own copies are the torrent's bytes now, checked above.
+        foreach (var (_, aside) in setAside)
+        {
+            try
+            {
+                File.Delete(aside);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                AppLog.Warn($"Couldn't remove {aside}.", exception);
+            }
         }
 
         if (CheckNewFolder(seeded, extras, source, target, targets) is { } wrongAfter)
@@ -271,15 +388,15 @@ public partial class StorageMoveService
         var quarantined = await TakeOutAsync(source);
 
         var retagged =
-            item is not null && _setup is not null
-                ? await _setup.FollowDriveAsync(title.Kind, item.Id, target)
+            pointed && _setup is not null
+                ? await _setup.FollowDriveAsync(title.Kind, item!.Id, target)
                 : null;
 
         _storage.Forget(title);
 
         var message =
-            $"Moved {title.Name} to {target}, seeding from {string.Join(", ", targets.Values.Distinct(StringComparer.OrdinalIgnoreCase))}" +
-            (item is null ? "." : $", and {item.Source} now uses it.");
+            $"Moved {title.Name} {(merge ? "into" : "to")} {target}, seeding from {string.Join(", ", targets.Values.Distinct(StringComparer.OrdinalIgnoreCase))}" +
+            (pointed ? $", and {item!.Source} now uses it." : ".");
 
         message +=
             quarantined is null
@@ -375,7 +492,19 @@ public partial class StorageMoveService
             return null;
         }
 
-        var newRoot = kind == StorageKinds.Tv ? profile.TvDownloads : profile.MovieDownloads;
+        // That kind's downloads folder on the new drive, or its main one.
+        static string Or(string path, string main) => string.IsNullOrWhiteSpace(path) ? main : path;
+
+        var newRoot =
+            kind switch
+            {
+                StorageKinds.Tv => profile.TvDownloads,
+                StorageKinds.Music => Or(profile.MusicDownloadPath, profile.DownloadPath),
+                StorageKinds.Books => profile.BookDownloads,
+                StorageKinds.Audiobooks => Or(profile.AudiobookDownloadPath, profile.DownloadPath),
+                StorageKinds.Comics => Or(profile.ComicDownloadPath, profile.DownloadPath),
+                _ => profile.MovieDownloads
+            };
         var savePath = Path.TrimEndingDirectorySeparator(torrent.SavePath.Replace('/', '\\'));
 
         var oldRoot =

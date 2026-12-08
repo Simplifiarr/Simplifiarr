@@ -171,6 +171,80 @@ public class SeedingStorageMoveTests : TempFolderTest
         Assert.IsEmpty(_client.Calls, "The torrent wasn't touched.");
     }
 
+    /// <summary>The title's folder on the new drive already, with its own subtitles and another film.</summary>
+    private string KeptFolder()
+    {
+        var kept = Path.Combine(_newMovies, "Night Pier (2021)");
+        Directory.CreateDirectory(kept);
+        File.WriteAllText(Path.Combine(kept, "Night Pier (2021).en.srt"), "the kept subtitles");
+        File.WriteAllText(Path.Combine(kept, "Night Pier Gulls.mkv"), "another film");
+
+        return kept;
+    }
+
+    [TestMethod]
+    public async Task A_seeding_folder_merges_into_the_folder_its_title_has_on_the_other_drive()
+    {
+        var (title, film) = SeedingFilm();
+        var kept = KeptFolder();
+
+        // The kept folder already had a copy of the film: same bytes, its own file.
+        File.WriteAllBytes(Path.Combine(kept, "Night Pier (2021).mkv"), FilmBytes);
+        _arr.KnownFolder = kept;
+
+        var result = await _mover.MoveAsync(new StorageMoveRequest(title, _newMovies, WithTorrents: true, MergeInto: kept));
+
+        Assert.IsTrue(result.Succeeded, result.Message);
+        StringAssert.Contains(result.Message, "into");
+
+        var newSeed = Path.Combine(_newTorrents, Release, Release + ".mkv");
+        var keptFilm = Path.Combine(kept, "Night Pier (2021).mkv");
+
+        Assert.AreEqual(_newTorrents, _client.Torrents.Single().SavePath, "The torrent client moved the torrent to the kept drive.");
+        Assert.AreEqual(NativeHardlinks.GetIdentity(newSeed)!.Value.FileIndex, NativeHardlinks.GetIdentity(keptFilm)!.Value.FileIndex, "Its copy of the film is now the torrent's file: stored once.");
+        Assert.AreEqual("the kept subtitles", File.ReadAllText(Path.Combine(kept, "Night Pier (2021).en.srt")), "The kept folder's own subtitles stay.");
+        Assert.AreEqual("another film", File.ReadAllText(Path.Combine(kept, "Night Pier Gulls.mkv")));
+        Assert.IsEmpty(Directory.GetFiles(kept, "*.simplifiarr-aside"));
+
+        Assert.IsEmpty(_arr.Moves, "Radarr already has the kept folder.");
+        Assert.HasCount(1, _arr.Rescans);
+        Assert.IsFalse(Directory.Exists(title.FolderPath), "One folder is left.");
+        Assert.IsFalse(File.Exists(film));
+    }
+
+    [TestMethod]
+    public async Task A_seeding_merge_stops_when_both_folders_have_a_different_version()
+    {
+        var (title, film) = SeedingFilm();
+        var kept = KeptFolder();
+        File.WriteAllText(Path.Combine(kept, "Night Pier (2021).mkv"), "a different cut");
+
+        var result = await _mover.MoveAsync(new StorageMoveRequest(title, _newMovies, WithTorrents: true, MergeInto: kept));
+
+        Assert.IsFalse(result.Succeeded);
+        StringAssert.Contains(result.Message, "aren't the same file");
+        Assert.IsEmpty(_client.Calls, "The torrent wasn't touched.");
+        Assert.IsTrue(File.Exists(film));
+        Assert.AreEqual("a different cut", File.ReadAllText(Path.Combine(kept, "Night Pier (2021).mkv")));
+    }
+
+    [TestMethod]
+    public async Task When_a_seeding_merge_fails_the_kept_folder_is_as_it_was()
+    {
+        var (title, film) = SeedingFilm();
+        var kept = KeptFolder();
+        _client.StopNextCheck = true;
+
+        var result = await _mover.MoveAsync(new StorageMoveRequest(title, _newMovies, WithTorrents: true, MergeInto: kept));
+
+        Assert.IsFalse(result.Succeeded);
+        Assert.IsTrue(File.Exists(film));
+        CollectionAssert.AreEquivalent(
+            new[] { "Night Pier (2021).en.srt", "Night Pier Gulls.mkv" },
+            Directory.GetFiles(kept).Select(Path.GetFileName).ToList(),
+            "Never removed: the kept folder is someone's library.");
+    }
+
     /// <summary>A torrent seeding on "h" whose film was copied (not linked) into the library on "c".</summary>
     private (SeedMoveCandidate Candidate, string Seed, string Film) CopiedFilm(byte[] libraryBytes)
     {

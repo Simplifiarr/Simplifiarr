@@ -196,16 +196,48 @@ else
                             </td>
 
                             <td colspan="@(Definition.Columns.Count + 5)">
-                                <button type="button"
-                                        class="group-toggle"
-                                        aria-expanded="@isOpen"
-                                        @onclick="() => ToggleGroup(group.Key)">
-                                    <span class="group-caret">@(isOpen ? "▾" : "▸")</span>
-                                    <strong>@group.Key</strong>
-                                    <span class="cell-note">
-                                        @group.Count() @(Definition.SingularName)(s)@(linkable.Count < group.Count() ? $", {group.Count() - linkable.Count} can't link" : string.Empty)@(linkable.Count(_selection.IsSelected) is var ticked and > 0 ? $" · {ticked} selected" : string.Empty)
-                                    </span>
-                                </button>
+                                <div class="group-row-line">
+                                    <button type="button"
+                                            class="group-toggle"
+                                            aria-expanded="@isOpen"
+                                            @onclick="() => ToggleGroup(group.Key)">
+                                        <span class="group-caret">@(isOpen ? "▾" : "▸")</span>
+                                        <strong>@group.Key</strong>
+                                        <span class="cell-note">
+                                            @group.Count() @(Definition.SingularName)(s)@(linkable.Count < group.Count() ? $", {group.Count() - linkable.Count} can't link" : string.Empty)@(linkable.Count(_selection.IsSelected) is var ticked and > 0 ? $" · {ticked} selected" : string.Empty)
+                                        </span>
+                                    </button>
+
+                                    <div class="cell-actions">
+                                        @if (MediaTypeGrouping.SameName.Equals(_confirmingIgnoreGroup, group.Key))
+                                        {
+                                            <span class="cell-note">Ignore all @group.Count()?</span>
+
+                                            <button type="button"
+                                                    class="btn btn-danger btn-sm"
+                                                    disabled="@IsBusy"
+                                                    @onclick="() => IgnoreGroupAsync(group)">
+                                                Ignore
+                                            </button>
+
+                                            <button type="button"
+                                                    class="btn btn-secondary btn-sm"
+                                                    @onclick="() => _confirmingIgnoreGroup = null">
+                                                Cancel
+                                            </button>
+                                        }
+                                        else
+                                        {
+                                            <button type="button"
+                                                    class="btn btn-secondary btn-sm"
+                                                    disabled="@IsBusy"
+                                                    title="Ignore every @Definition.SingularName in this @_grouping!.Name.ToLowerInvariant()"
+                                                    @onclick="() => _confirmingIgnoreGroup = group.Key">
+                                                Ignore all
+                                            </button>
+                                        }
+                                    </div>
+                                </div>
                             </td>
                         </tr>
 
@@ -330,8 +362,57 @@ else
     private static bool CanLink(MediaPromotionCandidate candidate) =>
         candidate.CanPromote && candidate.Plan is not null;
 
+    // The group whose "Ignore all" is waiting for a yes.
+    private string? _confirmingIgnoreGroup;
+
+    private async Task IgnoreGroupAsync(IGrouping<string, MediaPromotionCandidate> group)
+    {
+        if (IsBusy)
+        {
+            return;
+        }
+
+        var candidates = group.ToList();
+        var now = DateTime.UtcNow;
+
+        IgnoredItemsService.AddRange(
+            candidates.Select(candidate =>
+                new IgnoredItem
+                {
+                    SourcePath = candidate.SourcePath,
+                    Title = candidate.Title,
+                    Category = Definition.IgnoredCategory,
+                    Author = candidate.Author,
+                    DriveProfileName = candidate.DriveProfileName,
+                    IgnoredUtc = now,
+                    Reason = candidate.Reason
+                }));
+
+        foreach (var candidate in candidates)
+        {
+            MediaPromotion.RemoveCandidate(Definition.MediaType, candidate.SourcePath);
+            _selection.Remove(candidate);
+
+            if (ReferenceEquals(_previewSelection.Selected, candidate))
+            {
+                CancelPreview();
+            }
+        }
+
+        _confirmingIgnoreGroup = null;
+        _openGroups.Remove(group.Key);
+
+        LoadCandidates();
+
+        _statusMessage =
+            $"Ignored {candidates.Count} {Definition.SingularName}(s) in \"{group.Key}\". Undo this on the Ignored page.";
+
+        await OnChanged.InvokeAsync();
+    }
+
     private void SetGrouping(MediaTypeGrouping? grouping)
     {
+        _confirmingIgnoreGroup = null;
         _grouping = grouping;
         _openGroups.Clear();
         _shown = PageSize;

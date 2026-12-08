@@ -33,13 +33,22 @@ public sealed record SplitSeason(
     public IEnumerable<SeasonFolderInfo> Strays => Folders.Where(folder => !folder.Keep);
 }
 
-/// <summary>One of the folders a show on more than one drive is in.</summary>
+/// <summary>
+/// One of the folders a show on more than one drive is in. Seeding: how many
+/// of its media files have another name (a download a torrent seeds from),
+/// which a merge leaves where they are.
+/// </summary>
 public sealed record TitleFolderInfo(
     string Path,
     string Drive,
     int MediaFiles,
     long SizeBytes,
-    bool AppUses);
+    bool AppUses,
+    int Seeding = 0)
+{
+    /// <summary>Media files a merge could move.</summary>
+    public int Movable => MediaFiles - Seeding;
+}
 
 /// <summary>
 /// One title with a folder on more than one drive's library ("M:\TV\Pier"
@@ -58,6 +67,14 @@ public sealed record SplitTitle(
     /// <summary>Kept unless someone picks another: the one the app uses, or the one with the most in it.</summary>
     public TitleFolderInfo Suggested =>
         Folders.FirstOrDefault(folder => folder.AppUses) ?? Folders.OrderByDescending(folder => folder.MediaFiles).ThenByDescending(folder => folder.SizeBytes).First();
+
+    /// <summary>
+    /// Split only because of seeding: at most one folder has anything a merge
+    /// could move, so whichever is kept, the seeding files stay in the other
+    /// and the title is still on two drives afterwards.
+    /// </summary>
+    public bool HeldBySeeding =>
+        Folders.Any(folder => folder.Seeding > 0) && Folders.Count(folder => folder.Movable > 0) <= 1;
 }
 
 /// <summary>
@@ -382,13 +399,16 @@ public class SeasonCleanupService : ISeasonCleanupService
         try
         {
             var files = Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Select(path => new FileInfo(path)).ToList();
+            var media = files.Where(file => IsMedia(kind, file.Extension) && !file.Name.Contains("sample", StringComparison.OrdinalIgnoreCase)).ToList();
 
             return new TitleFolderInfo(
                 folder,
                 StoragePlanner.RootOf(folder),
-                files.Count(file => IsMedia(kind, file.Extension) && !file.Name.Contains("sample", StringComparison.OrdinalIgnoreCase)),
+                media.Count,
                 files.Sum(file => file.Length),
-                false);
+                false,
+                // The same test a merge uses to leave a file where it is.
+                media.Count(file => NativeHardlinks.GetIdentity(file.FullName) is { LinkCount: > 1 }));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {

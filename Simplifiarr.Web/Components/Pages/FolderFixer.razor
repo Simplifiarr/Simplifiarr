@@ -223,7 +223,7 @@
         <div class="alert @(result.Succeeded ? "alert-success" : "alert-warning")">@result.Request.Title.Name: @result.Message</div>
     }
 
-    @if (_splitShows.Count > 0)
+    @if (Mergeable.Count > 0)
     {
         <h3 class="detail-label mt-4">On more than one drive</h3>
         <p class="cell-note">
@@ -234,11 +234,11 @@
         </p>
     }
 
-    @foreach (var show in _splitShows.OrderBy(title => KindOrder(title.Kind)).ThenBy(title => title.Name, StringComparer.OrdinalIgnoreCase))
+    @foreach (var show in Mergeable)
     {
         var keep = KeepOf(show);
 
-        @if (_splitShows.OrderBy(title => KindOrder(title.Kind)).ThenBy(title => title.Name, StringComparer.OrdinalIgnoreCase).First(title => title.Kind == show.Kind) == show)
+        @if (Mergeable.First(title => title.Kind == show.Kind) == show)
         {
             <div class="cell-note mt-3"><strong>@KindLabel(show.Kind)</strong></div>
         }
@@ -275,6 +275,10 @@
                             <strong>@folder.Drive</strong>
                             <code class="text-truncate">@folder.Path</code>
                             <span class="cell-note">@MediaCount(show.Kind, folder.MediaFiles) · @SizeFormatter.FormatBytes(folder.SizeBytes)</span>
+                            @if (folder.Seeding > 0)
+                            {
+                                <span class="pill" title="These have another name, a download a torrent seeds from, so a merge leaves them here">@folder.Seeding seeding</span>
+                            }
                             @if (folder.AppUses)
                             {
                                 <span class="pill" title="@($"{show.AppItem?.Source ?? "Its app"} puts new downloads here")">@(show.AppItem?.Source ?? "Its app") uses this</span>
@@ -298,6 +302,85 @@
                 </div>
             }
         </div>
+    }
+
+    @if (HeldBySeeding.Count > 0)
+    {
+        <details class="mt-4">
+            <summary class="detail-label">Kept apart by seeding (@HeldBySeeding.Count)</summary>
+            <p class="cell-note mt-2">
+                On more than one drive only because a torrent is still seeding: the files in one folder are another name for a download,
+                and a plain merge leaves those where they are. To bring one together anyway, move the seeding with it: the torrent client
+                moves the torrent to the kept drive's downloads folder and checks every piece, then the kept folder gets a second name for
+                each file, so seeding carries on and the bytes are stored once. The old folder goes to Quarantine.
+            </p>
+
+            @foreach (var show in HeldBySeeding)
+            {
+                var keep = KeepOf(show);
+
+                <div class="group-card" @key="show.Key">
+                    <div class="group-card-header">
+                        <div class="min-w-0">
+                            <div class="group-card-title">@show.Name</div>
+                            <div class="cell-note">@KindLabel(show.Kind) · @MediaCount(show.Kind, show.Folders.Sum(folder => folder.MediaFiles)) on @show.Folders.Count drives</div>
+                        </div>
+
+                        <div class="d-flex flex-wrap align-items-center gap-2">
+                            @if (_confirmShow == show)
+                            {
+                                <button type="button" class="btn btn-primary btn-sm" @onclick="() => MoveShow(show, withSeeding: true)">Yes, move to @keep.Drive</button>
+                                <button type="button" class="btn btn-secondary btn-sm" @onclick="() => _confirmShow = null">Cancel</button>
+                            }
+                            else
+                            {
+                                <button type="button" class="btn btn-secondary btn-sm" disabled="@IsMoving(show)" @onclick="() => _confirmShow = show">
+                                    @(IsMoving(show) ? "Moving..." : $"Move the seeding to {keep.Drive}...")
+                                </button>
+                            }
+                        </div>
+                    </div>
+
+                    <ul class="season-folders">
+                        @foreach (var folder in show.Folders)
+                        {
+                            <li>
+                                <label class="d-flex flex-wrap align-items-center gap-2">
+                                    <input class="form-check-input" type="radio" name="@($"keep-{show.Key}")" checked="@(folder.Path == keep.Path)"
+                                           disabled="@IsMoving(show)" @onchange="() => { _keep[show.Key] = folder.Path; _confirmShow = null; }" />
+                                    <strong>@folder.Drive</strong>
+                                    <code class="text-truncate">@folder.Path</code>
+                                    <span class="cell-note">@MediaCount(show.Kind, folder.MediaFiles) · @SizeFormatter.FormatBytes(folder.SizeBytes)</span>
+                                    @if (folder.Seeding > 0)
+                                    {
+                                        <span class="pill">@(folder.Seeding == folder.MediaFiles ? "all seeding" : $"{folder.Seeding} seeding")</span>
+                                    }
+                                    @if (folder.AppUses)
+                                    {
+                                        <span class="pill">@(show.AppItem?.Source ?? "Its app") uses this</span>
+                                    }
+                                    @if (folder.Path == keep.Path)
+                                    {
+                                        <span class="pill">Kept</span>
+                                    }
+                                </label>
+                            </li>
+                        }
+                    </ul>
+
+                    @if (_confirmShow == show)
+                    {
+                        var going = show.Folders.Where(folder => folder.Path != keep.Path).ToList();
+
+                        <div class="cell-note mt-1">
+                            @(going.Any(folder => folder.Seeding > 0) ? $"The torrent client moves {going.Sum(folder => folder.Seeding)} seeding file(s) to {keep.Drive}'s downloads folder and checks them" : "Nothing in the other folder is seeding")
+                            (up to @SizeFormatter.FormatBytes(going.Sum(folder => folder.SizeBytes))), in the background; see the progress above.
+                            Seeding stops for a moment while it moves. A file both folders have with the same bytes is kept once; a different version stops the move.
+                        </div>
+                    }
+                </div>
+            }
+        </details>
     }
 
     @if (_leftovers.Count > 0 || _leftoverMessage is not null)
@@ -353,6 +436,14 @@
     private SplitSeason? _confirmMerge;
 
     private List<SplitTitle> _splitShows = [];
+
+    private List<SplitTitle> Ordered(bool held) =>
+        _splitShows.Where(title => title.HeldBySeeding == held)
+            .OrderBy(title => KindOrder(title.Kind)).ThenBy(title => title.Name, StringComparer.OrdinalIgnoreCase).ToList();
+
+    // The ones a merge would put in one folder, and the ones seeding keeps on two drives anyway.
+    private List<SplitTitle> Mergeable => Ordered(held: false);
+    private List<SplitTitle> HeldBySeeding => Ordered(held: true);
     private List<LeftoverFolder> _leftovers = [];
     private string? _leftoverMessage;
     private bool _clearing;
@@ -430,7 +521,8 @@
             Moves.Queue.Any(request => string.Equals(request.Title.FolderPath, folder.Path, StringComparison.OrdinalIgnoreCase)) ||
             string.Equals(Moves.Current?.Request.Title.FolderPath, folder.Path, StringComparison.OrdinalIgnoreCase));
 
-    private void MoveShow(SplitTitle show)
+    // withSeeding: a folder with seeding files moves with its torrents, instead of leaving those files behind.
+    private void MoveShow(SplitTitle show, bool withSeeding = false)
     {
         var keep = KeepOf(show);
 
@@ -447,6 +539,7 @@
                         SizeBytes = folder.SizeBytes
                     },
                     Path.GetDirectoryName(keep.Path) ?? string.Empty,
+                    WithTorrents: withSeeding && folder.Seeding > 0,
                     MergeInto: keep.Path))
                 .ToList();
 
@@ -491,7 +584,8 @@
             _seasonOk = true;
             _seasonMessage =
                 (_splits.Count == 0 ? "No split seasons: every season is in one folder." : $"{_splits.Count} season(s) are split across folders.") +
-                (_splitShows.Count == 0 ? " Nothing is on more than one drive." : $" {_splitShows.Count} title(s) are on more than one drive.") +
+                (Mergeable.Count == 0 ? " Nothing to bring together from more than one drive." : $" {Mergeable.Count} title(s) are on more than one drive.") +
+                (HeldBySeeding.Count == 0 ? string.Empty : $" {HeldBySeeding.Count} more are only apart because they're seeding.") +
                 (_leftovers.Count == 0 ? string.Empty : $" {_leftovers.Count} folder(s) have nothing in them but pictures and the like.");
         }
         catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException or IOException or UnauthorizedAccessException)

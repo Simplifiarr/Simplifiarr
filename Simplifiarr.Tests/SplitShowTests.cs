@@ -39,6 +39,26 @@ public class SplitShowFindTests
     }
 
     [TestMethod]
+    [DataRow(20, 20, 503, 40, true, DisplayName = "One folder all seeding: nothing of it can move")]
+    [DataRow(11, 11, 29, 29, true, DisplayName = "Both folders all seeding")]
+    [DataRow(20, 5, 503, 40, false, DisplayName = "Both folders have tracks a merge can move")]
+    [DataRow(20, 0, 503, 0, false, DisplayName = "Nothing seeding")]
+    public void A_title_split_only_by_seeding_is_held_apart(int firstTracks, int firstSeeding, int secondTracks, int secondSeeding, bool held)
+    {
+        var split =
+            new SplitTitle(
+                StorageKinds.Music,
+                "Pier",
+                [
+                    new TitleFolderInfo(@"M:\Music\Pier", @"M:\", firstTracks, 100, false, firstSeeding),
+                    new TitleFolderInfo(@"N:\Music\Pier", @"N:\", secondTracks, 50, false, secondSeeding)
+                ],
+                null);
+
+        Assert.AreEqual(held, split.HeldBySeeding);
+    }
+
+    [TestMethod]
     public void What_counts_as_a_librarys_media()
     {
         Assert.IsTrue(SeasonCleanupService.IsMedia(StorageKinds.Movies, ".mkv"));
