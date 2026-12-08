@@ -445,7 +445,12 @@ h1:focus {
     position: sticky;
     top: 0;
     height: 100vh;
+    overflow-x: hidden;
     overflow-y: auto;
+    /* Only up and down: a long line never lets the menu slide sideways,
+       and scrolling it doesn't drag the page behind. */
+    overscroll-behavior: contain;
+    touch-action: pan-y;
     display: flex;
     flex-direction: column;
     gap: 1.25rem;
@@ -1993,6 +1998,9 @@ a.action-row-title .bi {
 
 .nav-version {
     margin-left: auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
     color: var(--app-muted);
     font-size: .75rem;
     font-variant-numeric: tabular-nums;
