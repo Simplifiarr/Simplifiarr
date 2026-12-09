@@ -36,6 +36,12 @@ public sealed class MusicPlaylist
 
     public int LastSentCount { get; set; }
 
+    /// <summary>
+    /// The Jellyfin item ids it held after it was last sent, so a track added
+    /// or taken out in Jellyfin since can be told apart and kept that way.
+    /// </summary>
+    public List<string>? LastSentIds { get; set; }
+
     /// <summary>What happened the last time it was sent, when that went wrong.</summary>
     public string? LastProblem { get; set; }
 }

@@ -31,6 +31,15 @@ public interface IPlaylistService
     /// <summary>The tracks this playlist holds now, in its order.</summary>
     Task<IReadOnlyList<JellyfinTrack>> TracksOfAsync(MusicPlaylist playlist, bool fresh = false);
 
+    /// <summary>Jellyfin's music playlists for the chosen user that aren't here yet.</summary>
+    Task<IReadOnlyList<JellyfinPlaylist>> GetJellyfinPlaylistsAsync();
+
+    /// <summary>
+    /// Brings a playlist Jellyfin already has in here, its tracks as picked by
+    /// hand; sending it afterwards changes that same playlist.
+    /// </summary>
+    Task<MusicPlaylist> ImportAsync(JellyfinPlaylist source);
+
     /// <summary>Makes Jellyfin's playlist match this one. Returns what happened, in a sentence.</summary>
     Task<string> SendAsync(Guid id);
 
@@ -129,6 +138,61 @@ public sealed class PlaylistService : IPlaylistService
     public async Task<IReadOnlyList<JellyfinTrack>> TracksOfAsync(MusicPlaylist playlist, bool fresh = false) =>
         Pick(playlist, await GetTracksAsync(fresh), DateTime.UtcNow);
 
+    public async Task<IReadOnlyList<JellyfinPlaylist>> GetJellyfinPlaylistsAsync()
+    {
+        if (Store.UserId is not { } userId)
+        {
+            return [];
+        }
+
+        var linked = Store.Playlists.Select(playlist => playlist.JellyfinPlaylistId).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        return (await _jellyfin.GetAudioPlaylistsAsync(userId)).Where(playlist => !linked.Contains(playlist.Id)).ToList();
+    }
+
+    public async Task<MusicPlaylist> ImportAsync(JellyfinPlaylist source)
+    {
+        if (Store.UserId is not { } userId)
+        {
+            throw new InvalidOperationException("Pick the Jellyfin user the playlists are for first.");
+        }
+
+        var entries =
+            await _jellyfin.GetPlaylistEntriesAsync(source.Id, userId)
+            ?? throw new InvalidOperationException($"Jellyfin no longer has \"{source.Name}\".");
+
+        var tracks = await GetTracksAsync(fresh: true);
+        var byId = tracks.ToDictionary(track => track.Id, StringComparer.Ordinal);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        var playlist = new MusicPlaylist
+        {
+            Name = source.Name,
+            JellyfinPlaylistId = source.Id,
+            SentName = source.Name,
+            LastSentUtc = DateTime.UtcNow
+        };
+
+        foreach (var entry in entries)
+        {
+            if (byId.TryGetValue(entry.ItemId, out var track) && seen.Add(track.Id))
+            {
+                playlist.Added.Add(RefOf(track));
+            }
+        }
+
+        playlist.LastSentIds = [.. seen];
+        playlist.LastSentCount = seen.Count;
+
+        lock (_sync)
+        {
+            Store.Playlists.Add(playlist);
+            Persist();
+        }
+
+        return playlist;
+    }
+
     public async Task<string> SendAsync(Guid id)
     {
         await _sending.WaitAsync();
@@ -196,13 +260,18 @@ public sealed class PlaylistService : IPlaylistService
 
         try
         {
-            var wanted = (await TracksOfAsync(playlist, fresh)).Select(track => track.Id).Distinct().ToList();
+            var tracks = await GetTracksAsync(fresh);
             string message;
 
             var entries =
                 playlist.JellyfinPlaylistId is { } existing
                     ? await _jellyfin.GetPlaylistEntriesAsync(existing, userId)
                     : null;
+
+            // Tracks added or taken out in Jellyfin since the last send stay that way.
+            var keptFromJellyfin = entries is null ? 0 : KeepJellyfinChanges(playlist, entries, tracks);
+
+            var wanted = Pick(playlist, tracks, DateTime.UtcNow).Select(track => track.Id).Distinct().ToList();
 
             if (entries is null)
             {
@@ -221,8 +290,10 @@ public sealed class PlaylistService : IPlaylistService
                 var there = entries.Select(entry => entry.ItemId).ToHashSet(StringComparer.Ordinal);
 
                 // A track in it twice comes out once, so each is in it once.
+                // A track Simplifiarr can't see (not in Jellyfin's music) is left in.
+                var known = tracks.Select(track => track.Id).ToHashSet(StringComparer.Ordinal);
                 var seen = new HashSet<string>(StringComparer.Ordinal);
-                var remove = entries.Where(entry => !wantedSet.Contains(entry.ItemId) || !seen.Add(entry.ItemId)).Select(entry => entry.EntryId).ToList();
+                var remove = entries.Where(entry => (known.Contains(entry.ItemId) && !wantedSet.Contains(entry.ItemId)) || !seen.Add(entry.ItemId)).Select(entry => entry.EntryId).ToList();
                 var add = wanted.Where(track => !there.Contains(track)).ToList();
 
                 await _jellyfin.RemoveFromPlaylistAsync(playlist.JellyfinPlaylistId!, remove);
@@ -238,7 +309,14 @@ public sealed class PlaylistService : IPlaylistService
                     add.Count == 0 && remove.Count == 0
                         ? $"{playlist.Name}: already up to date ({wanted.Count:N0} track(s))."
                         : $"{playlist.Name}: added {add.Count:N0}, took out {remove.Count:N0}; {wanted.Count:N0} track(s) now.";
+
+                if (keptFromJellyfin > 0)
+                {
+                    message += $" Kept {keptFromJellyfin:N0} change(s) made in Jellyfin.";
+                }
             }
+
+            playlist.LastSentIds = wanted;
 
             playlist.LastSentUtc = DateTime.UtcNow;
             playlist.LastSentCount = wanted.Count;
@@ -268,6 +346,64 @@ public sealed class PlaylistService : IPlaylistService
     }
 
     // -------------------------------------------------------------- picking
+
+    /// <summary>
+    /// Takes in what was changed in Jellyfin since the last send: a track
+    /// added there joins the hand-picked ones, and one taken out there is
+    /// taken out here too. Returns how many changes it took in.
+    /// </summary>
+    public static int KeepJellyfinChanges(MusicPlaylist playlist, IReadOnlyList<JellyfinPlaylistEntry> entries, IReadOnlyList<JellyfinTrack> tracks)
+    {
+        // Sent before this was kept: nothing to compare with yet.
+        if (playlist.LastSentIds is not { } last)
+        {
+            return 0;
+        }
+
+        var byId = tracks.ToDictionary(track => track.Id, StringComparer.Ordinal);
+        var sent = last.ToHashSet(StringComparer.Ordinal);
+        var there = entries.Select(entry => entry.ItemId).ToHashSet(StringComparer.Ordinal);
+        var changes = 0;
+
+        bool Same(PlaylistTrackRef entry, JellyfinTrack track) => Find(entry, tracks)?.Id == track.Id;
+
+        foreach (var id in entries.Select(entry => entry.ItemId).Distinct(StringComparer.Ordinal).Where(id => !sent.Contains(id)))
+        {
+            if (!byId.TryGetValue(id, out var track))
+            {
+                continue;
+            }
+
+            playlist.Removed.RemoveAll(entry => Same(entry, track));
+
+            if (!playlist.Added.Any(entry => Same(entry, track)))
+            {
+                playlist.Added.Add(RefOf(track));
+            }
+
+            changes++;
+        }
+
+        foreach (var id in last.Where(id => !there.Contains(id)))
+        {
+            if (!byId.TryGetValue(id, out var track))
+            {
+                continue;
+            }
+
+            // Out of the hand-picked ones, and kept from the rules picking it again.
+            playlist.Added.RemoveAll(entry => Same(entry, track));
+
+            if (!playlist.Removed.Any(entry => Same(entry, track)))
+            {
+                playlist.Removed.Add(RefOf(track));
+            }
+
+            changes++;
+        }
+
+        return changes;
+    }
 
     /// <summary>
     /// The playlist's tracks: what its rules find (in its order, up to its

@@ -845,6 +845,28 @@ public class JellyfinClient : IJellyfinClient
         return id;
     }
 
+    public async Task<IReadOnlyList<JellyfinPlaylist>> GetAudioPlaylistsAsync(string userId)
+    {
+        using var document =
+            await SendAsync(
+                HttpMethod.Get,
+                $"/Items?userId={Uri.EscapeDataString(userId)}&Recursive=true&IncludeItemTypes=Playlist&Fields=ChildCount&EnableImages=false&SortBy=SortName");
+
+        if (document is null ||
+            !document.RootElement.TryGetProperty("Items", out var array) ||
+            array.ValueKind != JsonValueKind.Array)
+        {
+            return [];
+        }
+
+        // Video playlists are left out; a playlist that says nothing is kept.
+        return array.EnumerateArray()
+            .Where(element => Text(element, "MediaType") is var type && (type.Length == 0 || type.Equals("Audio", StringComparison.OrdinalIgnoreCase)))
+            .Select(element => new JellyfinPlaylist(Text(element, "Id"), Text(element, "Name"), WholeNumber(element, "ChildCount") ?? 0))
+            .Where(playlist => playlist.Id.Length > 0)
+            .ToList();
+    }
+
     public async Task<IReadOnlyList<JellyfinPlaylistEntry>?> GetPlaylistEntriesAsync(string playlistId, string userId)
     {
         using var response =

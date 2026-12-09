@@ -141,6 +141,62 @@ public class PlaylistTests : TempFolderTest
         Assert.AreEqual(0, fake.Added);
     }
 
+    [TestMethod]
+    public async Task A_playlist_Jellyfin_has_comes_in_as_picked_by_hand_and_stays_the_same_playlist()
+    {
+        var jellyfin = FakeJellyfin.Create();
+        var fake = (FakeJellyfin)(object)jellyfin;
+        fake.AddInJellyfin("3", "1", "3", "not-music");
+        var service = new PlaylistService(jellyfin, Path.Combine(Folder, "playlists.json"));
+        service.SetUser("user-1", "Someone");
+
+        var offered = await service.GetJellyfinPlaylistsAsync();
+        var playlist = await service.ImportAsync(offered.Single(item => item.Id == "playlist-1"));
+
+        Assert.AreEqual("Night Pier", playlist.Name);
+        Assert.AreEqual("playlist-1", playlist.JellyfinPlaylistId);
+        Assert.IsFalse(playlist.UseRules);
+        CollectionAssert.AreEqual(new[] { "3", "1" }, Ids(playlist));
+
+        // Once here, it isn't offered again.
+        Assert.IsFalse((await service.GetJellyfinPlaylistsAsync()).Any(item => item.Id == "playlist-1"));
+
+        // Sending changes that playlist: the repeat comes out, the unknown item stays, nothing new is made.
+        await service.SendAsync(playlist.Id);
+
+        Assert.AreEqual(0, fake.Created);
+        CollectionAssert.AreEqual(new[] { "3", "1", "not-music" }, fake.Entries.Select(entry => entry.ItemId).ToList());
+    }
+
+    [TestMethod]
+    public async Task Tracks_added_or_taken_out_in_Jellyfin_are_kept_when_sent_again()
+    {
+        var jellyfin = FakeJellyfin.Create();
+        var fake = (FakeJellyfin)(object)jellyfin;
+        var service = new PlaylistService(jellyfin, Path.Combine(Folder, "playlists.json"));
+        service.SetUser("user-1", "Someone");
+
+        var playlist = service.Create("Calm");
+        playlist.UseRules = true;
+        playlist.Rules.Genres.Add("Lofi");
+        await service.SendAsync(playlist.Id);
+        CollectionAssert.AreEquivalent(new[] { "4", "1" }, fake.Entries.Select(entry => entry.ItemId).ToList());
+
+        // In Jellyfin: Pier taken out, Gulls added.
+        fake.Entries.RemoveAll(entry => entry.ItemId == "1");
+        fake.AddInJellyfin("3");
+
+        var message = await service.SendAsync(playlist.Id);
+
+        CollectionAssert.AreEquivalent(new[] { "4", "3" }, fake.Entries.Select(entry => entry.ItemId).ToList());
+        StringAssert.Contains(message, "Kept 2 change(s) made in Jellyfin");
+        CollectionAssert.AreEquivalent(new[] { "4", "3" }, Ids(playlist));
+
+        // And it stays that way on the next send.
+        await service.SendAsync(playlist.Id);
+        CollectionAssert.AreEquivalent(new[] { "4", "3" }, fake.Entries.Select(entry => entry.ItemId).ToList());
+    }
+
     /// <summary>A Jellyfin with the made-up library above and one playlist.</summary>
     public class FakeJellyfin : DispatchProxy
     {
@@ -160,6 +216,8 @@ public class PlaylistTests : TempFolderTest
             {
                 case nameof(IJellyfinClient.GetAudioTracksAsync):
                     return Task.FromResult(Library);
+                case nameof(IJellyfinClient.GetAudioPlaylistsAsync):
+                    return Task.FromResult<IReadOnlyList<JellyfinPlaylist>>([new("playlist-1", "Night Pier", Entries.Count), new("playlist-2", "Gulls", 0)]);
                 case nameof(IJellyfinClient.CreatePlaylistAsync):
                     Created++;
                     Append((IReadOnlyCollection<string>)args![2]!);
@@ -177,6 +235,9 @@ public class PlaylistTests : TempFolderTest
                     return Task.CompletedTask;
             }
         }
+
+        /// <summary>As if a track were added to the playlist in Jellyfin itself.</summary>
+        public void AddInJellyfin(params string[] ids) => Append(ids);
 
         private void Append(IReadOnlyCollection<string> ids)
         {

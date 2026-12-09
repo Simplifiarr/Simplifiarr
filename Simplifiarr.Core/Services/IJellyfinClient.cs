@@ -29,6 +29,9 @@ public sealed record JellyfinTrack(
 /// <summary>One entry of a Jellyfin playlist: the track, and the entry's own id (needed to take it out).</summary>
 public sealed record JellyfinPlaylistEntry(string ItemId, string EntryId);
 
+/// <summary>A music playlist Jellyfin already has.</summary>
+public sealed record JellyfinPlaylist(string Id, string Name, int TrackCount);
+
 /// <summary>
 /// A film, show or collection in Jellyfin, as far as choosing its poster
 /// goes. The ids are the ones poster sites know the title by.
@@ -275,6 +278,10 @@ public interface IJellyfinClient
     /// <summary>Makes an audio playlist owned by this user. Returns its id.</summary>
     Task<string> CreatePlaylistAsync(string name, string userId, IReadOnlyCollection<string> itemIds) =>
         throw new NotSupportedException();
+
+    /// <summary>The music playlists this user can see in Jellyfin.</summary>
+    Task<IReadOnlyList<JellyfinPlaylist>> GetAudioPlaylistsAsync(string userId) =>
+        Task.FromResult<IReadOnlyList<JellyfinPlaylist>>([]);
 
     /// <summary>What a playlist holds, in order; null when Jellyfin no longer has it.</summary>
     Task<IReadOnlyList<JellyfinPlaylistEntry>?> GetPlaylistEntriesAsync(string playlistId, string userId) =>

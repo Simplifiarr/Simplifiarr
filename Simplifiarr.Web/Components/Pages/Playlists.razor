@@ -119,6 +119,51 @@
             </table>
         </div>
     }
+
+    @if (_jellyfinConfigured && Service.Store.UserId is not null)
+    {
+        <h2 class="section-title mt-4">From Jellyfin</h2>
+        <p class="cell-note">Edit a playlist Jellyfin already has. Its tracks come in as picked by hand, and sending it changes that same playlist. Tracks added or taken out in Jellyfin later are kept when it's sent again.</p>
+
+        @if (_fromJellyfin is null)
+        {
+            <button type="button" class="btn btn-secondary btn-sm" disabled="@_loadingJellyfin" @onclick="LoadJellyfinPlaylistsAsync">
+                @(_loadingJellyfin ? "Reading Jellyfin's playlists..." : "Show Jellyfin's playlists")
+            </button>
+        }
+        else if (_fromJellyfin.Count == 0)
+        {
+            <EmptyState Icon="music-note-list" Text="Every music playlist Jellyfin has for this user is already here." />
+        }
+        else
+        {
+            <div class="table-scroll">
+                <table class="table">
+                    <thead>
+                        <tr>
+                            <th>Playlist in Jellyfin</th>
+                            <th>Tracks</th>
+                            <th>Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var source in _fromJellyfin)
+                        {
+                            <tr @key="source.Id">
+                                <td><div class="file-name">@source.Name</div></td>
+                                <td>@source.TrackCount.ToString("N0")</td>
+                                <td>
+                                    <div class="cell-actions">
+                                        <button type="button" class="btn btn-primary btn-sm" disabled="@_loadingJellyfin" @onclick="() => ImportAsync(source)">Edit here</button>
+                                    </div>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    }
 }
 else
 {
@@ -351,6 +396,8 @@ else
     private bool _busy;
     private bool _confirmDelete;
     private int _shown = 200;
+    private IReadOnlyList<JellyfinPlaylist>? _fromJellyfin;
+    private bool _loadingJellyfin;
 
     protected override async Task OnInitializedAsync()
     {
@@ -402,6 +449,47 @@ else
     {
         var id = e.Value?.ToString();
         Service.SetUser(id, _users.FirstOrDefault(user => user.Id == id).Name);
+        _fromJellyfin = null;
+    }
+
+    private async Task LoadJellyfinPlaylistsAsync()
+    {
+        _loadingJellyfin = true;
+        _message = null;
+
+        try
+        {
+            _fromJellyfin = await Service.GetJellyfinPlaylistsAsync();
+        }
+        catch (InvalidOperationException exception)
+        {
+            _message = $"Jellyfin's playlists couldn't be read: {exception.Message.TrimEnd('.')}.";
+        }
+        finally
+        {
+            _loadingJellyfin = false;
+        }
+    }
+
+    private async Task ImportAsync(JellyfinPlaylist source)
+    {
+        _loadingJellyfin = true;
+        _message = null;
+
+        try
+        {
+            var playlist = await Service.ImportAsync(source);
+            _fromJellyfin = _fromJellyfin?.Where(item => item.Id != source.Id).ToList();
+            await OpenAsync(playlist);
+        }
+        catch (InvalidOperationException exception)
+        {
+            _message = $"\"{source.Name}\" couldn't be brought in: {exception.Message.TrimEnd('.')}.";
+        }
+        finally
+        {
+            _loadingJellyfin = false;
+        }
     }
 
     private async Task Create()
