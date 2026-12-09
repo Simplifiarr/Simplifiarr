@@ -1,0 +1,109 @@
+@* A dropdown of the values there are, each with a tick box, so several can be picked.
+   A search box narrows a long list; clicking outside or pressing Escape closes it. *@
+
+<div class="multi-pick" @onkeydown="OnKey">
+    <button type="button" id="@Id" class="form-select form-select-sm multi-pick-toggle text-start" aria-haspopup="listbox" aria-expanded="@_open" @onclick="Toggle">
+        @if (Selected.Count == 0)
+        {
+            <span class="text-muted">@Placeholder</span>
+        }
+        else
+        {
+            @string.Join(", ", Selected)
+        }
+    </button>
+    @if (_open)
+    {
+        <div class="more-menu-backdrop" @onclick="() => _open = false"></div>
+        <div class="multi-pick-list">
+            @if (Options.Count > 8)
+            {
+                <input class="form-control form-control-sm mb-1" placeholder="Search..." aria-label="Search" @bind="_search" @bind:event="oninput" />
+            }
+            <div class="multi-pick-options" role="listbox" aria-multiselectable="true">
+                @foreach (var option in Shown())
+                {
+                    var picked = IsPicked(option.Name);
+                    <label class="multi-pick-option" @key="option.Name">
+                        <input type="checkbox" class="form-check-input" checked="@picked" @onchange="() => FlipAsync(option.Name)" />
+                        <span class="multi-pick-name">@option.Name</span>
+                        @if (option.Count > 0)
+                        {
+                            <span class="cell-note">@option.Count.ToString("N0")</span>
+                        }
+                    </label>
+                }
+                @if (!Shown().Any())
+                {
+                    <div class="cell-note p-2">Nothing matches.</div>
+                }
+            </div>
+            <div class="d-flex justify-content-between align-items-center mt-1">
+                <span class="cell-note">@Selected.Count picked</span>
+                <span>
+                    <button type="button" class="btn btn-link btn-sm" disabled="@(Selected.Count == 0)" @onclick="ClearAsync">Clear</button>
+                    <button type="button" class="btn btn-secondary btn-sm" @onclick="() => _open = false">Done</button>
+                </span>
+            </div>
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter] public string? Id { get; set; }
+
+    /// <summary>What can be picked, with how many tracks have each.</summary>
+    [Parameter] public IReadOnlyList<(string Name, int Count)> Options { get; set; } = [];
+
+    /// <summary>What is picked; changed in place.</summary>
+    [Parameter] public List<string> Selected { get; set; } = [];
+
+    [Parameter] public EventCallback OnChanged { get; set; }
+
+    [Parameter] public string Placeholder { get; set; } = "Any";
+
+    private bool _open;
+    private string _search = string.Empty;
+
+    private void Toggle()
+    {
+        _open = !_open;
+        _search = string.Empty;
+    }
+
+    private bool IsPicked(string name) => Selected.Contains(name, StringComparer.OrdinalIgnoreCase);
+
+    // A picked value no track has any more stays listed, first, so it can be unticked.
+    private IEnumerable<(string Name, int Count)> Shown()
+    {
+        var known = Options.Select(option => option.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var all = Selected.Where(name => !known.Contains(name)).Select(name => (name, 0)).Concat(Options);
+
+        return all
+            .Where(option => _search.Length == 0 || option.Item1.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase));
+    }
+
+    private async Task FlipAsync(string name)
+    {
+        if (Selected.RemoveAll(value => string.Equals(value, name, StringComparison.OrdinalIgnoreCase)) == 0)
+        {
+            Selected.Add(name);
+        }
+
+        await OnChanged.InvokeAsync();
+    }
+
+    private async Task ClearAsync()
+    {
+        Selected.Clear();
+        await OnChanged.InvokeAsync();
+    }
+
+    private void OnKey(KeyboardEventArgs args)
+    {
+        if (args.Key == "Escape")
+        {
+            _open = false;
+        }
+    }
+}

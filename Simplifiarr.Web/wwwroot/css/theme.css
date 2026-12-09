@@ -2649,3 +2649,63 @@ tr.is-left-out > td {
 .table-scroll:has(.more-menu-list) {
     overflow: visible;
 }
+
+/* Pick several from a dropdown of what there is (a playlist's genres). */
+
+.multi-pick {
+    position: relative;
+}
+
+.multi-pick-toggle {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.multi-pick-list {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    right: 0;
+    z-index: 1041;
+    margin-top: .25rem;
+    padding: .4rem;
+    background: var(--app-surface);
+    border: 1px solid var(--app-border);
+    border-radius: var(--app-radius-sm);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, .16);
+}
+
+.multi-pick-options {
+    max-height: 16rem;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
+.multi-pick-option {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    padding: .35rem .4rem;
+    border-radius: calc(var(--app-radius-sm) - 2px);
+    cursor: pointer;
+}
+
+.multi-pick-option:hover {
+    background: var(--app-raised);
+}
+
+.multi-pick-option .form-check-input {
+    margin: 0;
+    flex: none;
+}
+
+.multi-pick-name {
+    flex: 1;
+    overflow-wrap: anywhere;
+}
+
+.panel:has(.multi-pick-list),
+.group-card:has(.multi-pick-list) {
+    overflow: visible;
+}

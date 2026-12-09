@@ -214,7 +214,10 @@ else
             @if (_open.UseRules)
             {
                 <div class="row g-2 mt-1">
-                    @ListField("Genres (any of)", "rule-genres", "lofi, ambient", _open.Rules.Genres, "playlist-genres")
+                    <div class="col-12 col-md-6">
+                        <label class="form-label cell-note mb-1" for="rule-genres">Genres (any of)</label>
+                        <MultiPick Id="rule-genres" Options="_genres" Selected="_open.Rules.Genres" Placeholder="Any genre" OnChanged="Changed" />
+                    </div>
                     @ListField("Artists (any of)", "rule-artists", "Low Tide, Gulls", _open.Rules.Artists, "playlist-artists")
                     @ListField("Words, any of (in the title, album, artist, genre or folder)", "rule-words", "chill, rain", _open.Rules.Words, null)
                     @ListField("Leave out tracks with these words", "rule-not-words", "live, remix", _open.Rules.NotWords, null)
@@ -255,13 +258,6 @@ else
                 {
                     <div class="cell-note status-warn mt-2">Fill in at least one rule (a genre, an artist, a word, a year or days) for the rules to pick anything.</div>
                 }
-
-                <datalist id="playlist-genres">
-                    @foreach (var genre in _genres)
-                    {
-                        <option value="@genre"></option>
-                    }
-                </datalist>
                 <datalist id="playlist-artists">
                     @foreach (var artist in _artists)
                     {
@@ -388,7 +384,7 @@ else
     private List<JellyfinTrack> _picked = [];
     private HashSet<string> _pickedIds = [];
     private HashSet<string> _byHand = [];
-    private List<string> _genres = [];
+    private List<(string Name, int Count)> _genres = [];
     private List<string> _artists = [];
     private List<JellyfinTrack> _found = [];
     private string _query = string.Empty;
@@ -519,7 +515,13 @@ else
         try
         {
             _tracks = await Service.GetTracksAsync();
-            _genres = _tracks.SelectMany(track => track.Genres).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToList();
+            _genres =
+                _tracks
+                    .SelectMany(track => track.Genres.Select(genre => genre.Trim()).Distinct(StringComparer.OrdinalIgnoreCase))
+                    .GroupBy(genre => genre, StringComparer.OrdinalIgnoreCase)
+                    .Select(group => (group.Key, group.Count()))
+                    .OrderBy(genre => genre.Key, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
             _artists = _tracks.Select(track => track.AlbumArtist.Length > 0 ? track.AlbumArtist : track.Artist).Where(name => name.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToList();
             Refresh();
         }
