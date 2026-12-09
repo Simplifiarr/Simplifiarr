@@ -71,6 +71,7 @@ public sealed class MusicCleanupService : IMusicCleanupService
     public static string CacheFile => Path.Combine(AppPaths.DataDirectory, "music-tags.json");
 
     private readonly IArrPathService? _arr;
+    private readonly IJellyfinClient? _jellyfin;
 
     /// <summary>How albums are named: Lidarr's naming, read at each scan.</summary>
     public MusicLayout Layout { get; private set; } = MusicLayout.Default;
@@ -78,6 +79,7 @@ public sealed class MusicCleanupService : IMusicCleanupService
     public MusicCleanupService(ISettingsService settings, IQuarantineService quarantine, IHistoryService history, IMusicBrainzClient? musicBrainz = null, ITorrentClient? torrents = null, IJellyfinClient? jellyfin = null, IArrPathService? arr = null)
     {
         _arr = arr;
+        _jellyfin = jellyfin;
         _tagTarget = new MusicTagTarget(settings, jellyfin);
         _torrents = torrents;
         _settings = settings;
@@ -478,6 +480,8 @@ public sealed class MusicCleanupService : IMusicCleanupService
             Changed?.Invoke();
         }
 
+        await TellJellyfinAsync(batch.Moves.Select(move => (move.From, move.To)).ToList());
+
         var summary =
             $"Tidied {batch.Folders:N0} folder(s): moved {batch.Moves.Count:N0} file(s)" +
             (batch.Quarantined > 0 ? $", {batch.Quarantined:N0} extra copy(ies) to Quarantine" : null) +
@@ -555,6 +559,8 @@ public sealed class MusicCleanupService : IMusicCleanupService
             Changed?.Invoke();
         }
 
+        await TellJellyfinAsync(putBack);
+
         var message =
             $"Undid Tidy all from {batch.TidiedUtc.ToLocalTime():g}: put {back:N0} file(s) back" +
             (left.Count > 0 ? $"; left {left.Count:N0}: {string.Join(", ", left.Take(5))}" : null) +
@@ -572,6 +578,28 @@ public sealed class MusicCleanupService : IMusicCleanupService
         AppLog.Info($"Music: {message}");
 
         return message;
+    }
+
+    /// <summary>
+    /// Tells Jellyfin what moved, so it picks the tracks up at their new
+    /// place now instead of at its next library scan (which may be a long
+    /// way off when it doesn't watch the folders).
+    /// </summary>
+    private async Task TellJellyfinAsync(IReadOnlyCollection<(string From, string To)> moves)
+    {
+        if (_jellyfin is null || moves.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            await _jellyfin.ReportMovedAsync(moves);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or HttpRequestException or TaskCanceledException)
+        {
+            AppLog.Warn($"Music: couldn't tell Jellyfin about {moves.Count:N0} moved file(s) ({exception.Message}); it sees them at its next library scan.");
+        }
     }
 
     private async Task<string> TidyAsync(MusicIssue issue, MusicTidyBatch? batch)
@@ -624,6 +652,12 @@ public sealed class MusicCleanupService : IMusicCleanupService
         // What was sent to Jellyfin for them goes with them, or the next scan
         // reads their old tags and wants them moved back.
         _tagTarget.Moved(done);
+
+        // Tidy all tells Jellyfin once, at the end.
+        if (batch is null)
+        {
+            await TellJellyfinAsync(done);
+        }
 
         // A split album's tracks that were in both folders: the extra copy goes.
         var quarantined = 0;

@@ -508,6 +508,68 @@ public class MusicFileTests : TempFolderTest
     }
 
     [TestMethod]
+    public async Task Jellyfin_is_told_what_tidy_all_and_its_undo_moved()
+    {
+        var root = Path.Combine(Folder, "Music");
+        var old = Path.Combine(root, "Low Tide", "New Folder");
+        Directory.CreateDirectory(old);
+        File.WriteAllText(Path.Combine(old, "01 Pier.flac"), "x");
+        File.WriteAllText(Path.Combine(old, "folder.jpg"), "x");
+
+        var issue = new MusicIssue
+        {
+            Kind = MusicIssueKind.Folder,
+            Key = "named|" + old,
+            Folder = old,
+            Moves = [new MusicMove(Path.Combine(old, "01 Pier.flac"), Path.Combine(root, "Low Tide", "Harbour Lights", "01 Pier.flac"))]
+        };
+
+        var jellyfin = MovesHeard.Create();
+        var settings = new DriveSettings(new SimplifiarrSettings());
+        var service =
+            new MusicCleanupService(settings, new FakeQuarantine(), new HistoryService(settings), jellyfin: jellyfin)
+            {
+                UndoFile = Path.Combine(Folder, "music-tidy-undo.json")
+            };
+
+        await service.TidyAllAsync([issue]);
+
+        // Once for the whole Tidy all: the track and the picture, old place and new.
+        var heard = ((MovesHeard)(object)jellyfin).Calls;
+        Assert.HasCount(1, heard);
+        Assert.HasCount(2, heard[0]);
+        Assert.Contains((Path.Combine(old, "01 Pier.flac"), Path.Combine(root, "Low Tide", "Harbour Lights", "01 Pier.flac")), heard[0]);
+
+        await service.UndoTidyAllAsync();
+
+        Assert.HasCount(2, heard);
+        Assert.Contains((Path.Combine(root, "Low Tide", "Harbour Lights", "01 Pier.flac"), Path.Combine(old, "01 Pier.flac")), heard[1]);
+    }
+
+    /// <summary>A Jellyfin that only notes what it's told moved.</summary>
+    public class MovesHeard : System.Reflection.DispatchProxy
+    {
+        public List<List<(string From, string To)>> Calls { get; } = [];
+
+        public static IJellyfinClient Create() => Create<IJellyfinClient, MovesHeard>();
+
+        protected override object? Invoke(System.Reflection.MethodInfo? method, object?[]? args)
+        {
+            if (method?.Name == nameof(IJellyfinClient.ReportMovedAsync))
+            {
+                Calls.Add(((IReadOnlyCollection<(string From, string To)>)args![0]!).ToList());
+            }
+
+            var type = method?.ReturnType;
+
+            return type == typeof(Task) ? Task.CompletedTask
+                : type is { IsGenericType: true } && type.GetGenericTypeDefinition() == typeof(Task<>)
+                    ? typeof(Task).GetMethod(nameof(Task.FromResult))!.MakeGenericMethod(type.GetGenericArguments()[0]).Invoke(null, [null])
+                    : type is { IsValueType: true } && type != typeof(void) ? Activator.CreateInstance(type) : null;
+        }
+    }
+
+    [TestMethod]
     public async Task Undo_tidy_all_puts_every_file_back()
     {
         var root = Path.Combine(Folder, "Music");
