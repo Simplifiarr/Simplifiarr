@@ -12,6 +12,23 @@ public sealed record JellyfinItem(
     string SeriesId = "",
     string SeasonId = "");
 
+/// <summary>A music track in Jellyfin, with what playlist rules look at.</summary>
+public sealed record JellyfinTrack(
+    string Id,
+    string Path,
+    string Title,
+    string Artist,
+    string AlbumArtist,
+    string Album,
+    IReadOnlyList<string> Genres,
+    int? Year,
+    int? Disc,
+    int? Track,
+    DateTime Added);
+
+/// <summary>One entry of a Jellyfin playlist: the track, and the entry's own id (needed to take it out).</summary>
+public sealed record JellyfinPlaylistEntry(string ItemId, string EntryId);
+
 /// <summary>
 /// A film, show or collection in Jellyfin, as far as choosing its poster
 /// goes. The ids are the ones poster sites know the title by.
@@ -250,6 +267,29 @@ public interface IJellyfinClient
 
     /// <summary>The folders Jellyfin's libraries are made of.</summary>
     Task<IReadOnlyList<string>> GetLibraryFoldersAsync();
+
+    /// <summary>Every music track Jellyfin has, with its genres, year and album.</summary>
+    Task<IReadOnlyList<JellyfinTrack>> GetAudioTracksAsync() =>
+        Task.FromResult<IReadOnlyList<JellyfinTrack>>([]);
+
+    /// <summary>Makes an audio playlist owned by this user. Returns its id.</summary>
+    Task<string> CreatePlaylistAsync(string name, string userId, IReadOnlyCollection<string> itemIds) =>
+        throw new NotSupportedException();
+
+    /// <summary>What a playlist holds, in order; null when Jellyfin no longer has it.</summary>
+    Task<IReadOnlyList<JellyfinPlaylistEntry>?> GetPlaylistEntriesAsync(string playlistId, string userId) =>
+        Task.FromResult<IReadOnlyList<JellyfinPlaylistEntry>?>(null);
+
+    Task AddToPlaylistAsync(string playlistId, string userId, IReadOnlyCollection<string> itemIds) =>
+        Task.CompletedTask;
+
+    /// <summary>Takes entries out of a playlist, by their entry ids.</summary>
+    Task RemoveFromPlaylistAsync(string playlistId, IReadOnlyCollection<string> entryIds) =>
+        Task.CompletedTask;
+
+    /// <summary>Renames a playlist.</summary>
+    Task RenamePlaylistAsync(string playlistId, string name) =>
+        Task.CompletedTask;
 
     /// <summary>
     /// Every item of one type ("Movie"...) with the metadata the Metadata

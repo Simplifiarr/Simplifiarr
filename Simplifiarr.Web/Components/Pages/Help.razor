@@ -251,7 +251,9 @@
         new("covers", "images", "Pictures: Covers",
             "Finds covers for albums, books and audiobooks, and pictures for music artists: Audible for audiobooks, iTunes and Deezer for albums, Open Library for books, at the biggest size each has. Pick an artist or author to change any of their covers (and a music artist's own picture), or look at only the ones without a cover, where you can add every sure match at once. Each is saved in the title's own folder for Jellyfin to pick up, or given to Jellyfin when it can't be; a cover you choose for a title that has one replaces the old one. Artist pictures are given to Jellyfin, which keeps them itself."),
         new("collections", "collection", "Collections",
-            "Group anything in your libraries and send the group to Jellyfin as a collection. Sending again only changes what changed.")
+            "Group anything in your libraries and send the group to Jellyfin as a collection. Sending again only changes what changed."),
+        new("playlists", "music-note-list", "Playlists",
+            "Music playlists for one Jellyfin user. Rules pick the tracks (genres, artists, years, words like lofi or chill, newly added) and you add or take out tracks or whole albums by hand. A rules playlist can take in new music after each Scan, or be left as it is. Sending again only changes what changed; no file is touched.")
     ];
 
     private static readonly HelpPage[] AutomaticPages =

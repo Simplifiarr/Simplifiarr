@@ -1,0 +1,591 @@
+@page "/playlists"
+@rendermode InteractiveServer
+
+@using Simplifiarr.Core.Models
+@using Simplifiarr.Core.Services
+
+@inject IPlaylistService Service
+@inject ISettingsService SettingsService
+@implements IDisposable
+
+<PageTitle>Playlists - Simplifiarr</PageTitle>
+
+@if (_open is null)
+{
+    <PageHeader Title="Playlists"
+                Subtitle="Music playlists for Jellyfin: let rules pick the tracks (a genre, artists, years, words like lofi or chill), add or take out tracks by hand, or both. Rules playlists can take in new music after each Scan. A playlist is only a list: no files are copied, moved or changed." />
+
+    @if (!_jellyfinConfigured)
+    {
+        <div class="alert alert-warning">
+            Jellyfin isn't connected yet, so playlists can't be put together or sent.
+            <a href="settings">Add Jellyfin's address and API key in Settings</a>, under Connections.
+        </div>
+    }
+    else
+    {
+        <div class="panel p-3 mb-3">
+            <label class="form-label" for="playlist-user">Jellyfin user the playlists are for</label>
+            <div class="d-flex flex-wrap gap-2 align-items-center">
+                <select id="playlist-user" class="form-select form-select-sm w-16rem" value="@(Service.Store.UserId ?? string.Empty)" @onchange="PickUser">
+                    <option value="">Choose a user...</option>
+                    @foreach (var user in _users)
+                    {
+                        <option value="@user.Id">@user.Name</option>
+                    }
+                </select>
+                @if (_usersProblem is not null)
+                {
+                    <span class="cell-note status-warn">@_usersProblem</span>
+                }
+            </div>
+        </div>
+    }
+
+    @if (_message is not null)
+    {
+        <div class="alert alert-info">@_message</div>
+    }
+
+    <div class="toolbar">
+        <div class="toolbar-summary">
+            <strong>@Service.Store.Playlists.Count</strong> playlist(s)
+        </div>
+
+        <form class="toolbar-actions" @onsubmit="Create" @onsubmit:preventDefault="true">
+            <label class="visually-hidden" for="new-playlist-name">Name for a new playlist</label>
+            <input id="new-playlist-name"
+                   class="form-control form-control-sm w-16rem"
+                   placeholder="Name for a new playlist"
+                   @bind="_newName"
+                   @bind:event="oninput" />
+            <button type="submit" class="btn btn-primary btn-sm" disabled="@string.IsNullOrWhiteSpace(_newName)">Create</button>
+        </form>
+    </div>
+
+    @if (Service.Store.Playlists.Count == 0)
+    {
+        <EmptyState Icon="music-note-list" Text="No playlists yet. Type a name above and press Create." />
+    }
+    else
+    {
+        <div class="table-scroll">
+            <table class="table">
+                <thead>
+                    <tr>
+                        <th>Playlist</th>
+                        <th>Picked by</th>
+                        <th>In Jellyfin</th>
+                        <th>Actions</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var playlist in Service.Store.Playlists)
+                    {
+                        <tr @key="playlist.Id">
+                            <td>
+                                <div class="file-name">@playlist.Name</div>
+                                @if (playlist.LastProblem is { } problem)
+                                {
+                                    <div class="cell-note status-warn">@problem</div>
+                                }
+                            </td>
+                            <td>
+                                @PickedBy(playlist)
+                                @if (playlist.UseRules)
+                                {
+                                    <div class="cell-note">@(playlist.KeepUpdated ? "Updated after each Scan" : "Not updated by itself")</div>
+                                }
+                            </td>
+                            <td>
+                                @if (playlist.LastSentUtc is { } sent)
+                                {
+                                    <span class="status-ok">Sent</span>
+                                    <div class="cell-note">@playlist.LastSentCount.ToString("N0") track(s), @sent.ToLocalTime().ToString("g")</div>
+                                }
+                                else
+                                {
+                                    <span class="status-muted">Not sent yet</span>
+                                }
+                            </td>
+                            <td>
+                                <div class="cell-actions">
+                                    <button type="button" class="btn btn-secondary btn-sm" @onclick="() => OpenAsync(playlist)">Open</button>
+                                </div>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+}
+else
+{
+    <PageHeader Title="@_open.Name" Subtitle="@(_tracks is null ? (_problem is null ? "Reading your music from Jellyfin..." : null) : $"{_picked.Count:N0} track(s)")">
+        <button type="button" class="btn btn-secondary" disabled="@_busy" @onclick="Close">Back</button>
+        <button type="button"
+                class="btn btn-primary"
+                disabled="@(_busy || Service.Store.UserId is null || _picked.Count == 0)"
+                title="@(Service.Store.UserId is null ? "Choose the Jellyfin user on the Playlists page first" : null)"
+                @onclick="SendAsync">
+            <i class="bi bi-send" aria-hidden="true"></i> @(_busy ? "Sending..." : _open.JellyfinPlaylistId is null ? "Send to Jellyfin" : "Send again")
+        </button>
+        <MoreMenu Title="More for this playlist" ButtonClass="btn-secondary">
+            <button type="button" class="btn btn-link btn-sm text-danger" @onclick="() => _confirmDelete = true">
+                <i class="bi bi-trash" aria-hidden="true"></i> Delete...
+            </button>
+        </MoreMenu>
+    </PageHeader>
+
+    @if (_confirmDelete)
+    {
+        <div class="alert alert-warning d-flex flex-wrap gap-2 align-items-center">
+            <span>Delete @_open.Name here? @(_open.JellyfinPlaylistId is null ? null : "Jellyfin's copy stays; delete it there if you don't want it.")</span>
+            <button type="button" class="btn btn-danger btn-sm" @onclick="Delete">Yes, delete</button>
+            <button type="button" class="btn btn-secondary btn-sm" @onclick="() => _confirmDelete = false">Cancel</button>
+        </div>
+    }
+
+    @if (_message is not null)
+    {
+        <div class="alert alert-info">@_message</div>
+    }
+
+    <section class="section">
+        <div class="panel p-3">
+            <div class="row g-2">
+                <div class="col-12 col-md-6">
+                    <label class="form-label" for="playlist-name">Name</label>
+                    <input id="playlist-name" class="form-control form-control-sm" value="@_open.Name" @onchange="e => { var name = e.Value?.ToString()?.Trim(); if (!string.IsNullOrEmpty(name)) { _open.Name = name; Save(); } }" />
+                </div>
+            </div>
+
+            <div class="form-check form-switch mt-3">
+                <input id="use-rules" class="form-check-input" type="checkbox" checked="@_open.UseRules" @onchange="e => { _open.UseRules = e.Value is true; Changed(); }" />
+                <label class="form-check-label" for="use-rules">Let rules pick tracks</label>
+            </div>
+
+            @if (_open.UseRules)
+            {
+                <div class="row g-2 mt-1">
+                    @ListField("Genres (any of)", "rule-genres", "lofi, ambient", _open.Rules.Genres, "playlist-genres")
+                    @ListField("Artists (any of)", "rule-artists", "Low Tide, Gulls", _open.Rules.Artists, "playlist-artists")
+                    @ListField("Words, any of (in the title, album, artist, genre or folder)", "rule-words", "chill, rain", _open.Rules.Words, null)
+                    @ListField("Leave out tracks with these words", "rule-not-words", "live, remix", _open.Rules.NotWords, null)
+
+                    <div class="col-6 col-md-3">
+                        <label class="form-label cell-note mb-1" for="rule-year-from">Year from</label>
+                        <input id="rule-year-from" class="form-control form-control-sm" type="number" value="@_open.Rules.YearFrom" @onchange="e => { _open.Rules.YearFrom = Number(e.Value); Changed(); }" />
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <label class="form-label cell-note mb-1" for="rule-year-to">Year to</label>
+                        <input id="rule-year-to" class="form-control form-control-sm" type="number" value="@_open.Rules.YearTo" @onchange="e => { _open.Rules.YearTo = Number(e.Value); Changed(); }" />
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <label class="form-label cell-note mb-1" for="rule-days">Added in the last ... days</label>
+                        <input id="rule-days" class="form-control form-control-sm" type="number" min="1" value="@_open.Rules.AddedWithinDays" @onchange="e => { _open.Rules.AddedWithinDays = Number(e.Value); Changed(); }" />
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <label class="form-label cell-note mb-1" for="rule-max">At most ... tracks</label>
+                        <input id="rule-max" class="form-control form-control-sm" type="number" min="1" value="@_open.Rules.MaxTracks" @onchange="e => { _open.Rules.MaxTracks = Number(e.Value); Changed(); }" />
+                    </div>
+                    <div class="col-12 col-md-6">
+                        <label class="form-label cell-note mb-1" for="rule-order">Order</label>
+                        <select id="rule-order" class="form-select form-select-sm" value="@_open.Rules.Order" @onchange="e => { _open.Rules.Order = Enum.Parse<PlaylistOrder>(e.Value?.ToString() ?? nameof(PlaylistOrder.ByAlbum)); Changed(); }">
+                            <option value="@PlaylistOrder.ByAlbum">By artist and album</option>
+                            <option value="@PlaylistOrder.Shuffle">Shuffled</option>
+                            <option value="@PlaylistOrder.NewestFirst">Newest in the library first</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="form-check mt-3">
+                    <input id="keep-updated" class="form-check-input" type="checkbox" checked="@_open.KeepUpdated" @onchange="e => { _open.KeepUpdated = e.Value is true; Save(); }" />
+                    <label class="form-check-label" for="keep-updated">Keep it up to date after each Scan</label>
+                    <div class="cell-note">New music the rules match joins it, and tracks that no longer match leave. Only once it has been sent to Jellyfin.</div>
+                </div>
+
+                @if (_open.Rules.IsEmpty)
+                {
+                    <div class="cell-note status-warn mt-2">Fill in at least one rule (a genre, an artist, a word, a year or days) for the rules to pick anything.</div>
+                }
+
+                <datalist id="playlist-genres">
+                    @foreach (var genre in _genres)
+                    {
+                        <option value="@genre"></option>
+                    }
+                </datalist>
+                <datalist id="playlist-artists">
+                    @foreach (var artist in _artists)
+                    {
+                        <option value="@artist"></option>
+                    }
+                </datalist>
+            }
+        </div>
+    </section>
+
+    <section class="section">
+        <h2 class="section-title">Add by hand</h2>
+        <div class="panel p-3">
+            <label class="form-label" for="track-search">Track, album or artist</label>
+            <input id="track-search" class="form-control" type="search" autocomplete="off" placeholder="Type part of a name..." value="@_query" @oninput="Search" />
+
+            @if (_found.Count > 0)
+            {
+                <ul class="list-group mt-2">
+                    @foreach (var album in _found.GroupBy(track => (track.AlbumArtist, track.Album)).Take(8))
+                    {
+                        <li class="list-group-item">
+                            <div class="d-flex flex-wrap gap-2 align-items-center">
+                                <strong>@(album.Key.Album.Length > 0 ? album.Key.Album : "No album")</strong>
+                                <span class="cell-note">@album.Key.AlbumArtist</span>
+                                <button type="button" class="btn btn-link btn-sm ms-auto" @onclick="() => AddAll(album)">Add the album (@album.Count())</button>
+                            </div>
+                            @foreach (var track in album.Take(12))
+                            {
+                                var inIt = _pickedIds.Contains(track.Id);
+
+                                <div class="d-flex gap-2 align-items-center cell-note" @key="track.Id">
+                                    <span class="text-truncate">@track.Title · @track.Artist</span>
+                                    <button type="button" class="btn btn-link btn-sm ms-auto" disabled="@inIt" @onclick="() => AddAll([track])">@(inIt ? "In it" : "Add")</button>
+                                </div>
+                            }
+                        </li>
+                    }
+                </ul>
+            }
+            else if (_query.Trim().Length >= 2 && _tracks is not null)
+            {
+                <div class="cell-note mt-2">No track, album or artist has that in its name.</div>
+            }
+        </div>
+    </section>
+
+    <section class="section">
+        <h2 class="section-title">In it</h2>
+
+        @if (_problem is not null)
+        {
+            <div class="alert alert-warning">@_problem</div>
+        }
+        else if (_tracks is null)
+        {
+            <div class="cell-note"><span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span> Reading your music from Jellyfin...</div>
+        }
+        else if (_picked.Count == 0)
+        {
+            <EmptyState Icon="music-note-list" Text="Nothing yet. Fill in a rule or add tracks by hand." />
+        }
+        else
+        {
+            <div class="table-scroll">
+                <table class="table">
+                    <thead>
+                        <tr>
+                            <th>Track</th>
+                            <th>Album</th>
+                            <th></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var track in _picked.Take(_shown))
+                        {
+                            <tr @key="track.Id">
+                                <td>
+                                    <div class="file-name">@track.Title</div>
+                                    <div class="cell-note">@track.Artist@(_byHand.Contains(track.Id) ? " · added by hand" : null)</div>
+                                </td>
+                                <td class="cell-note">@track.Album @(track.Year is { } year ? $"({year})" : null)</td>
+                                <td>
+                                    <button type="button" class="btn btn-link btn-sm" title="Take it out of this playlist" @onclick="() => TakeOut(track)">Take out</button>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            @if (_picked.Count > _shown)
+            {
+                <button type="button" class="btn btn-secondary btn-sm mt-2" @onclick="() => _shown += 200">Show 200 more (@(_picked.Count - _shown) left)</button>
+            }
+        }
+
+        @if (_open.Removed.Count > 0)
+        {
+            <details class="mt-3">
+                <summary class="cell-note">Taken out by hand (@_open.Removed.Count)</summary>
+                <ul class="metadata-locked mt-2">
+                    @foreach (var entry in _open.Removed.ToList())
+                    {
+                        <li>
+                            <span>@entry.Title</span> <span class="cell-note">· @entry.Artist</span>
+                            <button type="button" class="btn btn-link btn-sm" @onclick="() => PutBack(entry)">Put back</button>
+                        </li>
+                    }
+                </ul>
+            </details>
+        }
+    </section>
+}
+
+@code
+{
+    private bool _jellyfinConfigured;
+    private IReadOnlyList<(string Id, string Name)> _users = [];
+    private string? _usersProblem;
+    private string _newName = string.Empty;
+    private string? _message;
+    private MusicPlaylist? _open;
+    private IReadOnlyList<JellyfinTrack>? _tracks;
+    private List<JellyfinTrack> _picked = [];
+    private HashSet<string> _pickedIds = [];
+    private HashSet<string> _byHand = [];
+    private List<string> _genres = [];
+    private List<string> _artists = [];
+    private List<JellyfinTrack> _found = [];
+    private string _query = string.Empty;
+    private string? _problem;
+    private bool _busy;
+    private bool _confirmDelete;
+    private int _shown = 200;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Service.Changed += OnChanged;
+
+        var settings = await SettingsService.GetSettingsAsync();
+        _jellyfinConfigured = !string.IsNullOrWhiteSpace(settings.JellyfinUrl) && !string.IsNullOrWhiteSpace(settings.JellyfinApiKey);
+
+        if (_jellyfinConfigured)
+        {
+            try
+            {
+                _users = await Service.GetUsersAsync();
+            }
+            catch (InvalidOperationException exception)
+            {
+                _usersProblem = exception.Message;
+            }
+        }
+    }
+
+    private RenderFragment ListField(string label, string id, string placeholder, List<string> values, string? list) => __builder =>
+    {
+        <div class="col-12 col-md-6">
+            <label class="form-label cell-note mb-1" for="@id">@label</label>
+            <input id="@id"
+                   class="form-control form-control-sm"
+                   list="@list"
+                   placeholder="@placeholder"
+                   value="@string.Join(", ", values)"
+                   @onchange="e => { values.Clear(); values.AddRange(Split(e.Value?.ToString())); Changed(); }" />
+        </div>
+    };
+
+    private static IEnumerable<string> Split(string? text) =>
+        (text ?? string.Empty).Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Distinct(StringComparer.OrdinalIgnoreCase);
+
+    private static int? Number(object? value) => int.TryParse(value?.ToString(), out var number) && number > 0 ? number : null;
+
+    private static string PickedBy(MusicPlaylist playlist) =>
+        (playlist.UseRules, playlist.Added.Count) switch
+        {
+            (true, 0) => "Rules",
+            (true, var added) => $"Rules, and {added} by hand",
+            (false, var added) => $"{added} track(s) by hand"
+        };
+
+    private void PickUser(ChangeEventArgs e)
+    {
+        var id = e.Value?.ToString();
+        Service.SetUser(id, _users.FirstOrDefault(user => user.Id == id).Name);
+    }
+
+    private async Task Create()
+    {
+        if (string.IsNullOrWhiteSpace(_newName))
+        {
+            return;
+        }
+
+        var playlist = Service.Create(_newName);
+        _newName = string.Empty;
+        await OpenAsync(playlist);
+    }
+
+    private async Task OpenAsync(MusicPlaylist playlist)
+    {
+        _open = playlist;
+        _message = null;
+        _problem = null;
+        _confirmDelete = false;
+        _query = string.Empty;
+        _found = [];
+        _shown = 200;
+        _tracks = null;
+        StateHasChanged();
+
+        try
+        {
+            _tracks = await Service.GetTracksAsync();
+            _genres = _tracks.SelectMany(track => track.Genres).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToList();
+            _artists = _tracks.Select(track => track.AlbumArtist.Length > 0 ? track.AlbumArtist : track.Artist).Where(name => name.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToList();
+            Refresh();
+        }
+        catch (InvalidOperationException exception)
+        {
+            _problem = $"Jellyfin's music couldn't be read: {exception.Message.TrimEnd('.')}.";
+        }
+    }
+
+    private void Close()
+    {
+        _open = null;
+        _message = null;
+    }
+
+    /// <summary>Works out what's in it again, from the music already read.</summary>
+    private void Refresh()
+    {
+        if (_open is null || _tracks is null)
+        {
+            return;
+        }
+
+        _picked = PlaylistService.Pick(_open, _tracks, DateTime.UtcNow);
+        _pickedIds = _picked.Select(track => track.Id).ToHashSet(StringComparer.Ordinal);
+        _byHand = _open.Added.Select(entry => PlaylistService.Find(entry, _tracks)).OfType<JellyfinTrack>().Select(track => track.Id).ToHashSet(StringComparer.Ordinal);
+    }
+
+    private void Changed()
+    {
+        Save();
+        Refresh();
+    }
+
+    private void Save()
+    {
+        if (_open is not null)
+        {
+            Service.Save(_open);
+        }
+    }
+
+    private void Search(ChangeEventArgs e)
+    {
+        _query = e.Value?.ToString() ?? string.Empty;
+        var words = _query.Trim();
+
+        _found =
+            words.Length < 2 || _tracks is null
+                ? []
+                : _tracks
+                    .Where(track => track.Title.Contains(words, StringComparison.OrdinalIgnoreCase) ||
+                                    track.Album.Contains(words, StringComparison.OrdinalIgnoreCase) ||
+                                    track.Artist.Contains(words, StringComparison.OrdinalIgnoreCase) ||
+                                    track.AlbumArtist.Contains(words, StringComparison.OrdinalIgnoreCase))
+                    .OrderBy(track => track.AlbumArtist, StringComparer.OrdinalIgnoreCase)
+                    .ThenBy(track => track.Album, StringComparer.OrdinalIgnoreCase)
+                    .ThenBy(track => track.Disc ?? 1)
+                    .ThenBy(track => track.Track ?? 0)
+                    .Take(200)
+                    .ToList();
+    }
+
+    private void AddAll(IEnumerable<JellyfinTrack> tracks)
+    {
+        if (_open is null)
+        {
+            return;
+        }
+
+        foreach (var track in tracks)
+        {
+            // Taken out before? Then it's back in; otherwise it's added by hand.
+            var removed = _open.Removed.RemoveAll(entry => PlaylistService.Find(entry, [track]) is not null) > 0;
+
+            if (!_pickedIds.Contains(track.Id) && !(removed && WouldRulesPick(track)))
+            {
+                _open.Added.Add(PlaylistService.RefOf(track));
+            }
+
+            _pickedIds.Add(track.Id);
+        }
+
+        Changed();
+    }
+
+    private bool WouldRulesPick(JellyfinTrack track) =>
+        _open is { UseRules: true } open && !open.Rules.IsEmpty && PlaylistService.Matches(open.Rules, track, DateTime.UtcNow);
+
+    private void TakeOut(JellyfinTrack track)
+    {
+        if (_open is null)
+        {
+            return;
+        }
+
+        var wasAdded = _open.Added.RemoveAll(entry => _tracks is not null && PlaylistService.Find(entry, _tracks)?.Id == track.Id) > 0;
+
+        // A track the rules pick stays out only if it's remembered as taken out.
+        if (WouldRulesPick(track) || !wasAdded)
+        {
+            _open.Removed.Add(PlaylistService.RefOf(track));
+        }
+
+        Changed();
+    }
+
+    private void PutBack(PlaylistTrackRef entry)
+    {
+        if (_open is null)
+        {
+            return;
+        }
+
+        _open.Removed.Remove(entry);
+        Changed();
+    }
+
+    private async Task SendAsync()
+    {
+        if (_open is null)
+        {
+            return;
+        }
+
+        _busy = true;
+        Save();
+
+        try
+        {
+            _message = await Service.SendAsync(_open.Id);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void Delete()
+    {
+        if (_open is null)
+        {
+            return;
+        }
+
+        var name = _open.Name;
+        var inJellyfin = _open.JellyfinPlaylistId is not null;
+        Service.Delete(_open.Id);
+        _open = null;
+        _confirmDelete = false;
+        _message = $"Deleted {name} here." + (inJellyfin ? " Jellyfin's copy is still there." : null);
+    }
+
+    private void OnChanged() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose() => Service.Changed -= OnChanged;
+}

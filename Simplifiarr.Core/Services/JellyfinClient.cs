@@ -757,6 +757,168 @@ public class JellyfinClient : IJellyfinClient
             await SendRawAsync(HttpMethod.Post, "/Library/Media/Updated", content);
     }
 
+    // ----------------------------------------------------------- Playlists
+
+    public async Task<IReadOnlyList<JellyfinTrack>> GetAudioTracksAsync()
+    {
+        var tracks = new List<JellyfinTrack>();
+
+        for (var start = 0; ; start += PageSize)
+        {
+            using var document =
+                await SendAsync(
+                    HttpMethod.Get,
+                    "/Items?Recursive=true&IncludeItemTypes=Audio&Fields=Path,Genres,ProductionYear,DateCreated" +
+                    $"&EnableImages=false&EnableTotalRecordCount=false&StartIndex={start}&Limit={PageSize}");
+
+            if (document is null ||
+                !document.RootElement.TryGetProperty("Items", out var array) ||
+                array.ValueKind != JsonValueKind.Array)
+            {
+                return tracks;
+            }
+
+            var count = 0;
+
+            foreach (var element in array.EnumerateArray())
+            {
+                count++;
+                var id = Text(element, "Id");
+
+                if (id.Length == 0)
+                {
+                    continue;
+                }
+
+                var artists = Strings(element, "Artists");
+
+                tracks.Add(
+                    new JellyfinTrack(
+                        id,
+                        Text(element, "Path"),
+                        Text(element, "Name"),
+                        artists.Count > 0 ? string.Join(", ", artists) : Text(element, "AlbumArtist"),
+                        Text(element, "AlbumArtist"),
+                        Text(element, "Album"),
+                        Strings(element, "Genres"),
+                        WholeNumber(element, "ProductionYear"),
+                        WholeNumber(element, "ParentIndexNumber"),
+                        WholeNumber(element, "IndexNumber"),
+                        element.TryGetProperty("DateCreated", out var created) && created.ValueKind == JsonValueKind.String &&
+                        DateTime.TryParse(created.GetString(), null, System.Globalization.DateTimeStyles.RoundtripKind, out var when)
+                            ? when.ToUniversalTime()
+                            : DateTime.MinValue));
+            }
+
+            if (count < PageSize)
+            {
+                return tracks;
+            }
+        }
+    }
+
+    public async Task<string> CreatePlaylistAsync(string name, string userId, IReadOnlyCollection<string> itemIds)
+    {
+        // Made with its first few tracks; the rest are added afterwards so no request gets too big.
+        var body =
+            JsonSerializer.Serialize(new Dictionary<string, object>
+            {
+                ["Name"] = name,
+                ["Ids"] = itemIds.Take(IdsPerRequest).ToArray(),
+                ["UserId"] = userId,
+                ["MediaType"] = "Audio"
+            });
+
+        using var content = new StringContent(body, System.Text.Encoding.UTF8, "application/json");
+        using var response = await SendRawAsync(HttpMethod.Post, "/Playlists", content);
+        using var document = JsonDocument.Parse(await response!.Content.ReadAsStringAsync());
+
+        var id = Text(document.RootElement, "Id");
+
+        if (id.Length == 0)
+        {
+            throw new InvalidOperationException("Jellyfin accepted the request but didn't say which playlist it made.");
+        }
+
+        await AddToPlaylistAsync(id, userId, itemIds.Skip(IdsPerRequest).ToList());
+
+        return id;
+    }
+
+    public async Task<IReadOnlyList<JellyfinPlaylistEntry>?> GetPlaylistEntriesAsync(string playlistId, string userId)
+    {
+        using var response =
+            await SendRawAsync(
+                HttpMethod.Get,
+                $"/Playlists/{Uri.EscapeDataString(playlistId)}/Items?userId={Uri.EscapeDataString(userId)}&EnableImages=false",
+                null,
+                notFoundIsFine: true);
+
+        if (response is null)
+        {
+            return null;
+        }
+
+        var body = await response.Content.ReadAsStringAsync();
+
+        if (string.IsNullOrWhiteSpace(body))
+        {
+            return [];
+        }
+
+        using var document = JsonDocument.Parse(body);
+
+        if (!document.RootElement.TryGetProperty("Items", out var array) || array.ValueKind != JsonValueKind.Array)
+        {
+            return [];
+        }
+
+        return array.EnumerateArray()
+            .Select(element => new JellyfinPlaylistEntry(Text(element, "Id"), Text(element, "PlaylistItemId")))
+            .Where(entry => entry.ItemId.Length > 0)
+            .ToList();
+    }
+
+    public async Task AddToPlaylistAsync(string playlistId, string userId, IReadOnlyCollection<string> itemIds)
+    {
+        foreach (var batch in itemIds.Chunk(IdsPerRequest))
+        {
+            using var _ =
+                await SendRawAsync(
+                    HttpMethod.Post,
+                    $"/Playlists/{Uri.EscapeDataString(playlistId)}/Items?ids={string.Join(',', batch)}&userId={Uri.EscapeDataString(userId)}",
+                    null);
+        }
+    }
+
+    public async Task RemoveFromPlaylistAsync(string playlistId, IReadOnlyCollection<string> entryIds)
+    {
+        foreach (var batch in entryIds.Where(entry => entry.Length > 0).Chunk(IdsPerRequest))
+        {
+            using var _ =
+                await SendRawAsync(
+                    HttpMethod.Delete,
+                    $"/Playlists/{Uri.EscapeDataString(playlistId)}/Items?entryIds={string.Join(',', batch)}",
+                    null);
+        }
+    }
+
+    public async Task RenamePlaylistAsync(string playlistId, string name)
+    {
+        var body = JsonSerializer.Serialize(new Dictionary<string, object> { ["Name"] = name });
+
+        using var content = new StringContent(body, System.Text.Encoding.UTF8, "application/json");
+        using var _ = await SendRawAsync(HttpMethod.Post, $"/Playlists/{Uri.EscapeDataString(playlistId)}", content);
+    }
+
+    private static IReadOnlyList<string> Strings(JsonElement element, string property) =>
+        element.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.Array
+            ? value.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.String).Select(item => item.GetString()!).Where(text => text.Length > 0).ToList()
+            : [];
+
+    private static int? WholeNumber(JsonElement element, string property) =>
+        element.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number) ? number : null;
+
     public async Task<IReadOnlyList<string>> GetLibraryFoldersAsync()
     {
         using var document =

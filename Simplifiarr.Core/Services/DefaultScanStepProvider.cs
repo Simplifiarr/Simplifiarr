@@ -29,7 +29,8 @@ public class DefaultScanStepProvider
         ISizeReductionDownloadService sizeReductionDownloads,
         IRollingShowService rollingShows,
         IRollingMovieService rollingMovies,
-        IDownloadsDriveCheck downloadsDrive)
+        IDownloadsDriveCheck downloadsDrive,
+        IPlaylistService? playlists = null)
     {
         var steps = new List<ScanStep>
         {
@@ -119,6 +120,12 @@ public class DefaultScanStepProvider
                 "Applying Rolling Movies rules",
                 rollingMovies.RunAsync)
         ];
+
+        // Rules playlists that keep themselves up to date take in new music.
+        if (playlists is not null)
+        {
+            _finishing = [.. _finishing, new FinishingStep("Updating music playlists", playlists.RefreshAllAsync)];
+        }
     }
 
     public IReadOnlyList<ScanStep> GetSteps() => _steps;

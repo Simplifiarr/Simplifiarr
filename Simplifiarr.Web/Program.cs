@@ -80,6 +80,7 @@ builder.Services.AddSingleton<IDuplicateAssetAnalysisService, DuplicateAssetAnal
 builder.Services.AddSingleton<IArrEnrichmentService, ArrEnrichmentService>();
 builder.Services.AddSingleton<ICollectionService, CollectionService>();
 builder.Services.AddSingleton<ICollectionBuilderService, CollectionBuilderService>();
+builder.Services.AddSingleton<IPlaylistService>(services => new PlaylistService(services.GetRequiredService<IJellyfinClient>()));
 builder.Services.AddSingleton<IJunkFileScannerService, JunkFileScannerService>();
 builder.Services.AddSingleton<IDownloadCleanupService, DownloadCleanupService>();
 builder.Services.AddHttpClient<IStackSetupService, StackSetupService>();
