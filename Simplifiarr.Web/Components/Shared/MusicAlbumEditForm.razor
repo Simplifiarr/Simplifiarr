@@ -315,7 +315,7 @@
             _problems = (await Editor.SaveAsync(Folder, edited)).ToList();
             _ok = _problems.Count == 0;
             _message = _ok
-                ? $"Saved {edited.Count} track{(edited.Count == 1 ? "" : "s")}. Undo it under Recent saves on Edit an Album."
+                ? $"Saved {edited.Count} track{(edited.Count == 1 ? "" : "s")}. Undo it under Recent saves on Edit Details, Music."
                 : "Some tracks weren't saved:";
 
             // What's in the files now, then looked up again by it.

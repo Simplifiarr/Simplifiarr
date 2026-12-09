@@ -12,7 +12,7 @@
 <PageTabs Group="PageTabs.Metadata" Label="Metadata" />
 
 <PageHeader Title="Edit details"
-            Subtitle="Find a show, film or book and change any of its details by hand, or an episode's. Saving writes them like Metadata does (with an undo there) and looks it up again, so an id, year or author typed in leads to the right match." />
+            Subtitle="Find a show, film, book or album and change any of its details by hand, or an episode's or track's. Saving writes them like Metadata does (with an undo there) and looks it up again, so an id, year or author typed in leads to the right match." />
 
 <div class="app-tabs" role="tablist" aria-label="Media type">
     @foreach (var (kind, label) in Tabs)
@@ -25,9 +25,14 @@
             @label
         </button>
     }
-    <a class="app-tab text-decoration-none" href="music-editor" title="Albums are changed on Edit an Album">Music</a>
 </div>
 
+@if (_kind == MetadataKind.Music)
+{
+    <MusicAlbumEditor />
+}
+else
+{
 <section class="section">
     <div class="panel p-3">
         <div class="d-flex flex-wrap gap-2 align-items-end">
@@ -141,6 +146,7 @@
         }
     </section>
 }
+}
 
 @code
 {
@@ -148,7 +154,8 @@
     [
         (MetadataKind.Tv, "TV"),
         (MetadataKind.Movies, "Movies"),
-        (MetadataKind.Books, "Books")
+        (MetadataKind.Books, "Books"),
+        (MetadataKind.Music, "Music")
     ];
 
     [SupplyParameterFromQuery(Name = "tab")]
@@ -181,6 +188,7 @@
         {
             "movies" => MetadataKind.Movies,
             "books" => MetadataKind.Books,
+            "music" => MetadataKind.Music,
             _ => MetadataKind.Tv
         };
     }
@@ -199,7 +207,7 @@
         _problem = null;
         Navigation.NavigateTo($"metadata-editor?tab={kind.ToString().ToLowerInvariant()}", replace: true);
 
-        if (_query.Trim().Length >= 2)
+        if (kind != MetadataKind.Music && _query.Trim().Length >= 2)
         {
             _ = InvokeAsync(() => FindAsync(fresh: false));
         }
