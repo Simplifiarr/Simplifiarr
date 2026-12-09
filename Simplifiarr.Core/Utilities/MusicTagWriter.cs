@@ -134,6 +134,13 @@ public static class MusicTagWriter
                 return $"ffmpeg couldn't write it: {(await errors).Split('\n').FirstOrDefault()?.Trim()}";
             }
 
+            // ffmpeg writes several genres as one ("Emo; Pop Punk"); Jellyfin needs them apart.
+            if ((only is null ? tags.Genre is not null : only.Value.HasFlag(MusicTagParts.Genre)) &&
+                MusicGenreSplitter.Split(tags.Genre) is { Count: > 1 } genres)
+            {
+                MusicGenreSplitter.TryApply(partial, extension, genres);
+            }
+
             // The new file must be about the same size: only the tags changed.
             var before = new FileInfo(path).Length;
             var after = new FileInfo(partial).Length;

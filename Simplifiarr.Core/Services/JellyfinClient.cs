@@ -800,7 +800,7 @@ public class JellyfinClient : IJellyfinClient
                         artists.Count > 0 ? string.Join(", ", artists) : Text(element, "AlbumArtist"),
                         Text(element, "AlbumArtist"),
                         Text(element, "Album"),
-                        Strings(element, "Genres"),
+                        Genres(Strings(element, "Genres")),
                         WholeNumber(element, "ProductionYear"),
                         WholeNumber(element, "ParentIndexNumber"),
                         WholeNumber(element, "IndexNumber"),
@@ -932,6 +932,16 @@ public class JellyfinClient : IJellyfinClient
         using var content = new StringContent(body, System.Text.Encoding.UTF8, "application/json");
         using var _ = await SendRawAsync(HttpMethod.Post, $"/Playlists/{Uri.EscapeDataString(playlistId)}", content);
     }
+
+    /// <summary>
+    /// One genre each: a tag that holds several ("Ambient; Lofi", as the
+    /// Metadata Fixer writes them) reaches Jellyfin as one long genre.
+    /// </summary>
+    public static IReadOnlyList<string> Genres(IEnumerable<string> genres) =>
+        genres
+            .SelectMany(genre => genre.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
 
     private static IReadOnlyList<string> Strings(JsonElement element, string property) =>
         element.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.Array

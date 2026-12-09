@@ -197,6 +197,19 @@ public class PlaylistTests : TempFolderTest
         CollectionAssert.AreEquivalent(new[] { "4", "3" }, fake.Entries.Select(entry => entry.ItemId).ToList());
     }
 
+    [TestMethod]
+    public void Several_genres_in_one_tag_are_one_genre_each()
+    {
+        CollectionAssert.AreEqual(
+            new[] { "Alternative Metal", "Nu Metal", "ambient" },
+            JellyfinClient.Genres(["Alternative Metal; Nu Metal", "ambient;", "nu metal", "Ambient"]).ToList());
+
+        File.WriteAllText(Path.Combine(Folder, "playlists.json"), """{"Playlists":[{"Name":"Calm","UseRules":true,"Rules":{"Genres":["Lofi; Ambient","lofi"]}}]}""");
+        var service = new PlaylistService(FakeJellyfin.Create(), Path.Combine(Folder, "playlists.json"));
+
+        CollectionAssert.AreEqual(new[] { "Lofi", "Ambient" }, service.Store.Playlists[0].Rules.Genres);
+    }
+
     /// <summary>A Jellyfin with the made-up library above and one playlist.</summary>
     public class FakeJellyfin : DispatchProxy
     {

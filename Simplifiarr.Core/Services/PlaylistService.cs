@@ -60,6 +60,17 @@ public sealed class PlaylistService : IPlaylistService
         _jellyfin = jellyfin;
         File = file ?? AppPaths.DataFile("playlists.json");
         Store = JsonFileStore.Load<PlaylistStore>(File) ?? new PlaylistStore();
+
+        // Genres picked while several were read as one ("Ambient; Lofi") become one each.
+        foreach (var playlist in Store.Playlists)
+        {
+            var genres = JellyfinClient.Genres(playlist.Rules.Genres);
+
+            if (!genres.SequenceEqual(playlist.Rules.Genres))
+            {
+                playlist.Rules.Genres = [.. genres];
+            }
+        }
     }
 
     public string File { get; }
