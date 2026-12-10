@@ -45,6 +45,12 @@ public interface IPlaylistService
 
     /// <summary>Sends again every rules playlist that keeps itself up to date and has been sent before.</summary>
     Task RefreshAllAsync();
+
+    /// <summary>Turns the nightly update on or off and sets its time ("HH:mm").</summary>
+    void SetNightly(bool on, string time);
+
+    /// <summary>Runs the nightly update when its time has come. Returns whether it ran.</summary>
+    Task<bool> RunNightlyIfDueAsync(DateTime nowLocal);
 }
 
 public sealed class PlaylistService : IPlaylistService
@@ -254,6 +260,59 @@ public sealed class PlaylistService : IPlaylistService
             _sending.Release();
         }
     }
+
+    public void SetNightly(bool on, string time)
+    {
+        lock (_sync)
+        {
+            // Counted from now, so switching it on doesn't run it straight away.
+            if (on && !Store.UpdateNightly)
+            {
+                Store.LastNightlyLocal = DateTime.Now;
+            }
+
+            Store.UpdateNightly = on;
+
+            if (AutoScanSchedule.ParseTime(time) is { } parsed)
+            {
+                Store.NightlyTime = $"{parsed.Hours:00}:{parsed.Minutes:00}";
+            }
+
+            Persist();
+        }
+    }
+
+    public async Task<bool> RunNightlyIfDueAsync(DateTime nowLocal)
+    {
+        if (!NightlyDue(Store, nowLocal))
+        {
+            return false;
+        }
+
+        // Marked first, so a run that fails isn't tried again every minute.
+        lock (_sync)
+        {
+            Store.LastNightlyLocal = nowLocal;
+            Persist();
+        }
+
+        AppLog.Info("Playlists: nightly update started.");
+
+        await RefreshAllAsync();
+
+        return true;
+    }
+
+    /// <summary>
+    /// Whether the nightly update should run now: on, and the set time has
+    /// passed since it last ran (or since it was switched on). Missed while
+    /// the computer was off, it runs when it's back.
+    /// </summary>
+    public static bool NightlyDue(PlaylistStore store, DateTime nowLocal) =>
+        store.UpdateNightly &&
+        store.LastNightlyLocal is not null &&
+        AutoScanSchedule.NextRunLocal(AutoScanMode.Daily, 24, store.NightlyTime, store.LastNightlyLocal, nowLocal) is { } next &&
+        next <= nowLocal;
 
     private async Task<string> SendOneAsync(Guid id, bool fresh)
     {

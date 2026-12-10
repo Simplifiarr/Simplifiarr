@@ -102,5 +102,18 @@ public sealed class PlaylistStore
 
     public string? UserName { get; set; }
 
+    /// <summary>
+    /// Sends the rules playlists that keep themselves up to date again every
+    /// night at <see cref="NightlyTime"/>, without a Scan, so music added
+    /// during the day joins them.
+    /// </summary>
+    public bool UpdateNightly { get; set; }
+
+    /// <summary>Local time, "HH:mm".</summary>
+    public string NightlyTime { get; set; } = "04:00";
+
+    /// <summary>When the nightly update last ran, local time.</summary>
+    public DateTime? LastNightlyLocal { get; set; }
+
     public List<MusicPlaylist> Playlists { get; set; } = [];
 }

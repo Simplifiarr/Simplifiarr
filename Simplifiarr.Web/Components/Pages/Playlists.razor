@@ -13,7 +13,7 @@
 @if (_open is null)
 {
     <PageHeader Title="Playlists"
-                Subtitle="Music playlists for Jellyfin: let rules pick the tracks (a genre, artists, years, words like lofi or chill), add or take out tracks by hand, or both. Rules playlists can take in new music after each Scan. A playlist is only a list: no files are copied, moved or changed." />
+                Subtitle="Music playlists for Jellyfin: let rules pick the tracks (a genre, artists, years, words like lofi or chill), add or take out tracks by hand, or both. Rules playlists can take in new music after each Scan or every night. A playlist is only a list: no files are copied, moved or changed." />
 
     @if (!_jellyfinConfigured)
     {
@@ -37,6 +37,26 @@
                 @if (_usersProblem is not null)
                 {
                     <span class="cell-note status-warn">@_usersProblem</span>
+                }
+            </div>
+
+            <div class="d-flex flex-wrap align-items-center gap-2 mt-3">
+                <label class="form-check form-switch mb-0">
+                    <input id="playlists-nightly" class="form-check-input" type="checkbox" role="switch" checked="@Service.Store.UpdateNightly"
+                           @onchange="e => Service.SetNightly(e.Value is true, Service.Store.NightlyTime)" />
+                    <span>Update rules playlists every night</span>
+                </label>
+                <label class="cell-note" for="playlists-nightly-time">at</label>
+                <input id="playlists-nightly-time" type="time" class="form-control form-control-sm mw-8rem" value="@Service.Store.NightlyTime"
+                       @onchange="e => Service.SetNightly(Service.Store.UpdateNightly, e.Value?.ToString() ?? string.Empty)" />
+            </div>
+            <div class="cell-note">
+                New music the rules match joins them without a Scan, as long as Jellyfin has already found it.
+                Only playlists set to keep up to date and already sent.
+                @if (Service.Store.UpdateNightly &&
+                     AutoScanSchedule.NextRunLocal(AutoScanMode.Daily, 24, Service.Store.NightlyTime, Service.Store.LastNightlyLocal ?? DateTime.Now, DateTime.Now) is { } next)
+                {
+                    <span> Next run @(next <= DateTime.Now ? "now" : next.ToString("MMM d, h:mm tt")).</span>
                 }
             </div>
         </div>
@@ -94,7 +114,7 @@
                                 @PickedBy(playlist)
                                 @if (playlist.UseRules)
                                 {
-                                    <div class="cell-note">@(playlist.KeepUpdated ? "Updated after each Scan" : "Not updated by itself")</div>
+                                    <div class="cell-note">@(!playlist.KeepUpdated ? "Not updated by itself" : Service.Store.UpdateNightly ? "Updated nightly and after each Scan" : "Updated after each Scan")</div>
                                 }
                             </td>
                             <td>
@@ -250,7 +270,7 @@ else
 
                 <div class="form-check mt-3">
                     <input id="keep-updated" class="form-check-input" type="checkbox" checked="@_open.KeepUpdated" @onchange="e => { _open.KeepUpdated = e.Value is true; Save(); }" />
-                    <label class="form-check-label" for="keep-updated">Keep it up to date after each Scan</label>
+                    <label class="form-check-label" for="keep-updated">Keep it up to date after each Scan@(Service.Store.UpdateNightly ? " and every night" : null)</label>
                     <div class="cell-note">New music the rules match joins it, and tracks that no longer match leave. Only once it has been sent to Jellyfin.</div>
                 </div>
 

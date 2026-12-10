@@ -210,6 +210,37 @@ public class PlaylistTests : TempFolderTest
         CollectionAssert.AreEqual(new[] { "Lofi", "Ambient" }, service.Store.Playlists[0].Rules.Genres);
     }
 
+    [TestMethod]
+    public void Nightly_update_runs_once_after_its_time()
+    {
+        var store = new PlaylistStore { UpdateNightly = true, NightlyTime = "04:00", LastNightlyLocal = new DateTime(2026, 6, 1, 15, 0, 0) };
+
+        Assert.IsFalse(PlaylistService.NightlyDue(store, new DateTime(2026, 6, 2, 3, 59, 0)), "Not before its time.");
+        Assert.IsTrue(PlaylistService.NightlyDue(store, new DateTime(2026, 6, 2, 4, 0, 30)));
+        Assert.IsTrue(PlaylistService.NightlyDue(store, new DateTime(2026, 6, 2, 9, 0, 0)), "Missed while off: runs when back.");
+
+        store.LastNightlyLocal = new DateTime(2026, 6, 2, 4, 0, 30);
+        Assert.IsFalse(PlaylistService.NightlyDue(store, new DateTime(2026, 6, 2, 23, 0, 0)), "Once a night.");
+
+        store.UpdateNightly = false;
+        Assert.IsFalse(PlaylistService.NightlyDue(store, new DateTime(2026, 6, 3, 5, 0, 0)), "Off.");
+    }
+
+    [TestMethod]
+    public void Switching_the_nightly_update_on_waits_for_its_time()
+    {
+        var service = new PlaylistService(FakeJellyfin.Create(), Path.Combine(Folder, "playlists.json"));
+
+        service.SetNightly(true, "0:00");
+
+        Assert.AreEqual("00:00", service.Store.NightlyTime);
+        Assert.IsFalse(PlaylistService.NightlyDue(service.Store, DateTime.Now), "Not straight away.");
+        Assert.IsTrue(PlaylistService.NightlyDue(service.Store, DateTime.Now.Date.AddDays(1).AddMinutes(1)));
+
+        service.SetNightly(true, "soon");
+        Assert.AreEqual("00:00", service.Store.NightlyTime, "Not a time: kept as it was.");
+    }
+
     /// <summary>A Jellyfin with the made-up library above and one playlist.</summary>
     public class FakeJellyfin : DispatchProxy
     {
