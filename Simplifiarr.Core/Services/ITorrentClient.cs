@@ -57,6 +57,10 @@ public interface ITorrentClient
     /// <summary>The torrent's files, or null if the client can't be reached.</summary>
     Task<List<TorrentContentFile>?> GetTorrentFilesAsync(string torrentHash);
 
+    /// <summary>A torrent's trackers and what each last said; null when the client can't tell.</summary>
+    Task<List<TorrentTracker>?> GetTrackersAsync(string torrentHash) =>
+        Task.FromResult<List<TorrentTracker>?>(null);
+
     // The calls below change a torrent that is already in the client. Only
     // Move Seeds uses them, one torrent at a time and with the user's
     // confirmation. Each returns null on success, otherwise why it failed.

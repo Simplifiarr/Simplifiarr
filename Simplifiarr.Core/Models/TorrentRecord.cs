@@ -88,4 +88,18 @@ public class TorrentRecord
 
     /// <summary>The client's tags, comma separated.</summary>
     public string Tags { get; set; } = string.Empty;
+
+    /// <summary>True for a private tracker's torrent, null when the client doesn't say.</summary>
+    public bool? IsPrivate { get; set; }
+
+    /// <summary>
+    /// Whether both limits must be reached before it stops (qBittorrent's
+    /// "MatchAll"), rather than either one.
+    /// </summary>
+    public bool LimitsNeedBoth { get; set; }
 }
+
+/// <summary>One of a torrent's trackers, as the client last heard from it.</summary>
+/// <param name="Working">False when the tracker didn't answer or refused the torrent.</param>
+/// <param name="Message">What the tracker (or the connection) last said; may be empty.</param>
+public sealed record TorrentTracker(string Url, bool Working, string Message);

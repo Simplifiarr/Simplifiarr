@@ -132,6 +132,8 @@ public class QbittorrentClient : ITorrentClient
                         SeedRatioLimit = torrent.TryGetProperty("max_ratio", out var maxRatio) && maxRatio.ValueKind == JsonValueKind.Number && maxRatio.GetDouble() >= 0 ? maxRatio.GetDouble() : null,
                         SeedTimeLimit = GetLong(torrent, "max_seeding_time") is >= 0 and var minutes && torrent.TryGetProperty("max_seeding_time", out _) ? TimeSpan.FromMinutes(minutes) : null,
                         Tags = GetString(torrent, "tags"),
+                        IsPrivate = torrent.TryGetProperty("private", out var isPrivate) && isPrivate.ValueKind is JsonValueKind.True or JsonValueKind.False ? isPrivate.GetBoolean() : null,
+                        LimitsNeedBoth = GetString(torrent, "share_limits_mode") == "MatchAll",
                         // qBittorrent says 8640000 (100 days) when it can't tell.
                         TimeLeft = GetLong(torrent, "eta") is > 0 and < 8640000 and var eta ? TimeSpan.FromSeconds(eta) : null,
                         InfoHashV1 = GetString(torrent, "infohash_v1"),
@@ -187,6 +189,39 @@ public class QbittorrentClient : ITorrentClient
                         GetString(file, "name").Replace('/', Path.DirectorySeparatorChar),
                         GetLong(file, "size"),
                         file.TryGetProperty("progress", out var progress) && progress.TryGetDouble(out var done) ? done : 1))
+                .ToList();
+        }
+        catch (Exception exception) when (IsConnectionProblem(exception))
+        {
+            return null;
+        }
+    }
+
+    public async Task<List<TorrentTracker>?> GetTrackersAsync(
+        string torrentHash)
+    {
+        try
+        {
+            var json =
+                await GetStringAsync($"/api/v2/torrents/trackers?hash={Uri.EscapeDataString(torrentHash)}");
+
+            if (json is null)
+            {
+                return null;
+            }
+
+            using var document = JsonDocument.Parse(json);
+
+            return document.RootElement
+                .EnumerateArray()
+                // DHT, PeX and LSD are listed as "** [DHT] **" and so on.
+                .Where(tracker => !GetString(tracker, "url").StartsWith("**", StringComparison.Ordinal))
+                .Select(tracker =>
+                    new TorrentTracker(
+                        GetString(tracker, "url"),
+                        // 0 disabled, 1 not contacted yet, 2 working, 3 updating, 4 not working.
+                        GetLong(tracker, "status") != 4,
+                        GetString(tracker, "msg")))
                 .ToList();
         }
         catch (Exception exception) when (IsConnectionProblem(exception))

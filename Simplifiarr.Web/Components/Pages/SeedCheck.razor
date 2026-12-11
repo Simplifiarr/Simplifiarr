@@ -1,0 +1,257 @@
+@page "/seed-check"
+@rendermode InteractiveServer
+
+@using Simplifiarr.Core.Models
+@using Simplifiarr.Core.Services
+@using Simplifiarr.Core.Utilities
+
+@inject ISeedCheckService Service
+@implements IDisposable
+
+<PageTitle>Seed Check - Simplifiarr</PageTitle>
+
+<PageHeader Title="Seed Check"
+            Subtitle="Each private torrent checked against the seeding limit set on it in qBittorrent (by hand, or by a script that sets one per tracker): what's seeded fully and safe to remove, what still has time to go, and what stopped or went before its limit, which is when a tracker gives a hit-and-run. Checked after each Scan. Nothing is changed unless you press Start." />
+
+@if (Store.Problem is { } problem)
+{
+    <div class="alert alert-warning">@problem</div>
+}
+
+@if (_message is not null)
+{
+    <div class="alert alert-info">@_message</div>
+}
+
+<div class="toolbar">
+    <div class="toolbar-summary">
+        @if (Store.LastCheckUtc is { } last)
+        {
+            <span><strong>@Store.Items.Count.ToString("N0")</strong> private torrent(s), checked @TimeAgo.Since(last)</span>
+            @if (Store.Skipped > 0)
+            {
+                <span class="cell-note"> · @Store.Skipped.ToString("N0") public or unfinished left out</span>
+            }
+        }
+        else
+        {
+            <span>Not checked yet.</span>
+        }
+    </div>
+
+    <div class="toolbar-actions">
+        <button type="button" class="btn btn-primary btn-sm" disabled="@Service.IsChecking" @onclick="CheckAsync">
+            @(Service.IsChecking ? "Checking..." : "Check now")
+        </button>
+    </div>
+</div>
+
+@if (Store.LastCheckUtc is not null)
+{
+    <div class="stat-grid">
+        <StatCard Label="Hit-and-run risk" Value="@Count(SeedCheckState.AtRisk).ToString("N0")" Note="stopped or queued before the limit" Accent="@(Count(SeedCheckState.AtRisk) > 0)" />
+        <StatCard Label="Removed early" Value="@Store.Removed.Count.ToString("N0")" Note="gone before the limit" />
+        <StatCard Label="Still to go" Value="@Count(SeedCheckState.Seeding).ToString("N0")" Note="seeding toward the limit" />
+        <StatCard Label="Seeded fully" Value="@Count(SeedCheckState.Done).ToString("N0")" Note="safe to remove" />
+    </div>
+
+    @Section(SeedCheckState.AtRisk, "Hit-and-run risk", "Not seeding, and short of its limit. Start it to keep the clock running.", open: true)
+
+    @if (Store.Removed.Count > 0)
+    {
+        <section class="section">
+            <h2 class="section-title">Removed early</h2>
+            <p class="cell-note">Gone from qBittorrent before its limit was reached. If the tracker still counts it, add it back and seed it, or check the tracker's site.</p>
+            <div class="table-scroll">
+                <table class="table">
+                    <thead>
+                        <tr>
+                            <th>Torrent</th>
+                            <th>Tracker</th>
+                            <th>Seeded</th>
+                            <th>Removed</th>
+                            <th>Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var item in Store.Removed.OrderByDescending(item => item.RemovedUtc))
+                        {
+                            <tr @key="item.Hash">
+                                <td><div class="file-name">@item.Name</div></td>
+                                <td>@item.Tracker</td>
+                                <td>@Seeded(item)<div class="cell-note">@Owed(item)</div></td>
+                                <td>@(item.RemovedUtc is { } removed ? TimeAgo.Since(removed) : "")</td>
+                                <td>
+                                    <div class="cell-actions">
+                                        <button type="button" class="btn btn-secondary btn-sm" @onclick="() => Service.Dismiss(item.Hash)">Dismiss</button>
+                                    </div>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    }
+
+    @Section(SeedCheckState.TrackerProblem, "The tracker says", "Its trackers refused it or sent a message. \"Unregistered\" or \"not authorized\" usually means the tracker deleted the torrent.", open: true)
+    @Section(SeedCheckState.Seeding, "Still to go", "Seeding toward its limit, the closest to done first.", open: false)
+    @Section(SeedCheckState.Done, "Seeded fully", "Its limit is met. The stopped ones are listed first.", open: false)
+    @Section(SeedCheckState.NoRule, "No limit set", "No seeding limit on it in qBittorrent and no done tag, so there's nothing to check it against.", open: false)
+
+    <section class="section">
+        <h2 class="section-title">Done tags</h2>
+        <div class="panel p-3">
+            <label class="form-label" for="done-tags">Tags that mean a torrent's minimum is met</label>
+            <div class="d-flex flex-wrap gap-2 align-items-center">
+                <input id="done-tags" class="form-control form-control-sm w-16rem" placeholder="Min Met" value="@string.Join(", ", Store.DoneTags)"
+                       @onchange="e => SetTags(e.Value?.ToString())" />
+            </div>
+            <div class="cell-note">For trackers you seed forever on, with no stop limit: a tag your own script or you add once its minimum is met. Comma separated.</div>
+        </div>
+    </section>
+}
+
+@code
+{
+    private string? _message;
+
+    private SeedCheckStore Store => Service.Store;
+
+    protected override void OnInitialized() => Service.Changed += OnChanged;
+
+    private void OnChanged() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose() => Service.Changed -= OnChanged;
+
+    private int Count(SeedCheckState state) => Store.Items.Count(item => item.State == state);
+
+    private async Task CheckAsync()
+    {
+        _message = null;
+        await Service.CheckAsync();
+    }
+
+    private async Task StartAsync(SeedCheckItem item)
+    {
+        var problem = await Service.StartAsync(item.Hash);
+
+        _message = problem is null ? $"Started \"{item.Name}\" again." : $"Couldn't start \"{item.Name}\": {problem}";
+    }
+
+    private void SetTags(string? text) =>
+        Service.SetDoneTags((text ?? string.Empty).Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries));
+
+    private IEnumerable<SeedCheckItem> InOrder(SeedCheckState state)
+    {
+        var items = Store.Items.Where(item => item.State == state);
+
+        return state switch
+        {
+            SeedCheckState.Seeding or SeedCheckState.AtRisk => items.OrderBy(item => item.TimeOwed ?? TimeSpan.MaxValue).ThenBy(item => item.Name),
+            SeedCheckState.Done => items.OrderBy(item => item.Status == TorrentStatus.Stopped ? 0 : 1).ThenBy(item => item.Name),
+            _ => items.OrderBy(item => item.Tracker).ThenBy(item => item.Name)
+        };
+    }
+
+    private RenderFragment Section(SeedCheckState state, string title, string note, bool open) => __builder =>
+    {
+        var items = InOrder(state).ToList();
+
+        if (items.Count == 0)
+        {
+            return;
+        }
+
+        <section class="section">
+            <details open="@open">
+                <summary><h2 class="section-title d-inline">@title (@items.Count.ToString("N0"))</h2></summary>
+                <p class="cell-note mt-2">@note</p>
+                <div class="table-scroll">
+                    <table class="table">
+                        <thead>
+                            <tr>
+                                <th>Torrent</th>
+                                <th>Tracker</th>
+                                <th>Seeded</th>
+                                <th>Limit</th>
+                                @if (state == SeedCheckState.AtRisk)
+                                {
+                                    <th>Actions</th>
+                                }
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var item in items)
+                            {
+                                <tr @key="item.Hash">
+                                    <td>
+                                        <div class="file-name">@item.Name</div>
+                                        @if (item.Note.Length > 0)
+                                        {
+                                            <div class="cell-note @(state is SeedCheckState.AtRisk or SeedCheckState.TrackerProblem ? "status-warn" : null)">@item.Note</div>
+                                        }
+                                    </td>
+                                    <td>@item.Tracker</td>
+                                    <td>@Seeded(item)<div class="cell-note">@Owed(item)</div></td>
+                                    <td>@Limit(item)</td>
+                                    @if (state == SeedCheckState.AtRisk)
+                                    {
+                                        <td>
+                                            <div class="cell-actions">
+                                                @if (item.Status is TorrentStatus.Stopped or TorrentStatus.Error)
+                                                {
+                                                    <button type="button" class="btn btn-primary btn-sm" @onclick="() => StartAsync(item)">Start</button>
+                                                }
+                                            </div>
+                                        </td>
+                                    }
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </details>
+        </section>
+    };
+
+    private static string Seeded(SeedCheckItem item) =>
+        $"{Hours(item.SeedingTime)}, ratio {item.Ratio:0.##}";
+
+    private static string Owed(SeedCheckItem item)
+    {
+        var parts = new List<string>();
+
+        if (item.TimeOwed is { } time)
+        {
+            parts.Add($"{Hours(time)} to go");
+        }
+
+        if (item.RatioOwed is { } ratio)
+        {
+            parts.Add($"ratio {ratio:0.##} to go");
+        }
+
+        return string.Join(item.LimitsNeedBoth ? " and " : " or ", parts);
+    }
+
+    private static string Limit(SeedCheckItem item)
+    {
+        var parts = new List<string>();
+
+        if (item.TimeLimit is { } time)
+        {
+            parts.Add(Hours(time));
+        }
+
+        if (item.RatioLimit is { } ratio)
+        {
+            parts.Add($"ratio {ratio:0.##}");
+        }
+
+        return parts.Count == 0 ? "none" : string.Join(item.LimitsNeedBoth ? " and " : " or ", parts);
+    }
+
+    private static string Hours(TimeSpan span) =>
+        span.TotalHours >= 48 ? $"{span.TotalDays:0.#} days" : $"{span.TotalHours:0.#} h";
+}

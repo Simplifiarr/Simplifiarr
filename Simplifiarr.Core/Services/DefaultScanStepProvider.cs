@@ -30,7 +30,8 @@ public class DefaultScanStepProvider
         IRollingShowService rollingShows,
         IRollingMovieService rollingMovies,
         IDownloadsDriveCheck downloadsDrive,
-        IPlaylistService? playlists = null)
+        IPlaylistService? playlists = null,
+        ISeedCheckService? seedCheck = null)
     {
         var steps = new List<ScanStep>
         {
@@ -125,6 +126,12 @@ public class DefaultScanStepProvider
         if (playlists is not null)
         {
             _finishing = [.. _finishing, new FinishingStep("Updating music playlists", playlists.RefreshAllAsync)];
+        }
+
+        // Private torrents checked against their seeding limits.
+        if (seedCheck is not null)
+        {
+            _finishing = [.. _finishing, new FinishingStep("Checking seeds against their limits", seedCheck.CheckAsync)];
         }
     }
 

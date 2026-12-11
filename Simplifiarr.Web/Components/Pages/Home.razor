@@ -9,6 +9,7 @@
 @inject IDashboardSummaryService DashboardSummaryService
 @inject IScanCoordinator Scans
 @inject ISettingsService SettingsService
+@inject ISeedCheckService SeedCheck
 
 <PageTitle>Simplifiarr</PageTitle>
 
@@ -394,6 +395,28 @@ else
             yield return ("qBittorrent isn't answering",
                 $"It stopped answering {TimeAgo.Since(since)}. Pages that need to know what's seeding wait until it's back. Check it's running, or its address in Settings.",
                 "settings", "Open Settings");
+        }
+
+        var atRisk = SeedCheck.Store.Items.Count(item => item.State == SeedCheckState.AtRisk);
+        var removedEarly = SeedCheck.Store.Removed.Count;
+
+        if (atRisk > 0 || removedEarly > 0)
+        {
+            var parts = new List<string>();
+
+            if (atRisk > 0)
+            {
+                parts.Add($"{Count(atRisk, "torrent", "torrents")} stopped before reaching {(atRisk == 1 ? "its" : "their")} seeding limit");
+            }
+
+            if (removedEarly > 0)
+            {
+                parts.Add($"{Count(removedEarly, "torrent", "torrents")} removed before reaching {(removedEarly == 1 ? "its" : "their")} limit");
+            }
+
+            yield return ("A hit-and-run may be coming",
+                $"{string.Join("; ", parts)}. Start them again, or add them back, before the tracker counts it.",
+                "seed-check", "Seed Check");
         }
 
         if (_omdbRejected)
