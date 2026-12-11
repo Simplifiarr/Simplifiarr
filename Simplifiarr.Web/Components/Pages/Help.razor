@@ -219,7 +219,7 @@
         new("move-seeds", "truck", "Move Seeds",
             "Torrents seeding from one drive while Sonarr or Radarr copied them into a library on another. Moving the seed to the library's drive leaves one shared copy. The torrent client checks every piece before the old copy is deleted, and the torrent is left paused."),
         new("seed-check", "hourglass-split", "Seed Check",
-            "Each private torrent checked against the seeding limit set on it in qBittorrent, after each Scan: seeded fully and safe to remove, still to go, or stopped, queued or removed before its limit, which is when a tracker gives a hit-and-run. A stopped one can be started again from there, and Home warns you. It can't see warnings on the tracker's own site, only what the tracker tells qBittorrent."),
+            "Each private torrent checked against the seeding limit set on it in qBittorrent, after each Scan: seeded fully and safe to remove, still to go, or stopped, queued or removed before its limit, which is when a tracker gives a hit-and-run. A stopped one can be started again from there, and Home warns you. Add a tracker's site (UNIT3D with an API key, or DigitalCore with its cookies) to read the hit-and-runs and warnings it counts against you; Home warns when they go up."),
         new("cross-seed", "share", "Cross-Seed",
             "Finds other torrents of files you already seed, so you can seed them on more trackers without downloading anything."),
         new("torrent-rebuilder", "hammer", "Torrent Rebuilder",

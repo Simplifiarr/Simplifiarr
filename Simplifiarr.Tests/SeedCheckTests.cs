@@ -97,7 +97,7 @@ public class SeedCheckTests : TempFolderTest
             Torrent("open", isPrivate: false),
             Torrent("half", progress: 0.5));
 
-        var service = new SeedCheckService(client, Path.Combine(Folder, "seed-check.json"));
+        var service = new SeedCheckService(client, file: Path.Combine(Folder, "seed-check.json"), sitesFile: Path.Combine(Folder, "tracker-sites.json"));
 
         await service.CheckAsync();
 
@@ -112,7 +112,7 @@ public class SeedCheckTests : TempFolderTest
         Assert.AreEqual(SeedCheckState.RemovedEarly, service.Store.Removed[0].State);
 
         // Kept across a restart, until dismissed.
-        var again = new SeedCheckService(client, Path.Combine(Folder, "seed-check.json"));
+        var again = new SeedCheckService(client, file: Path.Combine(Folder, "seed-check.json"), sitesFile: Path.Combine(Folder, "tracker-sites.json"));
         Assert.HasCount(1, again.Store.Removed);
 
         again.Dismiss("gone");
@@ -123,7 +123,7 @@ public class SeedCheckTests : TempFolderTest
     public async Task An_empty_client_isnt_taken_as_everything_removed()
     {
         var client = FakeClient.Create(Torrent("keep", hours: 10));
-        var service = new SeedCheckService(client, Path.Combine(Folder, "seed-check.json"));
+        var service = new SeedCheckService(client, file: Path.Combine(Folder, "seed-check.json"), sitesFile: Path.Combine(Folder, "tracker-sites.json"));
 
         await service.CheckAsync();
         FakeClient.Of(client).Torrents.Clear();
@@ -156,5 +156,96 @@ public class SeedCheckTests : TempFolderTest
                 nameof(ITorrentClient.StartTorrentAsync) => Task.FromResult<string?>(null),
                 _ => throw new NotSupportedException(targetMethod?.Name)
             };
+    }
+}
+
+[TestClass]
+public class TrackerSiteTests : TempFolderTest
+{
+    [TestMethod]
+    public void Unit3d_accounts_are_read_flat_wrapped_or_with_numbers_as_strings()
+    {
+        var flat = TrackerSiteClient.ParseUnit3d("""{"username":"gulls","ratio":"3.99","seeding":156,"leeching":2,"hit_and_runs":1}""");
+
+        Assert.AreEqual(1, flat?.HitAndRuns);
+        Assert.AreEqual(156, flat?.Seeding);
+        Assert.AreEqual(3.99, flat?.Ratio);
+
+        var wrapped = TrackerSiteClient.ParseUnit3d("""{"data":{"ratio":2.5,"seeding":"12","hit_and_runs":"0"}}""");
+
+        Assert.AreEqual(0, wrapped?.HitAndRuns);
+        Assert.AreEqual(12, wrapped?.Seeding);
+
+        Assert.IsNull(TrackerSiteClient.ParseUnit3d("""{"message":"Unauthenticated."}"""));
+        Assert.IsNull(TrackerSiteClient.ParseUnit3d("not json"));
+    }
+
+    [TestMethod]
+    public void DigitalCore_accounts_are_read_from_the_status_user()
+    {
+        var account = TrackerSiteClient.ParseDigitalCore(
+            """{"user":{"id":7,"uploaded":3000,"downloaded":1000,"warned":"no","hnr_warned":"yes","hit_and_run_total":2,"myseedstotal":40},"settings":{"serverTime":1}}""");
+
+        Assert.AreEqual(2, account?.HitAndRuns);
+        Assert.IsTrue(account?.HitAndRunWarned);
+        Assert.IsFalse(account?.Warned);
+        Assert.AreEqual(3.0, account?.Ratio);
+        Assert.AreEqual(40, account?.Seeding);
+
+        Assert.IsNull(TrackerSiteClient.ParseDigitalCore("""{"error":"no"}"""));
+    }
+
+    [TestMethod]
+    public void A_site_needs_https_and_its_key_or_cookies()
+    {
+        Assert.IsNotNull(TrackerSiteClient.Problem(new TrackerSite { Url = "http://tracker.example.org", ApiKey = "k" }));
+        Assert.IsNotNull(TrackerSiteClient.Problem(new TrackerSite { Url = "https://tracker.example.org" }));
+        Assert.IsNull(TrackerSiteClient.Problem(new TrackerSite { Url = "https://tracker.example.org", ApiKey = "k" }));
+
+        var cookies = new TrackerSite { Kind = TrackerSiteKind.DigitalCore, Url = "https://dc.example.org", CookieUid = "12", CookiePass = "ab;cd" };
+        Assert.IsNotNull(TrackerSiteClient.Problem(cookies), "A semicolon can't be in a cookie.");
+
+        cookies.CookiePass = "abcd";
+        Assert.IsNull(TrackerSiteClient.Problem(cookies));
+    }
+
+    [TestMethod]
+    public async Task Only_a_rise_in_hit_and_runs_or_a_new_warning_needs_attention()
+    {
+        var reader = new FakeReader { Account = new TrackerAccount(2, false, false, 1.2, 10) };
+        var client = SeedCheckTests.FakeClient.Create(new TorrentRecord { TorrentHash = "a", IsPrivate = true, Progress = 1, Status = TorrentStatus.Seeding, Tracker = "https://announce.example.org/x" });
+        var service = new SeedCheckService(client, reader, Path.Combine(Folder, "seed-check.json"), Path.Combine(Folder, "tracker-sites.json"));
+
+        Assert.IsNull(service.SaveSite(new TrackerSite { Url = "https://example.org", ApiKey = "key" }));
+        Assert.AreEqual("example.org", service.Sites[0].Name);
+
+        await service.CheckAsync();
+        var status = service.Store.Sites.Single();
+
+        Assert.IsFalse(status.NeedsAttention, "The first count is taken as already seen.");
+        Assert.AreEqual(1, status.SeedingHere, "Its announce address is on the same site.");
+
+        reader.Account = reader.Account with { HitAndRuns = 3 };
+        await service.CheckAsync();
+        Assert.IsTrue(service.Store.Sites[0].NeedsAttention);
+
+        service.MarkSeen(service.Sites[0].Id);
+        Assert.IsFalse(service.Store.Sites[0].NeedsAttention);
+
+        reader.Account = reader.Account with { Warned = true };
+        await service.CheckAsync();
+        Assert.IsTrue(service.Store.Sites[0].NeedsAttention, "A new warning.");
+
+        // The key stays in its own file, not with the results.
+        StringAssert.Contains(File.ReadAllText(Path.Combine(Folder, "tracker-sites.json")), "key");
+        Assert.DoesNotContain("\"key\"", File.ReadAllText(Path.Combine(Folder, "seed-check.json")));
+    }
+
+    private sealed class FakeReader : ITrackerSiteClient
+    {
+        public TrackerAccount Account { get; set; } = new(0, null, null, null, null);
+
+        public Task<(TrackerAccount? Account, string? Problem)> ReadAsync(TrackerSite site) =>
+            Task.FromResult<(TrackerAccount?, string?)>((Account, null));
     }
 }

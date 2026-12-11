@@ -99,6 +99,137 @@
     @Section(SeedCheckState.Done, "Seeded fully", "Its limit is met. The stopped ones are listed first.", open: false)
     @Section(SeedCheckState.NoRule, "No limit set", "No seeding limit on it in qBittorrent and no done tag, so there's nothing to check it against.", open: false)
 
+}
+
+<section class="section">
+    <h2 class="section-title">Tracker sites</h2>
+    <p class="cell-note">
+        Your account on each tracker's own site, read after each Check: the hit-and-runs it counts against you and any warning.
+        Home warns when the count goes up. Only reads. UNIT3D sites need the API key from your profile's settings;
+        DigitalCore needs the uid and pass cookies from a logged-in browser (DevTools, Application, Cookies), and they need copying again when they run out.
+        Keys and cookies are kept in their own file, never in Settings or a support bundle.
+    </p>
+
+    @if (Service.Sites.Count > 0)
+    {
+        <div class="table-scroll">
+            <table class="table">
+                <thead>
+                    <tr>
+                        <th>Site</th>
+                        <th>Hit-and-runs</th>
+                        <th>Seeding</th>
+                        <th>Ratio</th>
+                        <th>Actions</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var site in Service.Sites)
+                    {
+                        var status = Store.Sites.FirstOrDefault(item => item.SiteId == site.Id);
+
+                        <tr @key="site.Id">
+                            <td>
+                                <div class="file-name">@site.Name</div>
+                                <div class="cell-note">@(site.Kind == TrackerSiteKind.DigitalCore ? "DigitalCore, cookies" : "UNIT3D, API key")@(status is null ? " · not read yet" : $" · read {TimeAgo.Since(status.CheckedUtc)}")</div>
+                                @if (status?.Problem is { } siteProblem)
+                                {
+                                    <div class="cell-note status-warn">@siteProblem</div>
+                                }
+                            </td>
+                            <td>
+                                @if (status?.HitAndRuns is { } count)
+                                {
+                                    <span class="@(status.NeedsAttention ? "status-warn" : count == 0 ? "status-ok" : null)">@count.ToString("N0")</span>
+                                    @if (count > (status.SeenHitAndRuns ?? 0))
+                                    {
+                                        <div class="cell-note status-warn">up from @((status.SeenHitAndRuns ?? 0).ToString("N0"))</div>
+                                    }
+                                }
+                                else
+                                {
+                                    <span class="status-muted">-</span>
+                                }
+                                @if (status?.HitAndRunWarned == true)
+                                {
+                                    <div class="cell-note status-warn">Hit-and-run warning on your account</div>
+                                }
+                                @if (status?.Warned == true)
+                                {
+                                    <div class="cell-note status-warn">Your account has a warning</div>
+                                }
+                            </td>
+                            <td>
+                                @if (status is not null)
+                                {
+                                    <span>@(status.SeedingOnSite?.ToString("N0") ?? "-") on the site</span>
+                                    <div class="cell-note">@status.SeedingHere.ToString("N0") seeding in qBittorrent</div>
+                                }
+                            </td>
+                            <td>@(status?.Ratio is { } ratio ? ratio.ToString("0.##") : "-")</td>
+                            <td>
+                                <div class="cell-actions">
+                                    @if (status?.NeedsAttention == true)
+                                    {
+                                        <button type="button" class="btn btn-primary btn-sm" @onclick="() => Service.MarkSeen(site.Id)">Got it</button>
+                                    }
+                                    <button type="button" class="btn btn-secondary btn-sm" @onclick="() => Service.RemoveSite(site.Id)">Remove</button>
+                                </div>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+
+    <div class="panel p-3 mt-2">
+        <div class="d-flex flex-wrap gap-2 align-items-end">
+            <div>
+                <label class="form-label" for="site-kind">Kind</label>
+                <select id="site-kind" class="form-select form-select-sm" @bind="_newSite.Kind">
+                    <option value="@TrackerSiteKind.Unit3d">UNIT3D (API key)</option>
+                    <option value="@TrackerSiteKind.DigitalCore">DigitalCore (cookies)</option>
+                </select>
+            </div>
+            <div>
+                <label class="form-label" for="site-url">Address</label>
+                <input id="site-url" class="form-control form-control-sm w-16rem" placeholder="https://tracker.example.org" @bind="_newSite.Url" />
+            </div>
+            <div>
+                <label class="form-label" for="site-name">Name (optional)</label>
+                <input id="site-name" class="form-control form-control-sm" @bind="_newSite.Name" />
+            </div>
+            @if (_newSite.Kind == TrackerSiteKind.DigitalCore)
+            {
+                <div>
+                    <label class="form-label" for="site-uid">uid cookie</label>
+                    <input id="site-uid" type="password" autocomplete="off" class="form-control form-control-sm" @bind="_newSite.CookieUid" />
+                </div>
+                <div>
+                    <label class="form-label" for="site-pass">pass cookie</label>
+                    <input id="site-pass" type="password" autocomplete="off" class="form-control form-control-sm" @bind="_newSite.CookiePass" />
+                </div>
+            }
+            else
+            {
+                <div>
+                    <label class="form-label" for="site-key">API key</label>
+                    <input id="site-key" type="password" autocomplete="off" class="form-control form-control-sm w-16rem" @bind="_newSite.ApiKey" />
+                </div>
+            }
+            <button type="button" class="btn btn-primary btn-sm" @onclick="AddSite">Add site</button>
+        </div>
+        @if (_siteProblem is not null)
+        {
+            <div class="cell-note status-warn mt-2">@_siteProblem</div>
+        }
+        <div class="cell-note mt-2">To change a key or cookies, remove the site and add it again. Press Check now to read a new site straight away.</div>
+    </div>
+</section>
+
+@if (Store.LastCheckUtc is not null)
+{
     <section class="section">
         <h2 class="section-title">Done tags</h2>
         <div class="panel p-3">
@@ -115,6 +246,19 @@
 @code
 {
     private string? _message;
+    private TrackerSite _newSite = new();
+    private string? _siteProblem;
+
+    private void AddSite()
+    {
+        _siteProblem = Service.SaveSite(_newSite);
+
+        if (_siteProblem is null)
+        {
+            _message = $"Added {_newSite.Name}. It's read at the next Check.";
+            _newSite = new TrackerSite { Kind = _newSite.Kind };
+        }
+    }
 
     private SeedCheckStore Store => Service.Store;
 

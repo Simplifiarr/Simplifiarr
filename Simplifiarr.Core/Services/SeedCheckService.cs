@@ -29,22 +29,43 @@ public interface ISeedCheckService
     void Dismiss(string hash);
 
     void SetDoneTags(IEnumerable<string> tags);
+
+    /// <summary>The tracker sites your account is read from.</summary>
+    IReadOnlyList<TrackerSite> Sites { get; }
+
+    /// <summary>Adds a site, or replaces the one with the same id. Returns a problem, or null.</summary>
+    string? SaveSite(TrackerSite site);
+
+    void RemoveSite(Guid id);
+
+    /// <summary>Marks a site's hit-and-run count and warnings as seen, so Home stops warning about them.</summary>
+    void MarkSeen(Guid id);
 }
 
 public sealed partial class SeedCheckService : ISeedCheckService
 {
     private readonly ITorrentClient _client;
+    private readonly ITrackerSiteClient? _sites;
+    private readonly TrackerSiteStore _siteStore;
     private readonly object _sync = new();
     private readonly SemaphoreSlim _checking = new(1, 1);
 
-    public SeedCheckService(ITorrentClient client, string? file = null)
+    public SeedCheckService(ITorrentClient client, ITrackerSiteClient? sites = null, string? file = null, string? sitesFile = null)
     {
         _client = client;
+        _sites = sites;
         File = file ?? AppPaths.DataFile("seed-check.json");
+        SitesFile = sitesFile ?? AppPaths.DataFile("tracker-sites.json");
         Store = JsonFileStore.Load<SeedCheckStore>(File) ?? new SeedCheckStore();
+        _siteStore = JsonFileStore.Load<TrackerSiteStore>(SitesFile) ?? new TrackerSiteStore();
     }
 
     public string File { get; }
+
+    /// <summary>Holds the sites' keys and cookies, so it's kept apart from everything else.</summary>
+    public string SitesFile { get; }
+
+    public IReadOnlyList<TrackerSite> Sites => _siteStore.Sites;
 
     public SeedCheckStore Store { get; }
 
@@ -129,6 +150,8 @@ public sealed partial class SeedCheckService : ISeedCheckService
                 Persist();
             }
 
+            await ReadSitesAsync(items);
+
             var risks = items.Count(item => item.State == SeedCheckState.AtRisk);
 
             AppLog.Info($"Seed check: {items.Count:N0} private torrent(s), {risks:N0} at risk of a hit-and-run, {Store.Removed.Count:N0} removed early.");
@@ -179,6 +202,150 @@ public sealed partial class SeedCheckService : ISeedCheckService
             Store.DoneTags = tags.Select(tag => tag.Trim()).Where(tag => tag.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             Persist();
         }
+    }
+
+    public string? SaveSite(TrackerSite site)
+    {
+        site.Name = site.Name.Trim();
+        site.Url = site.Url.Trim().TrimEnd('/');
+        site.ApiKey = site.ApiKey.Trim();
+        site.CookieUid = site.CookieUid.Trim();
+        site.CookiePass = site.CookiePass.Trim();
+
+        if (TrackerSiteClient.Problem(site) is { } problem)
+        {
+            return problem;
+        }
+
+        if (site.Name.Length == 0)
+        {
+            site.Name = TrackerSiteHost(site.Url);
+        }
+
+        lock (_sync)
+        {
+            var index = _siteStore.Sites.FindIndex(item => item.Id == site.Id);
+
+            if (index < 0)
+            {
+                _siteStore.Sites.Add(site);
+            }
+            else
+            {
+                _siteStore.Sites[index] = site;
+            }
+
+            JsonFileStore.Save(SitesFile, _siteStore);
+            Changed?.Invoke();
+        }
+
+        return null;
+    }
+
+    public void RemoveSite(Guid id)
+    {
+        lock (_sync)
+        {
+            _siteStore.Sites.RemoveAll(site => site.Id == id);
+            Store.Sites.RemoveAll(status => status.SiteId == id);
+            JsonFileStore.Save(SitesFile, _siteStore);
+            Persist();
+        }
+    }
+
+    public void MarkSeen(Guid id)
+    {
+        lock (_sync)
+        {
+            if (Store.Sites.FirstOrDefault(status => status.SiteId == id) is { } status)
+            {
+                status.SeenHitAndRuns = status.HitAndRuns;
+                status.SeenWarnings = status.HitAndRunWarned == true || status.Warned == true;
+            }
+
+            Persist();
+        }
+    }
+
+    /// <summary>Reads each tracker site, one after another, and counts what qBittorrent seeds there.</summary>
+    private async Task ReadSitesAsync(IReadOnlyList<SeedCheckItem> items)
+    {
+        if (_sites is null)
+        {
+            return;
+        }
+
+        foreach (var site in _siteStore.Sites.ToList())
+        {
+            var (account, problem) = await _sites.ReadAsync(site);
+            var domain = BaseDomain(TrackerSiteHost(site.Url));
+
+            lock (_sync)
+            {
+                var status = Store.Sites.FirstOrDefault(item => item.SiteId == site.Id);
+
+                if (status is null)
+                {
+                    status = new TrackerSiteStatus { SiteId = site.Id };
+                    Store.Sites.Add(status);
+                }
+
+                status.CheckedUtc = DateTime.UtcNow;
+                status.Problem = problem;
+                status.SeedingHere = items.Count(item => item.Status == TorrentStatus.Seeding && BaseDomain(item.Tracker) == domain);
+
+                if (account is not null)
+                {
+                    // The first reading is taken as already seen: only a rise is news.
+                    var first = status.HitAndRuns is null && status.SeenHitAndRuns is null;
+
+                    status.HitAndRuns = account.HitAndRuns;
+                    status.HitAndRunWarned = account.HitAndRunWarned;
+                    status.Warned = account.Warned;
+                    status.Ratio = account.Ratio;
+                    status.SeedingOnSite = account.Seeding;
+
+                    if (first)
+                    {
+                        status.SeenHitAndRuns = account.HitAndRuns;
+                    }
+
+                    // A warning that's gone resets, so a new one is warned about again.
+                    if (account.HitAndRunWarned != true && account.Warned != true)
+                    {
+                        status.SeenWarnings = false;
+                    }
+
+                    // Fewer than seen (some cleared): the lower count is the new normal.
+                    if (account.HitAndRuns is { } count && count < (status.SeenHitAndRuns ?? 0))
+                    {
+                        status.SeenHitAndRuns = count;
+                    }
+                }
+
+                Persist();
+            }
+
+            if (problem is not null)
+            {
+                AppLog.Warn($"Seed check: couldn't read {site.Name}: {problem}");
+            }
+        }
+
+        lock (_sync)
+        {
+            Store.Sites.RemoveAll(status => _siteStore.Sites.All(site => site.Id != status.SiteId));
+        }
+    }
+
+    public static string TrackerSiteHost(string url) => HostOf(url);
+
+    /// <summary>The last two parts of a host ("tracker.example.org" is "example.org"), to match a site with its announce address.</summary>
+    public static string BaseDomain(string host)
+    {
+        var parts = host.ToLowerInvariant().Split('.', StringSplitOptions.RemoveEmptyEntries);
+
+        return parts.Length <= 2 ? string.Join('.', parts) : string.Join('.', parts[^2..]);
     }
 
     private void Persist()

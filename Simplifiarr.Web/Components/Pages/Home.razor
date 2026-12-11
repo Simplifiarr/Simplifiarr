@@ -419,6 +419,17 @@ else
                 "seed-check", "Seed Check");
         }
 
+        foreach (var status in SeedCheck.Store.Sites.Where(status => status.NeedsAttention))
+        {
+            var name = SeedCheck.Sites.FirstOrDefault(site => site.Id == status.SiteId)?.Name ?? "A tracker site";
+            var detail =
+                status.HitAndRuns is { } count && count > (status.SeenHitAndRuns ?? 0)
+                    ? $"It counts {Count(count, "hit-and-run", "hit-and-runs")} against you, up from {status.SeenHitAndRuns ?? 0:N0}."
+                    : "Your account there has a warning.";
+
+            yield return ($"{name}: check your account", $"{detail} Seed Check shows which torrents are short of their limit.", "seed-check", "Seed Check");
+        }
+
         if (_omdbRejected)
         {
             yield return ("OMDb didn't accept your API key",
