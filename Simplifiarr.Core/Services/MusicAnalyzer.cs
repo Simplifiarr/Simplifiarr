@@ -96,6 +96,26 @@ public static partial class MusicAnalyzer
         return tagWords.Count > 0 && tagWords.Count(folderWords.Contains) >= Math.Ceiling(tagWords.Count * 0.7);
     }
 
+    /// <summary>
+    /// Whether a folder is the artist's own. A download's folder
+    /// ("Low Tide - Harbour Lights (2019) [FLAC]") names the artist too, but
+    /// it's a release, so its albums still go into an Artist folder.
+    /// </summary>
+    public static bool IsArtistFolder(string folderName, string artistName, MusicLayout layout)
+    {
+        var folder = Key(folderName);
+
+        if (folder == Key(artistName) || folder == Key(layout.ArtistFolder(artistName)))
+        {
+            return true;
+        }
+
+        return !LooksLikeRelease(folderName) && NameMatches(folderName, artistName);
+    }
+
+    /// <summary>A download's folder name: a year, brackets, " - ", a format or dots for spaces.</summary>
+    public static bool LooksLikeRelease(string folderName) => ReleaseFolder().IsMatch(folderName);
+
     /// <summary>"Album (Remastered) [Deluxe]" without the brackets at the end; the name itself when that's all it is.</summary>
     public static string WithoutEdition(string album)
     {
@@ -222,7 +242,7 @@ public static partial class MusicAnalyzer
             artistName is null ||
             Key(artistName) == VariousArtists.Replace(" ", string.Empty) && depth >= 2 ||
             CollectionFolders.Contains(Key(parentName)) ||
-            depth >= 2 && NameMatches(parentName, artistName);
+            depth >= 2 && IsArtistFolder(parentName, artistName, layout);
 
         if (folderSaysAlbum && artistFits)
         {
@@ -232,7 +252,7 @@ public static partial class MusicAnalyzer
         }
 
         // The album's tracks are straight in the artist's own folder.
-        var inArtistFolder = artistName is not null && !folderNamesAlbum && NameMatches(folderName, artistName);
+        var inArtistFolder = artistName is not null && !folderNamesAlbum && IsArtistFolder(folderName, artistName, layout);
 
         // Renamed where it is when its artist folder is right (or a Compilations folder); else into its artist's folder.
         var target =
@@ -318,7 +338,7 @@ public static partial class MusicAnalyzer
     }
 
     // Where each track goes by its own tags: Artist\Album (Year)\file.
-    private static List<MusicMove> MovesByTags(string root, IEnumerable<MusicTrack> tracks, MusicLayout layout) =>
+    public static List<MusicMove> MovesByTags(string root, IEnumerable<MusicTrack> tracks, MusicLayout layout) =>
         tracks
             .Where(track => track.Tags.Album is not null)
             .Select(track => new MusicMove(
@@ -461,7 +481,9 @@ public static partial class MusicAnalyzer
                 .Select(album => (Folder: album.Key, Tracks: album.ToList()))
                 .Select(album => (album.Folder, album.Tracks, Name: MainAlbumKey(album.Tracks)))
                 .Where(album => album.Name is not null)
-                .GroupBy(album => album.Name!)
+                // Only within one library: merging copies on two drives would
+                // copy files across, breaking their hardlinks to the downloads.
+                .GroupBy(album => (album.Name!, album.Tracks[0].LibraryRoot.ToLowerInvariant()))
                 .Where(group => group.Count() > 1);
 
         foreach (var group in byName)
@@ -487,7 +509,7 @@ public static partial class MusicAnalyzer
 
             if (parts.Count > 0)
             {
-                AddSplitAlbum(issues, group.Key, albumLabel, main, parts, mainTitles);
+                AddSplitAlbum(issues, group.Key.Item1, albumLabel, main, parts, mainTitles);
             }
 
             if (duplicates.Count == 0)
@@ -510,7 +532,7 @@ public static partial class MusicAnalyzer
                 new MusicIssue
                 {
                     Kind = MusicIssueKind.Duplicate,
-                    Key = "album|" + group.Key,
+                    Key = "album|" + group.Key.Item1,
                     Title = $"{albumLabel} is here {copies.Count} times",
                     Detail = "These copies have mostly the same tracks. Keep the best (lossless, then the most tracks) and send the others to Quarantine.",
                     Folder = main.Folder,
@@ -823,6 +845,9 @@ public static partial class MusicAnalyzer
 
     private static string Capitalize(string text) =>
         text.Length == 0 ? text : char.ToUpperInvariant(text[0]) + text[1..];
+
+    [GeneratedRegex(@"(?<!\d)(19|20)\d\d(?!\d)|[\[\]\{\}]|\s-\s|\b(flac|mp3|aac|alac|wav|web|cd|vinyl|lossless|discography|24bit|16bit|320|v0)\b|\w\.\w+\.\w", RegexOptions.IgnoreCase)]
+    private static partial Regex ReleaseFolder();
 
     [GeneratedRegex(@"\s*[\(\[].*$")]
     private static partial Regex EditionSuffix();

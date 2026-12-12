@@ -282,11 +282,118 @@ public class MusicAnalyzerTests
 
         Assert.AreEqual("01.flac", Analyze([track]).Single(found => found.Kind == MusicIssueKind.Broken).Title);
     }
+
+    [TestMethod]
+    public void A_download_folder_naming_the_artist_is_not_their_artist_folder()
+    {
+        var tracks = new[]
+        {
+            Track(@"Low Tide - Harbour Lights (2019) [FLAC]\Harbour Lights (2019)\01 Pier.flac", "Harbour Lights", track: 1, year: "2019"),
+            Track(@"Low Tide - Harbour Lights (2019) [FLAC]\Harbour Lights (2019)\02 Gulls.flac", "Harbour Lights", track: 2, year: "2019")
+        };
+
+        var issue = Analyze(tracks).Single(found => found.Kind == MusicIssueKind.Folder);
+
+        Assert.AreEqual(Path.Combine(Root, "Low Tide", "Harbour Lights (2019)", "01 Pier.flac"), issue.Moves[0].To);
+    }
+
+    [TestMethod]
+    public void A_discography_download_goes_into_the_artist_folder()
+    {
+        var tracks = new[]
+        {
+            Track(@"Low.Tide.Discography.2001-2019.FLAC\(2019) Low Tide - Harbour Lights [24Bit-96kHz]\01. Pier.flac", "Harbour Lights", track: 1, year: "2019"),
+            Track(@"Low.Tide.Discography.2001-2019.FLAC\(2019) Low Tide - Harbour Lights [24Bit-96kHz]\02. Gulls.flac", "Harbour Lights", track: 2, year: "2019")
+        };
+
+        var issue = Analyze(tracks).Single(found => found.Kind == MusicIssueKind.Folder);
+
+        Assert.AreEqual(Path.Combine(Root, "Low Tide", "Harbour Lights (2019)", "01. Pier.flac"), issue.Moves[0].To);
+    }
+
+    [TestMethod]
+    public void Artist_folders_with_odd_names_still_count()
+    {
+        Assert.IsTrue(MusicAnalyzer.IsArtistFolder("Low Tide", "Low Tide", MusicLayout.Default));
+        Assert.IsTrue(MusicAnalyzer.IsArtistFolder("The 1999", "The 1999", MusicLayout.Default), "A year in the artist's own name.");
+        Assert.IsTrue(MusicAnalyzer.IsArtistFolder("L.T.D.", "L.T.D.", MusicLayout.Default));
+        Assert.IsTrue(MusicAnalyzer.IsArtistFolder("Low Tide & Gulls", "Low Tide", MusicLayout.Default));
+        Assert.IsFalse(MusicAnalyzer.IsArtistFolder("Low Tide - Pier (2019) [FLAC]", "Low Tide", MusicLayout.Default));
+        Assert.IsFalse(MusicAnalyzer.IsArtistFolder("Low_Tide-Pier-WEB-FLAC-2019-GRP", "Low Tide", MusicLayout.Default));
+    }
+
+    [TestMethod]
+    public void Copies_of_an_album_on_two_drives_are_left_alone()
+    {
+        static MusicTrack On(string root, string relative, int track)
+        {
+            var path = Path.Combine(root, relative);
+
+            return new MusicTrack
+            {
+                Path = path,
+                Folder = Path.GetDirectoryName(path)!,
+                Extension = ".flac",
+                SizeBytes = 5_000_000,
+                LibraryRoot = root,
+                Tags = new MusicTags { Title = Path.GetFileNameWithoutExtension(path), Artist = "Low Tide", Album = "Harbour Lights", Track = track, Year = "2019" }
+            };
+        }
+
+        var tracks = new[]
+        {
+            On(@"M:\Music", @"Low Tide\Harbour Lights (2019)\01 Pier.flac", 1),
+            On(@"M:\Music", @"Low Tide\Harbour Lights (2019)\02 Gulls.flac", 2),
+            On(@"N:\Music", @"Low Tide\Harbour Lights (2019)\01 Pier.flac", 1),
+            On(@"N:\Music", @"Low Tide\Harbour Lights (2019)\03 Dunes.flac", 3)
+        };
+
+        var issues = MusicAnalyzer.Analyze([@"M:\Music", @"N:\Music"], tracks, [], []);
+
+        Assert.IsFalse(issues.Any(issue => issue.Moves.Any(move => Path.GetPathRoot(move.From) != Path.GetPathRoot(move.To))), "Nothing moves between drives.");
+        Assert.IsFalse(issues.Any(issue => issue.Kind == MusicIssueKind.Duplicate));
+    }
 }
 
 [TestClass]
 public class MusicFileTests : TempFolderTest
 {
+    [TestMethod]
+    public async Task A_loose_track_given_tags_moves_into_its_artist_and_album()
+    {
+        var root = Path.Combine(Folder, "Music");
+        Directory.CreateDirectory(root);
+        var loose = Path.Combine(root, "Low Tide - Pier.mp3");
+        File.WriteAllText(loose, "x");
+        var other = Path.Combine(root, "Gulls - Dunes.mp3");
+        File.WriteAllText(other, "x");
+
+        var issue = new MusicIssue { Kind = MusicIssueKind.Folder, Key = "loose|" + root, Title = "2 track(s) not in any album folder", Folder = root, Paths = [loose, other] };
+        var settings = new DriveSettings(new SimplifiarrSettings());
+        var service = new MusicCleanupService(settings, new FakeQuarantine(), new HistoryService(settings));
+
+        var message = await service.TagAndTidyAsync(issue, loose, new MusicTags { Artist = "Low Tide", Album = "Pier", Title = "Pier", Year = "2019" });
+
+        Assert.IsTrue(File.Exists(Path.Combine(root, "Low Tide", "Pier (2019)", "Low Tide - Pier.mp3")), message);
+        Assert.IsTrue(File.Exists(other), "The other loose track stays.");
+    }
+
+    [TestMethod]
+    public async Task A_loose_track_needs_an_artist_and_album()
+    {
+        var root = Path.Combine(Folder, "Music");
+        Directory.CreateDirectory(root);
+        var loose = Path.Combine(root, "Pier.mp3");
+        File.WriteAllText(loose, "x");
+
+        var issue = new MusicIssue { Kind = MusicIssueKind.Folder, Key = "loose|" + root, Folder = root, Paths = [loose] };
+        var settings = new DriveSettings(new SimplifiarrSettings());
+        var message = await new MusicCleanupService(settings, new FakeQuarantine(), new HistoryService(settings)).TagAndTidyAsync(issue, loose, new MusicTags { Title = "Pier" });
+
+        StringAssert.StartsWith(message, "It needs");
+        Assert.IsTrue(File.Exists(loose));
+    }
+
     internal static byte[] Flac(params string[] comments)
     {
         var vorbis = new MemoryStream();

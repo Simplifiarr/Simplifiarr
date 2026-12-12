@@ -29,6 +29,12 @@ public interface IMusicCleanupService
     Task<string> TidyAsync(MusicIssue issue);
 
     /// <summary>
+    /// Gives a track loose in the library its artist, album and title, then
+    /// moves it into that Artist\Album folder. Returns what happened.
+    /// </summary>
+    Task<string> TagAndTidyAsync(MusicIssue issue, string path, MusicTags tags);
+
+    /// <summary>
     /// Tidies every one of these that can be tidied, and remembers each file
     /// it moved so <see cref="UndoTidyAllAsync"/> can put them back.
     /// </summary>
@@ -634,6 +640,14 @@ public sealed class MusicCleanupService : IMusicCleanupService
                     continue;
                 }
 
+                // Another drive would mean a copy: slow, twice the space, and
+                // the library file no longer shares the download's.
+                if (!string.Equals(Path.GetPathRoot(Path.GetFullPath(move.From)), Path.GetPathRoot(Path.GetFullPath(move.To)), StringComparison.OrdinalIgnoreCase))
+                {
+                    skipped.Add($"{Path.GetFileName(move.From)} (it would go to another drive)");
+                    continue;
+                }
+
                 Directory.CreateDirectory(Path.GetDirectoryName(move.To)!);
 
                 // Same drive, so this is a rename: instant, and a file still
@@ -727,6 +741,75 @@ public sealed class MusicCleanupService : IMusicCleanupService
         Forget(issue);
 
         return message;
+    }
+
+    public async Task<string> TagAndTidyAsync(MusicIssue issue, string path, MusicTags tags)
+    {
+        if (string.IsNullOrWhiteSpace(tags.Album) || string.IsNullOrWhiteSpace(tags.Artist ?? tags.AlbumArtist))
+        {
+            return "It needs at least an artist and an album to know where it goes.";
+        }
+
+        if (!File.Exists(path))
+        {
+            return $"{Path.GetFileName(path)} isn't there any more.";
+        }
+
+        var parts = MusicTagParts.Title | MusicTagParts.Artist | MusicTagParts.AlbumArtist | MusicTagParts.Album | MusicTagParts.Track | MusicTagParts.Year;
+        var problems = await _tagTarget.WriteAsync([(path, tags, parts)], await SeedingCheck.CreateAsync(_torrents));
+        var tagProblem = problems.TryGetValue(path, out var why) ? why : null;
+
+        // Moved by what was typed in, even when the file itself couldn't take the tags.
+        var track = Result?.AllTracks.FirstOrDefault(found => string.Equals(found.Path, path, StringComparison.OrdinalIgnoreCase));
+
+        if (track is not null)
+        {
+            track.Tags = tags;
+        }
+
+        var move = MusicAnalyzer.MovesByTags(issue.Folder, [new MusicTrack { Path = path, Tags = tags }], Layout).Single();
+
+        var single = new MusicIssue
+        {
+            Kind = MusicIssueKind.Folder,
+            Key = "loose|" + issue.Folder,
+            Title = issue.Title,
+            Folder = issue.Folder,
+            Paths = [path],
+            Moves = [move]
+        };
+
+        // Not in the list, so the tidy below leaves the card to be updated here.
+        var message = await TidyAsync(single, null);
+
+        if (Result is not null && Result.Issues.Contains(issue))
+        {
+            var left = issue.Paths.Where(other => !string.Equals(other, path, StringComparison.OrdinalIgnoreCase)).ToList();
+            var index = Result.Issues.IndexOf(issue);
+
+            Result.Issues.RemoveAt(index);
+
+            if (left.Count > 0)
+            {
+                Result.Issues.Insert(index, new MusicIssue
+                {
+                    Kind = issue.Kind,
+                    Key = issue.Key,
+                    Title = $"{left.Count} track(s) not in any album folder",
+                    Detail = issue.Detail,
+                    Folder = issue.Folder,
+                    Paths = left,
+                    Bytes = left.Sum(other => File.Exists(other) ? new FileInfo(other).Length : 0),
+                    Moves = issue.Moves.Where(other => !string.Equals(other.From, path, StringComparison.OrdinalIgnoreCase)).ToList()
+                });
+            }
+
+            Changed?.Invoke();
+        }
+
+        return tagProblem is null
+            ? message
+            : $"{message} The file's own tags weren't changed: {tagProblem}";
     }
 
     // Every move of a misnamed folder goes under one target folder.

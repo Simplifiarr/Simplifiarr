@@ -241,6 +241,44 @@ else
                                 </details>
                             }
 
+                            @if (issue.Key.StartsWith("loose|", StringComparison.Ordinal) && Untagged(issue) is { Count: > 0 } untagged)
+                            {
+                                <ul class="list-unstyled mb-2">
+                                    @foreach (var path in untagged.Take(25))
+                                    {
+                                        <li class="mb-2">
+                                            <div class="d-flex gap-2 align-items-center flex-wrap">
+                                                <span class="text-break">@Path.GetFileName(path)</span>
+                                                <span class="cell-note">no album in its tags</span>
+                                                @if (_tagging?.Path != path)
+                                                {
+                                                    <button type="button" class="btn btn-secondary btn-sm" disabled="@_working" @onclick="() => StartTagging(path)">Fix tags...</button>
+                                                }
+                                            </div>
+
+                                            @if (_tagging is { } form && form.Path == path)
+                                            {
+                                                <div class="row g-2 mt-1">
+                                                    <div class="col-sm-6"><label class="form-label cell-note mb-0">Artist</label><input class="form-control form-control-sm" @bind="form.Artist" /></div>
+                                                    <div class="col-sm-6"><label class="form-label cell-note mb-0">Album artist (if not the same)</label><input class="form-control form-control-sm" @bind="form.AlbumArtist" /></div>
+                                                    <div class="col-sm-6"><label class="form-label cell-note mb-0">Album (a single's own title is fine)</label><input class="form-control form-control-sm" @bind="form.Album" /></div>
+                                                    <div class="col-sm-6"><label class="form-label cell-note mb-0">Title</label><input class="form-control form-control-sm" @bind="form.Title" /></div>
+                                                    <div class="col-3 col-sm-2"><label class="form-label cell-note mb-0">Track</label><input class="form-control form-control-sm" inputmode="numeric" @bind="form.Track" /></div>
+                                                    <div class="col-3 col-sm-2"><label class="form-label cell-note mb-0">Year</label><input class="form-control form-control-sm" inputmode="numeric" @bind="form.Year" /></div>
+                                                </div>
+                                                <div class="d-flex gap-2 flex-wrap align-items-center mt-2">
+                                                    <button type="button" class="btn btn-primary btn-sm" disabled="@(_working || string.IsNullOrWhiteSpace(form.Artist) || string.IsNullOrWhiteSpace(form.Album))" @onclick="() => TagAndTidyAsync(issue, form)">
+                                                        @(_working ? "Working..." : "Save tags and move")
+                                                    </button>
+                                                    <button type="button" class="btn btn-secondary btn-sm" disabled="@_working" @onclick="() => _tagging = null">Cancel</button>
+                                                    <span class="cell-note">Moves it to <code>@TaggedTarget(issue, form)</code></span>
+                                                </div>
+                                            }
+                                        </li>
+                                    }
+                                </ul>
+                            }
+
                             <div class="d-flex gap-2 flex-wrap align-items-center">
                                 @if (_confirm == issue.Key)
                                 {
@@ -631,6 +669,89 @@ else
                 $"{match.Release.Media.Count} disc(s), {match.Release.TrackCount} tracks",
                 $"{match.Tracks.Count} of yours matched"
             }.Where(part => !string.IsNullOrEmpty(part)));
+
+    private sealed class TagForm
+    {
+        public string Path { get; init; } = string.Empty;
+        public string? Artist { get; set; }
+        public string? AlbumArtist { get; set; }
+        public string? Album { get; set; }
+        public string? Title { get; set; }
+        public string? Track { get; set; }
+        public string? Year { get; set; }
+
+        public MusicTags ToTags(MusicTags? old) => new()
+        {
+            Title = Clean(Title),
+            Artist = Clean(Artist),
+            AlbumArtist = Clean(AlbumArtist),
+            Album = Clean(Album),
+            Track = int.TryParse(Track, out var track) && track > 0 ? track : null,
+            Year = Clean(Year),
+            Disc = old?.Disc,
+            Genre = old?.Genre
+        };
+
+        private static string? Clean(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+    }
+
+    private TagForm? _tagging;
+
+    // The loose tracks Tidy can't place: they have no album to go by.
+    private static List<string> Untagged(MusicIssue issue) =>
+        issue.Paths.Where(path => !issue.Moves.Any(move => string.Equals(move.From, path, StringComparison.OrdinalIgnoreCase))).ToList();
+
+    private MusicTags? TagsOf(string path) =>
+        Cleanup.Result?.AllTracks.FirstOrDefault(track => string.Equals(track.Path, path, StringComparison.OrdinalIgnoreCase))?.Tags;
+
+    // What's in the tags, else "Artist - Title" from the file's name; a single's album is its title.
+    private void StartTagging(string path)
+    {
+        var tags = TagsOf(path);
+        var name = Path.GetFileNameWithoutExtension(path);
+        var split = name.Split(" - ", 2, StringSplitOptions.TrimEntries);
+        var artist = tags?.Artist ?? (split.Length == 2 ? split[0] : null);
+        var title = tags?.Title is { Length: > 0 } tagged && tagged != name ? tagged : split.Length == 2 ? split[1] : name;
+
+        _tagging = new TagForm
+        {
+            Path = path,
+            Artist = artist,
+            AlbumArtist = tags?.AlbumArtist,
+            Album = tags?.Album ?? title,
+            Title = title,
+            Track = tags?.Track?.ToString(),
+            Year = tags?.Year
+        };
+    }
+
+    private string TaggedTarget(MusicIssue issue, TagForm form)
+    {
+        if (string.IsNullOrWhiteSpace(form.Album) || string.IsNullOrWhiteSpace(form.Artist ?? form.AlbumArtist))
+        {
+            return "(needs an artist and an album)";
+        }
+
+        var move = MusicAnalyzer.MovesByTags(issue.Folder, [new MusicTrack { Path = form.Path, Tags = form.ToTags(null) }], Cleanup.Layout).Single();
+
+        return Path.GetDirectoryName(move.To)!;
+    }
+
+    private async Task TagAndTidyAsync(MusicIssue issue, TagForm form)
+    {
+        _working = true;
+
+        try
+        {
+            _message = await Cleanup.TagAndTidyAsync(issue, form.Path, form.ToTags(TagsOf(form.Path)));
+            _messageOk = !_message.Contains("; left", StringComparison.Ordinal) && !_message.Contains("weren't changed", StringComparison.Ordinal) && !_message.StartsWith("It needs", StringComparison.Ordinal);
+            _tagging = null;
+        }
+        finally
+        {
+            _working = false;
+        }
+    }
 
     private async Task LookUpAsync(string folder)
     {

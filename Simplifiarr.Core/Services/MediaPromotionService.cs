@@ -315,7 +315,15 @@ public class MediaPromotionService
         // Music keeps the folders it came in, below the downloads folder.
         if (definition is MusicDefinition)
         {
-            metadata.SourceFolder = FolderBelow(definition.GetDownloadPath(profile), file.FullPath);
+            var downloads = definition.GetDownloadPath(profile);
+
+            metadata.SourceFolder = FolderBelow(downloads, file.FullPath);
+
+            // Already linked into this library, wherever tidying moved it.
+            if (MoviePromotionCandidateService.FindLibraryLink(file.FullPath, [libraryPath], [downloads]) is not null)
+            {
+                return null;
+            }
         }
 
         // A plain video keeps the folder it came in, below the downloads folder.
