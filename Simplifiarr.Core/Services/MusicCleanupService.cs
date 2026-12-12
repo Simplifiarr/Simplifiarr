@@ -35,6 +35,13 @@ public interface IMusicCleanupService
     Task<string> TagAndTidyAsync(MusicIssue issue, string path, MusicTags tags);
 
     /// <summary>
+    /// Keeps one copy of an album and sends the others to Quarantine. When
+    /// the copy kept is one Tidy couldn't move because the other was
+    /// already there, it then takes that place.
+    /// </summary>
+    Task<string> KeepCopyAsync(MusicIssue issue, string keepFolder);
+
+    /// <summary>
     /// What a track is by its sound (AcoustID, then MusicBrainz for the
     /// albums it's on), for a track whose tags say too little. Each answer
     /// is a full set of tags; Problem says why there are none.
@@ -639,15 +646,22 @@ public sealed class MusicCleanupService : IMusicCleanupService
 
         var moved = 0;
         var skipped = new List<string>();
+        var already = new List<MusicMove>();
         var done = new List<(string From, string To)>();
 
         foreach (var move in moves)
         {
             try
             {
+                if (string.Equals(Path.GetFullPath(move.From), Path.GetFullPath(move.To), StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
                 if (File.Exists(move.To))
                 {
                     skipped.Add($"{Path.GetFileName(move.From)} (one is already there)");
+                    already.Add(move);
                     continue;
                 }
 
@@ -750,6 +764,77 @@ public sealed class MusicCleanupService : IMusicCleanupService
             });
 
         Forget(issue);
+
+        // Tracks that found one already in their place: two copies to choose
+        // between, in the card's place.
+        if (batch is null && AlreadyThere(issue, already) is { } choice && Result is not null)
+        {
+            Result.Issues.Add(choice);
+            Changed?.Invoke();
+        }
+
+        return message;
+    }
+
+    /// <summary>
+    /// A card to keep one of two copies, for tracks that couldn't move
+    /// because a track was already in their place; null when there are none.
+    /// The two copies' tracks are listed in the same order.
+    /// </summary>
+    public static MusicIssue? AlreadyThere(MusicIssue issue, IReadOnlyList<MusicMove> already)
+    {
+        var pairs = already.Where(move => File.Exists(move.From) && File.Exists(move.To)).ToList();
+
+        if (pairs.Count == 0)
+        {
+            return null;
+        }
+
+        static string Formats(IEnumerable<string> paths) =>
+            string.Join("/", paths.Select(path => Path.GetExtension(path).TrimStart('.').ToUpperInvariant()).Distinct());
+
+        var here = pairs.Select(move => move.From).ToList();
+        var there = pairs.Select(move => move.To).ToList();
+        var hereBytes = here.Sum(path => new FileInfo(path).Length);
+        var thereBytes = there.Sum(path => new FileInfo(path).Length);
+        var hereFolder = Path.GetDirectoryName(here[0])!;
+        var thereFolder = Path.GetDirectoryName(there[0])!;
+        var same = hereBytes == thereBytes;
+
+        return new MusicIssue
+        {
+            Kind = MusicIssueKind.Folder,
+            Key = "already|" + hereFolder,
+            Title = $"{pairs.Count} track(s) are already in \"{Path.GetFileName(thereFolder)}\"",
+            Detail = same
+                ? "Tidy couldn't move them: a track of the same name and size is already there. Keep one copy; the other goes to Quarantine."
+                : "Tidy couldn't move them: tracks of the same name are already there, but a different size (another edition or quality). Keep the one you want; the other goes to Quarantine.",
+            Folder = hereFolder,
+            Paths = here,
+            Bytes = Math.Min(hereBytes, thereBytes),
+            Copies =
+            [
+                new MusicCopy(thereFolder, Formats(there), there.Count, thereBytes, thereBytes >= hereBytes, there),
+                new MusicCopy(hereFolder, Formats(here), here.Count, hereBytes, thereBytes < hereBytes, here)
+            ]
+        };
+    }
+
+    public async Task<string> KeepCopyAsync(MusicIssue issue, string keepFolder)
+    {
+        var others = issue.Copies.Where(copy => !string.Equals(copy.Folder, keepFolder, StringComparison.OrdinalIgnoreCase)).ToList();
+        var message = await QuarantineAsync(issue, others.SelectMany(copy => copy.Paths).ToList());
+
+        // Kept the copy that couldn't move: now its place is free.
+        if (issue.Key.StartsWith("already|", StringComparison.Ordinal) && issue.Copies.Count == 2 &&
+            string.Equals(issue.Copies[1].Folder, keepFolder, StringComparison.OrdinalIgnoreCase))
+        {
+            var moves = issue.Copies[1].Paths.Zip(issue.Copies[0].Paths, (from, to) => new MusicMove(from, to)).ToList();
+
+            var tidy = new MusicIssue { Kind = MusicIssueKind.Folder, Key = "moved|" + keepFolder, Title = issue.Title, Folder = keepFolder, Paths = issue.Copies[1].Paths, Moves = moves };
+
+            message += " " + await TidyAsync(tidy, null);
+        }
 
         return message;
     }

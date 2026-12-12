@@ -413,6 +413,65 @@ public class MusicFileTests : TempFolderTest
     }
 
     [TestMethod]
+    public async Task Tracks_already_in_their_place_offer_a_copy_to_keep()
+    {
+        var root = Path.Combine(Folder, "Music");
+        var download = Path.Combine(root, "Low Tide - Harbour Lights (2019) [FLAC]", "Harbour Lights (2019)");
+        var sorted = Path.Combine(root, "Low Tide", "Harbour Lights (2019)");
+        Directory.CreateDirectory(download);
+        Directory.CreateDirectory(sorted);
+        File.WriteAllText(Path.Combine(download, "01 Pier.flac"), "older edition");
+        File.WriteAllText(Path.Combine(sorted, "01 Pier.flac"), "the remaster, which is bigger");
+
+        var issue = new MusicIssue
+        {
+            Kind = MusicIssueKind.Folder,
+            Key = "named|" + download,
+            Folder = download,
+            Paths = [Path.Combine(download, "01 Pier.flac")],
+            Moves = [new MusicMove(Path.Combine(download, "01 Pier.flac"), Path.Combine(sorted, "01 Pier.flac"))]
+        };
+
+        var choice = MusicCleanupService.AlreadyThere(issue, issue.Moves)!;
+
+        Assert.HasCount(2, choice.Copies);
+        Assert.AreEqual(sorted, choice.Copies.Single(copy => copy.Suggested).Folder, "The bigger copy is suggested.");
+        StringAssert.Contains(choice.Detail, "different size");
+
+        // Keeping the copy that couldn't move: the other goes, and it takes its place.
+        var settings = new DriveSettings(new SimplifiarrSettings());
+        var quarantine = new FakeQuarantine();
+        await new MusicCleanupService(settings, quarantine, new HistoryService(settings)).KeepCopyAsync(choice, download);
+
+        Assert.AreEqual("older edition", File.ReadAllText(Path.Combine(sorted, "01 Pier.flac")));
+        Assert.HasCount(1, quarantine.Files);
+        Assert.IsFalse(File.Exists(Path.Combine(download, "01 Pier.flac")));
+    }
+
+    [TestMethod]
+    public async Task Keeping_the_copy_already_there_quarantines_the_other()
+    {
+        var root = Path.Combine(Folder, "Music");
+        var download = Path.Combine(root, "Download");
+        var sorted = Path.Combine(root, "Low Tide", "Harbour Lights (2019)");
+        Directory.CreateDirectory(download);
+        Directory.CreateDirectory(sorted);
+        File.WriteAllText(Path.Combine(download, "01 Pier.flac"), "same");
+        File.WriteAllText(Path.Combine(sorted, "01 Pier.flac"), "same");
+
+        var move = new MusicMove(Path.Combine(download, "01 Pier.flac"), Path.Combine(sorted, "01 Pier.flac"));
+        var choice = MusicCleanupService.AlreadyThere(new MusicIssue { Folder = download }, [move])!;
+
+        StringAssert.Contains(choice.Detail, "same name and size");
+
+        var settings = new DriveSettings(new SimplifiarrSettings());
+        await new MusicCleanupService(settings, new FakeQuarantine(), new HistoryService(settings)).KeepCopyAsync(choice, sorted);
+
+        Assert.IsTrue(File.Exists(Path.Combine(sorted, "01 Pier.flac")));
+        Assert.IsFalse(File.Exists(Path.Combine(download, "01 Pier.flac")));
+    }
+
+    [TestMethod]
     public async Task A_loose_track_needs_an_artist_and_album()
     {
         var root = Path.Combine(Folder, "Music");

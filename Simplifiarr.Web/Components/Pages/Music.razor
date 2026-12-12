@@ -312,7 +312,7 @@ else
                                 {
                                     <button type="button" class="btn btn-primary btn-sm" @onclick="() => _confirm = issue.Key">Tidy...</button>
                                 }
-                                else if (issue.Kind == MusicIssueKind.Duplicate || issue.CanQuarantine)
+                                else if (issue.Kind == MusicIssueKind.Duplicate || issue.Copies.Count > 0 || issue.CanQuarantine)
                                 {
                                     <button type="button" class="btn btn-outline-danger btn-sm" @onclick="() => _confirm = issue.Key">
                                         @(issue.Key == "empty" ? "Remove them..." : issue.Copies.Count > 0 ? "Keep the ticked copy..." : "Quarantine...")
@@ -921,6 +921,7 @@ else
     private string ConfirmNote(MusicIssue issue) =>
         issue.CanTidy && issue.Key.StartsWith("split|") && issue.Paths.Count > 0 ? $"Moves {issue.Moves.Count} track(s) into one folder, and sends {issue.Paths.Count} that were in both to Quarantine."
         : issue.CanTidy ? $"Moves {issue.Moves.Count} file(s). A file already at the new place is left where it is."
+        : issue.Copies.Count > 0 && issue.Key.StartsWith("already|") && Kept(issue) == issue.Copies[^1].Folder ? "Sends the copy already there to Quarantine, then moves these into its place."
         : issue.Copies.Count > 0 ? $"Keeps {Kept(issue)} and sends the other copies to Quarantine."
         : issue.Key == "empty" ? "Deletes the empty folders."
         : $"Sends {issue.Paths.Count} file(s) to Quarantine.";
@@ -939,7 +940,7 @@ else
             {
                 var keep = Kept(issue);
 
-                _message = await Cleanup.QuarantineAsync(issue, issue.Copies.Where(copy => copy.Folder != keep).SelectMany(copy => copy.Paths).ToList());
+                _message = keep is null ? "Pick the copy to keep." : await Cleanup.KeepCopyAsync(issue, keep);
             }
             else
             {
