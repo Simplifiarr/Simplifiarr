@@ -425,7 +425,9 @@ else
             var detail =
                 status.HitAndRuns is { } count && count > (status.SeenHitAndRuns ?? 0)
                     ? $"It counts {Count(count, "hit-and-run", "hit-and-runs")} against you, up from {status.SeenHitAndRuns ?? 0:N0}."
-                    : "Your account there has a warning.";
+                    : status.OnRatioWatch
+                        ? $"You're on ratio watch there: ratio {status.Ratio:0.##}, and it requires {status.RequiredRatio:0.##}."
+                        : "Your account there has a warning.";
 
             yield return ($"{name}: check your account", $"{detail} Seed Check shows which torrents are short of their limit.", "seed-check", "Seed Check");
         }

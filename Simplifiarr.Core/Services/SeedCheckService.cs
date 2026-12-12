@@ -33,7 +33,10 @@ public interface ISeedCheckService
     /// <summary>The tracker sites your account is read from.</summary>
     IReadOnlyList<TrackerSite> Sites { get; }
 
-    /// <summary>Adds a site, or replaces the one with the same id. Returns a problem, or null.</summary>
+    /// <summary>
+    /// Adds a site, or changes the one with the same id. When changing one,
+    /// a key or cookie left blank keeps the saved one. Returns a problem, or null.
+    /// </summary>
     string? SaveSite(TrackerSite site);
 
     void RemoveSite(Guid id);
@@ -204,13 +207,39 @@ public sealed partial class SeedCheckService : ISeedCheckService
         }
     }
 
-    public string? SaveSite(TrackerSite site)
+    public string? SaveSite(TrackerSite given)
     {
-        site.Name = site.Name.Trim();
-        site.Url = site.Url.Trim().TrimEnd('/');
-        site.ApiKey = site.ApiKey.Trim();
-        site.CookieUid = site.CookieUid.Trim();
-        site.CookiePass = site.CookiePass.Trim();
+        // A copy, so a saved key filled in below never finds its way back to the form.
+        var site = new TrackerSite
+        {
+            Id = given.Id,
+            Name = given.Name.Trim(),
+            Kind = given.Kind,
+            Url = given.Url.Trim().TrimEnd('/'),
+            ApiKey = given.ApiKey.Trim(),
+            CookieUid = given.CookieUid.Trim(),
+            CookiePass = given.CookiePass.Trim()
+        };
+
+        var existing = _siteStore.Sites.FirstOrDefault(item => item.Id == site.Id);
+
+        if (existing is not null)
+        {
+            if (site.ApiKey.Length == 0)
+            {
+                site.ApiKey = existing.ApiKey;
+            }
+
+            if (site.CookieUid.Length == 0)
+            {
+                site.CookieUid = existing.CookieUid;
+            }
+
+            if (site.CookiePass.Length == 0)
+            {
+                site.CookiePass = existing.CookiePass;
+            }
+        }
 
         if (TrackerSiteClient.Problem(site) is { } problem)
         {
@@ -233,6 +262,13 @@ public sealed partial class SeedCheckService : ISeedCheckService
             else
             {
                 _siteStore.Sites[index] = site;
+
+                // Another kind of site or address reads something else: start its readings afresh.
+                if (existing is not null && (existing.Kind != site.Kind || !string.Equals(existing.Url, site.Url, StringComparison.OrdinalIgnoreCase)))
+                {
+                    Store.Sites.RemoveAll(status => status.SiteId == site.Id);
+                    JsonFileStore.Save(File, Store);
+                }
             }
 
             JsonFileStore.Save(SitesFile, _siteStore);
@@ -260,7 +296,7 @@ public sealed partial class SeedCheckService : ISeedCheckService
             if (Store.Sites.FirstOrDefault(status => status.SiteId == id) is { } status)
             {
                 status.SeenHitAndRuns = status.HitAndRuns;
-                status.SeenWarnings = status.HitAndRunWarned == true || status.Warned == true;
+                status.SeenWarnings = status.HasWarning;
             }
 
             Persist();
@@ -304,6 +340,7 @@ public sealed partial class SeedCheckService : ISeedCheckService
                     status.Warned = account.Warned;
                     status.Ratio = account.Ratio;
                     status.SeedingOnSite = account.Seeding;
+                    status.RequiredRatio = account.RequiredRatio;
 
                     if (first)
                     {
@@ -311,7 +348,7 @@ public sealed partial class SeedCheckService : ISeedCheckService
                     }
 
                     // A warning that's gone resets, so a new one is warned about again.
-                    if (account.HitAndRunWarned != true && account.Warned != true)
+                    if (!status.HasWarning)
                     {
                         status.SeenWarnings = false;
                     }

@@ -105,7 +105,7 @@
     <h2 class="section-title">Tracker sites</h2>
     <p class="cell-note">
         Your account on each tracker's own site, read after each Check: the hit-and-runs it counts against you and any warning.
-        Home warns when the count goes up. Only reads. UNIT3D sites need the API key from your profile's settings;
+        Home warns when the count goes up. Only reads. UNIT3D and Gazelle sites need the API key from your profile's settings (Gazelle has no hit-and-runs, so ratio watch is shown instead);
         DigitalCore needs the uid and pass cookies from a logged-in browser (DevTools, Application, Cookies), and they need copying again when they run out.
         Keys and cookies are kept in their own file, never in Settings or a support bundle.
     </p>
@@ -131,7 +131,7 @@
                         <tr @key="site.Id">
                             <td>
                                 <div class="file-name">@site.Name</div>
-                                <div class="cell-note">@(site.Kind == TrackerSiteKind.DigitalCore ? "DigitalCore, cookies" : "UNIT3D, API key")@(status is null ? " · not read yet" : $" · read {TimeAgo.Since(status.CheckedUtc)}")</div>
+                                <div class="cell-note">@KindName(site.Kind)@(status is null ? " · not read yet" : $" · read {TimeAgo.Since(status.CheckedUtc)}")</div>
                                 @if (status?.Problem is { } siteProblem)
                                 {
                                     <div class="cell-note status-warn">@siteProblem</div>
@@ -158,6 +158,10 @@
                                 {
                                     <div class="cell-note status-warn">Your account has a warning</div>
                                 }
+                                @if (status?.OnRatioWatch == true)
+                                {
+                                    <div class="cell-note status-warn">On ratio watch: below the @status.RequiredRatio?.ToString("0.##") the site requires</div>
+                                }
                             </td>
                             <td>
                                 @if (status is not null)
@@ -166,13 +170,20 @@
                                     <div class="cell-note">@status.SeedingHere.ToString("N0") seeding in qBittorrent</div>
                                 }
                             </td>
-                            <td>@(status?.Ratio is { } ratio ? ratio.ToString("0.##") : "-")</td>
+                            <td>
+                                @(status?.Ratio is { } ratio ? ratio.ToString("0.##") : "-")
+                                @if (status?.RequiredRatio is > 0 and var required)
+                                {
+                                    <div class="cell-note">needs @required.ToString("0.##")</div>
+                                }
+                            </td>
                             <td>
                                 <div class="cell-actions">
                                     @if (status?.NeedsAttention == true)
                                     {
                                         <button type="button" class="btn btn-primary btn-sm" @onclick="() => Service.MarkSeen(site.Id)">Got it</button>
                                     }
+                                    <button type="button" class="btn btn-secondary btn-sm" @onclick="() => EditSite(site)">Edit</button>
                                     <button type="button" class="btn btn-secondary btn-sm" @onclick="() => Service.RemoveSite(site.Id)">Remove</button>
                                 </div>
                             </td>
@@ -184,11 +195,16 @@
     }
 
     <div class="panel p-3 mt-2">
+        @if (_editing is not null)
+        {
+            <div class="form-label">Changing @_editing.Name. Leave a key or cookie blank to keep the saved one.</div>
+        }
         <div class="d-flex flex-wrap gap-2 align-items-end">
             <div>
                 <label class="form-label" for="site-kind">Kind</label>
                 <select id="site-kind" class="form-select form-select-sm" @bind="_newSite.Kind">
                     <option value="@TrackerSiteKind.Unit3d">UNIT3D (API key)</option>
+                    <option value="@TrackerSiteKind.Gazelle">Gazelle (API key)</option>
                     <option value="@TrackerSiteKind.DigitalCore">DigitalCore (cookies)</option>
                 </select>
             </div>
@@ -204,27 +220,31 @@
             {
                 <div>
                     <label class="form-label" for="site-uid">uid cookie</label>
-                    <input id="site-uid" type="password" autocomplete="off" class="form-control form-control-sm" @bind="_newSite.CookieUid" />
+                    <input id="site-uid" type="password" autocomplete="off" class="form-control form-control-sm" placeholder="@SavedHint(_editing?.HasCookies)" @bind="_newSite.CookieUid" />
                 </div>
                 <div>
                     <label class="form-label" for="site-pass">pass cookie</label>
-                    <input id="site-pass" type="password" autocomplete="off" class="form-control form-control-sm" @bind="_newSite.CookiePass" />
+                    <input id="site-pass" type="password" autocomplete="off" class="form-control form-control-sm" placeholder="@SavedHint(_editing?.HasCookies)" @bind="_newSite.CookiePass" />
                 </div>
             }
             else
             {
                 <div>
                     <label class="form-label" for="site-key">API key</label>
-                    <input id="site-key" type="password" autocomplete="off" class="form-control form-control-sm w-16rem" @bind="_newSite.ApiKey" />
+                    <input id="site-key" type="password" autocomplete="off" class="form-control form-control-sm w-16rem" placeholder="@SavedHint(_editing?.HasKey)" @bind="_newSite.ApiKey" />
                 </div>
             }
-            <button type="button" class="btn btn-primary btn-sm" @onclick="AddSite">Add site</button>
+            <button type="button" class="btn btn-primary btn-sm" @onclick="AddSite">@(_editing is null ? "Add site" : "Save")</button>
+            @if (_editing is not null)
+            {
+                <button type="button" class="btn btn-secondary btn-sm" @onclick="CancelEdit">Cancel</button>
+            }
         </div>
         @if (_siteProblem is not null)
         {
             <div class="cell-note status-warn mt-2">@_siteProblem</div>
         }
-        <div class="cell-note mt-2">To change a key or cookies, remove the site and add it again. Press Check now to read a new site straight away.</div>
+        <div class="cell-note mt-2">Press Check now to read a new or changed site straight away.</div>
     </div>
 </section>
 
@@ -249,16 +269,48 @@
     private TrackerSite _newSite = new();
     private string? _siteProblem;
 
+    // The site being changed: what's saved, without its key or cookies.
+    private sealed record Editing(string Name, bool HasKey, bool HasCookies);
+
+    private Editing? _editing;
+
     private void AddSite()
     {
         _siteProblem = Service.SaveSite(_newSite);
 
         if (_siteProblem is null)
         {
-            _message = $"Added {_newSite.Name}. It's read at the next Check.";
+            var name = Service.Sites.FirstOrDefault(site => site.Id == _newSite.Id)?.Name ?? _newSite.Name;
+            _message = _editing is null ? $"Added {name}. It's read at the next Check." : $"Saved {name}.";
             _newSite = new TrackerSite { Kind = _newSite.Kind };
+            _editing = null;
         }
     }
+
+    // The key and cookies never go back to the browser: the form starts with them blank.
+    private void EditSite(TrackerSite site)
+    {
+        _siteProblem = null;
+        _newSite = new TrackerSite { Id = site.Id, Name = site.Name, Kind = site.Kind, Url = site.Url };
+        _editing = new Editing(site.Name, site.ApiKey.Length > 0, site.CookieUid.Length > 0 && site.CookiePass.Length > 0);
+    }
+
+    private void CancelEdit()
+    {
+        _siteProblem = null;
+        _newSite = new TrackerSite { Kind = _newSite.Kind };
+        _editing = null;
+    }
+
+    private static string? SavedHint(bool? saved) => saved == true ? "saved; blank keeps it" : null;
+
+    private static string KindName(TrackerSiteKind kind) =>
+        kind switch
+        {
+            TrackerSiteKind.DigitalCore => "DigitalCore, cookies",
+            TrackerSiteKind.Gazelle => "Gazelle, API key",
+            _ => "UNIT3D, API key"
+        };
 
     private SeedCheckStore Store => Service.Store;
 

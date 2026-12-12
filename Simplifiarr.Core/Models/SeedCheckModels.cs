@@ -92,6 +92,9 @@ public enum TrackerSiteKind
     /// <summary>A UNIT3D site: an API key from your profile.</summary>
     Unit3d,
 
+    /// <summary>A Gazelle site: an API key (token) from your profile's settings.</summary>
+    Gazelle,
+
     /// <summary>DigitalCore: the uid and pass cookies from a logged-in browser.</summary>
     DigitalCore
 }
@@ -111,7 +114,7 @@ public sealed class TrackerSite
     /// <summary>The site's address, "https://tracker.example.org".</summary>
     public string Url { get; set; } = string.Empty;
 
-    /// <summary>UNIT3D: the API key.</summary>
+    /// <summary>UNIT3D and Gazelle: the API key.</summary>
     public string ApiKey { get; set; } = string.Empty;
 
     /// <summary>DigitalCore: the uid cookie.</summary>
@@ -147,6 +150,13 @@ public sealed class TrackerSiteStatus
 
     public double? Ratio { get; set; }
 
+    /// <summary>Gazelle: the ratio you must keep.</summary>
+    public double? RequiredRatio { get; set; }
+
+    /// <summary>Below the ratio the site requires (Gazelle's ratio watch).</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool OnRatioWatch => Ratio is { } ratio && RequiredRatio is > 0 and var required && ratio < required;
+
     /// <summary>How many torrents the site sees you seeding.</summary>
     public int? SeedingOnSite { get; set; }
 
@@ -163,5 +173,9 @@ public sealed class TrackerSiteStatus
     [System.Text.Json.Serialization.JsonIgnore]
     public bool NeedsAttention =>
         Problem is null &&
-        (HitAndRuns is { } count && count > (SeenHitAndRuns ?? 0) || !SeenWarnings && (HitAndRunWarned == true || Warned == true));
+        (HitAndRuns is { } count && count > (SeenHitAndRuns ?? 0) || !SeenWarnings && HasWarning);
+
+    /// <summary>A warning on the account, or ratio watch.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool HasWarning => HitAndRunWarned == true || Warned == true || OnRatioWatch;
 }

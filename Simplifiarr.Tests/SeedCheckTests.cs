@@ -249,3 +249,59 @@ public class TrackerSiteTests : TempFolderTest
             Task.FromResult<(TrackerAccount?, string?)>((Account, null));
     }
 }
+
+[TestClass]
+public class TrackerSiteEditTests : TempFolderTest
+{
+    [TestMethod]
+    public void Gazelle_accounts_are_read_from_the_index_and_profile()
+    {
+        var index = TrackerSiteClient.ParseGazelleIndex(
+            """{"status":"success","response":{"username":"gulls","id":42,"userstats":{"uploaded":500,"downloaded":1000,"ratio":0.5,"requiredratio":0.6,"class":"Member","seedingcount":7}}}""");
+
+        Assert.AreEqual(42, index?.Id);
+        Assert.AreEqual(0.5, index?.Account.Ratio);
+        Assert.AreEqual(0.6, index?.Account.RequiredRatio);
+        Assert.AreEqual(7, index?.Account.Seeding);
+        Assert.IsNull(index?.Account.HitAndRuns, "Gazelle has no hit-and-runs.");
+
+        Assert.IsNull(TrackerSiteClient.ParseGazelleIndex("""{"status":"failure","error":"bad token"}"""));
+
+        var user = TrackerSiteClient.ParseGazelleUser("""{"status":"success","response":{"personal":{"warned":true},"community":{"seeding":null}}}""");
+
+        Assert.IsTrue(user?.Warned);
+        Assert.IsNull(user?.Seeding, "Hidden by the site's privacy setting.");
+
+        var watch = new TrackerSiteStatus { Ratio = 0.5, RequiredRatio = 0.6 };
+        Assert.IsTrue(watch.OnRatioWatch);
+        Assert.IsTrue(watch.NeedsAttention);
+    }
+
+    [TestMethod]
+    public void Changing_a_site_keeps_a_blank_key_and_starts_afresh_on_a_new_kind()
+    {
+        var service = new SeedCheckService(SeedCheckTests.FakeClient.Create(), null, Path.Combine(Folder, "seed-check.json"), Path.Combine(Folder, "tracker-sites.json"));
+        var site = new TrackerSite { Url = "https://tracker.example.org", ApiKey = "first-key" };
+
+        Assert.IsNull(service.SaveSite(site));
+        service.Store.Sites.Add(new TrackerSiteStatus { SiteId = site.Id, HitAndRuns = 1 });
+
+        // Renamed, key left blank: the saved key stays, and so do its readings.
+        Assert.IsNull(service.SaveSite(new TrackerSite { Id = site.Id, Name = "Pier", Url = site.Url }));
+        Assert.AreEqual("first-key", service.Sites.Single().ApiKey);
+        Assert.AreEqual("Pier", service.Sites[0].Name);
+        Assert.HasCount(1, service.Store.Sites);
+
+        // Another kind: same key, readings start afresh.
+        Assert.IsNull(service.SaveSite(new TrackerSite { Id = site.Id, Name = "Pier", Url = site.Url, Kind = TrackerSiteKind.Gazelle }));
+        Assert.AreEqual("first-key", service.Sites[0].ApiKey);
+        Assert.IsEmpty(service.Store.Sites);
+
+        // A new key replaces it.
+        Assert.IsNull(service.SaveSite(new TrackerSite { Id = site.Id, Name = "Pier", Url = site.Url, Kind = TrackerSiteKind.Gazelle, ApiKey = "second-key" }));
+        Assert.AreEqual("second-key", service.Sites[0].ApiKey);
+
+        // Cookies are needed when it becomes DigitalCore.
+        Assert.IsNotNull(service.SaveSite(new TrackerSite { Id = site.Id, Url = site.Url, Kind = TrackerSiteKind.DigitalCore }));
+    }
+}
