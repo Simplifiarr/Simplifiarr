@@ -35,6 +35,14 @@ public interface IMusicCleanupService
     Task<string> TagAndTidyAsync(MusicIssue issue, string path, MusicTags tags);
 
     /// <summary>
+    /// What a track is by its sound (AcoustID, then MusicBrainz for the
+    /// albums it's on), for a track whose tags say too little. Each answer
+    /// is a full set of tags; Problem says why there are none.
+    /// </summary>
+    Task<(IReadOnlyList<MusicTags> Answers, string? Problem)> IdentifyAsync(string path) =>
+        Task.FromResult<(IReadOnlyList<MusicTags>, string?)>(([], "Identifying by sound isn't available."));
+
+    /// <summary>
     /// Tidies every one of these that can be tidied, and remembers each file
     /// it moved so <see cref="UndoTidyAllAsync"/> can put them back.
     /// </summary>
@@ -82,8 +90,11 @@ public sealed class MusicCleanupService : IMusicCleanupService
     /// <summary>How albums are named: Lidarr's naming, read at each scan.</summary>
     public MusicLayout Layout { get; private set; } = MusicLayout.Default;
 
-    public MusicCleanupService(ISettingsService settings, IQuarantineService quarantine, IHistoryService history, IMusicBrainzClient? musicBrainz = null, ITorrentClient? torrents = null, IJellyfinClient? jellyfin = null, IArrPathService? arr = null)
+    private readonly MusicListener? _listener;
+
+    public MusicCleanupService(ISettingsService settings, IQuarantineService quarantine, IHistoryService history, IMusicBrainzClient? musicBrainz = null, ITorrentClient? torrents = null, IJellyfinClient? jellyfin = null, IArrPathService? arr = null, MusicListener? listener = null)
     {
+        _listener = listener;
         _arr = arr;
         _jellyfin = jellyfin;
         _tagTarget = new MusicTagTarget(settings, jellyfin);
@@ -755,7 +766,7 @@ public sealed class MusicCleanupService : IMusicCleanupService
             return $"{Path.GetFileName(path)} isn't there any more.";
         }
 
-        var parts = MusicTagParts.Title | MusicTagParts.Artist | MusicTagParts.AlbumArtist | MusicTagParts.Album | MusicTagParts.Track | MusicTagParts.Year;
+        var parts = MusicTagParts.Title | MusicTagParts.Artist | MusicTagParts.AlbumArtist | MusicTagParts.Album | MusicTagParts.Track | MusicTagParts.Disc | MusicTagParts.Year;
         var problems = await _tagTarget.WriteAsync([(path, tags, parts)], await SeedingCheck.CreateAsync(_torrents));
         var tagProblem = problems.TryGetValue(path, out var why) ? why : null;
 
@@ -810,6 +821,103 @@ public sealed class MusicCleanupService : IMusicCleanupService
         return tagProblem is null
             ? message
             : $"{message} The file's own tags weren't changed: {tagProblem}";
+    }
+
+    public async Task<(IReadOnlyList<MusicTags> Answers, string? Problem)> IdentifyAsync(string path)
+    {
+        if (_listener is null)
+        {
+            return ([], "Identifying by sound isn't available.");
+        }
+
+        var info = new FileInfo(path);
+
+        if (!info.Exists)
+        {
+            return ([], $"{info.Name} isn't there any more.");
+        }
+
+        var track = new MusicTrack { Path = path, Folder = info.DirectoryName ?? string.Empty, Extension = info.Extension, SizeBytes = info.Length };
+        var hearing = await _listener.HearAsync([track]);
+
+        if (hearing.Problem is { } problem && hearing.Tracks.Count == 0)
+        {
+            return ([], problem);
+        }
+
+        if (!hearing.Tracks.TryGetValue(path, out var heard) || heard.Score < MusicListener.SureEnough || heard.Recordings.Count == 0)
+        {
+            return ([], "AcoustID doesn't know this recording.");
+        }
+
+        return (await AnswersAsync(heard, _musicBrainz), null);
+    }
+
+    /// <summary>
+    /// The tags each album a heard recording is on would give it: up to five
+    /// albums, the first recording's first. Just its artist and title when
+    /// MusicBrainz can't be asked about the albums.
+    /// </summary>
+    public static async Task<IReadOnlyList<MusicTags>> AnswersAsync(HeardTrack heard, IMusicBrainzClient? musicBrainz)
+    {
+        var answers = new List<MusicTags>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var recording in heard.Recordings.Take(3))
+        {
+            foreach (var releaseId in musicBrainz is null ? [] : recording.ReleaseIds.Take(5))
+            {
+                if (answers.Count >= 5)
+                {
+                    break;
+                }
+
+                MbRelease? release;
+
+                try
+                {
+                    release = await musicBrainz!.GetReleaseAsync(releaseId);
+                }
+                catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or InvalidOperationException)
+                {
+                    release = null;
+                }
+
+                if (release is null)
+                {
+                    continue;
+                }
+
+                var medium = release.Media.FirstOrDefault(found => found.Tracks.Any(onIt => string.Equals(onIt.RecordingId, recording.Id, StringComparison.OrdinalIgnoreCase)));
+                var onRelease = medium?.Tracks.First(onIt => string.Equals(onIt.RecordingId, recording.Id, StringComparison.OrdinalIgnoreCase));
+                var artist = onRelease?.Artist ?? recording.Artist ?? release.Artist;
+
+                var answer = new MusicTags
+                {
+                    Title = onRelease?.Title ?? recording.Title,
+                    Artist = artist,
+                    AlbumArtist = string.Equals(release.Artist, artist, StringComparison.OrdinalIgnoreCase) ? null : release.Artist,
+                    Album = release.Title,
+                    Year = release.Year,
+                    Track = onRelease?.Position,
+                    Disc = release.Media.Count > 1 ? medium?.Position : null
+                };
+
+                // The same album out in several countries is one answer.
+                if (seen.Add($"{answer.Album}|{answer.Year}|{answer.Track}"))
+                {
+                    answers.Add(answer);
+                }
+            }
+
+            if (answers.Count == 0 && recording.Title is not null && recording.Artist is not null &&
+                seen.Add($"{recording.Title}||"))
+            {
+                answers.Add(new MusicTags { Title = recording.Title, Artist = recording.Artist, Album = recording.Title });
+            }
+        }
+
+        return answers;
     }
 
     // Every move of a misnamed folder goes under one target folder.

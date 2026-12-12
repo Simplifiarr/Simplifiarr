@@ -258,6 +258,26 @@ else
 
                                             @if (_tagging is { } form && form.Path == path)
                                             {
+                                                <div class="d-flex gap-2 flex-wrap align-items-center mt-2">
+                                                    <button type="button" class="btn btn-secondary btn-sm" disabled="@(_working || _identifying)" @onclick="() => IdentifyAsync(form)">
+                                                        @(_identifying ? "Listening..." : "Identify by sound")
+                                                    </button>
+                                                    <span class="cell-note">@(form.Heard is null ? "AcoustID knows a song by how it sounds, even with no tags at all." : form.HeardNote)</span>
+                                                </div>
+
+                                                @if (form.Heard is { Count: > 0 } answers)
+                                                {
+                                                    <div class="d-flex flex-column gap-1 mt-2">
+                                                        @foreach (var answer in answers)
+                                                        {
+                                                            <button type="button" class="btn btn-outline-secondary btn-sm text-start" @onclick="() => form.Use(answer)">
+                                                                <strong>@answer.Artist - @answer.Title</strong>
+                                                                <span class="cell-note d-block">@answer.Album@(answer.Year is { } year ? $" ({year})" : null)@(answer.Track is { } number ? $" · track {number}" : null)@(answer.AlbumArtist is { } albumArtist ? $" · album by {albumArtist}" : null)</span>
+                                                            </button>
+                                                        }
+                                                    </div>
+                                                }
+
                                                 <div class="row g-2 mt-1">
                                                     <div class="col-sm-6"><label class="form-label cell-note mb-0">Artist</label><input class="form-control form-control-sm" @bind="form.Artist" /></div>
                                                     <div class="col-sm-6"><label class="form-label cell-note mb-0">Album artist (if not the same)</label><input class="form-control form-control-sm" @bind="form.AlbumArtist" /></div>
@@ -679,6 +699,22 @@ else
         public string? Title { get; set; }
         public string? Track { get; set; }
         public string? Year { get; set; }
+        public int? Disc { get; set; }
+
+        /// <summary>What it was heard as; null until asked.</summary>
+        public IReadOnlyList<MusicTags>? Heard { get; set; }
+        public string? HeardNote { get; set; }
+
+        public void Use(MusicTags answer)
+        {
+            Artist = answer.Artist;
+            AlbumArtist = answer.AlbumArtist;
+            Album = answer.Album;
+            Title = answer.Title;
+            Track = answer.Track?.ToString();
+            Year = answer.Year;
+            Disc = answer.Disc;
+        }
 
         public MusicTags ToTags(MusicTags? old) => new()
         {
@@ -688,7 +724,7 @@ else
             Album = Clean(Album),
             Track = int.TryParse(Track, out var track) && track > 0 ? track : null,
             Year = Clean(Year),
-            Disc = old?.Disc,
+            Disc = Disc,
             Genre = old?.Genre
         };
 
@@ -721,8 +757,29 @@ else
             Album = tags?.Album ?? title,
             Title = title,
             Track = tags?.Track?.ToString(),
-            Year = tags?.Year
+            Year = tags?.Year,
+            Disc = tags?.Disc
         };
+    }
+
+    private bool _identifying;
+
+    private async Task IdentifyAsync(TagForm form)
+    {
+        _identifying = true;
+
+        try
+        {
+            var (answers, problem) = await Cleanup.IdentifyAsync(form.Path);
+
+            form.Heard = answers;
+            form.HeardNote =
+                problem ?? (answers.Count == 1 ? "Heard as this. Press it to fill in the tags." : $"Heard on {answers.Count} albums. Press the one you want.");
+        }
+        finally
+        {
+            _identifying = false;
+        }
     }
 
     private string TaggedTarget(MusicIssue issue, TagForm form)

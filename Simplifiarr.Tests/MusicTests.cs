@@ -284,6 +284,40 @@ public class MusicAnalyzerTests
     }
 
     [TestMethod]
+    public async Task A_track_heard_by_sound_gets_the_tags_of_each_album_it_is_on()
+    {
+        static MbRelease Release(string id, string title, string artist, string year, string country) =>
+            new(id, title, artist, year, country, null,
+                [new MbMedium(1, "CD", [new MbTrack(1, "Gulls", artist) { RecordingId = "other" }, new MbTrack(2, "Pier", "Low Tide") { RecordingId = "rec-pier" }])]);
+
+        var musicBrainz = new MetadataMusicServiceTests.FakeMusicBrainz(
+            Release("album", "Harbour Lights", "Low Tide", "2019", "GB"),
+            Release("album-us", "Harbour Lights", "Low Tide", "2019", "US"),
+            Release("mix", "Summer Mix", "Various Artists", "2021", "GB"));
+
+        var heard = new HeardTrack(0.95, [new HeardRecording("rec-pier", "Pier", "Low Tide", ["album", "album-us", "mix"])]);
+
+        var answers = await MusicCleanupService.AnswersAsync(heard, musicBrainz);
+
+        Assert.HasCount(2, answers, "The same album out in two countries is one answer.");
+        Assert.AreEqual("Harbour Lights", answers[0].Album);
+        Assert.AreEqual(2, answers[0].Track);
+        Assert.IsNull(answers[0].AlbumArtist);
+        Assert.AreEqual("Various Artists", answers[1].AlbumArtist);
+    }
+
+    [TestMethod]
+    public async Task A_track_heard_without_albums_still_gets_its_artist_and_title()
+    {
+        var heard = new HeardTrack(0.95, [new HeardRecording("rec-pier", "Pier", "Low Tide", [])]);
+
+        var answer = (await MusicCleanupService.AnswersAsync(heard, null)).Single();
+
+        Assert.AreEqual("Low Tide", answer.Artist);
+        Assert.AreEqual("Pier", answer.Album);
+    }
+
+    [TestMethod]
     public void A_download_folder_naming_the_artist_is_not_their_artist_folder()
     {
         var tracks = new[]
