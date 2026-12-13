@@ -100,6 +100,29 @@ public interface ICrossSeedScanService
 
     void Stop();
 
+    /// <summary>The whole-library search, running, paused or finished; null when there's none.</summary>
+    LibraryScanStatus? LibraryScan => null;
+
+    /// <summary>
+    /// Starts searching every chosen library folder in turn, as a search for
+    /// one release would, after skipping those already seeding or searched
+    /// lately. Replaces any earlier whole-library search; keeps the matches.
+    /// </summary>
+    Task StartLibraryScanAsync(LibraryScanChoice choice) => Task.CompletedTask;
+
+    /// <summary>Carries on a paused whole-library search from the folder it had reached.</summary>
+    Task ResumeLibraryScanAsync() => Task.CompletedTask;
+
+    /// <summary>Pauses the whole-library search after the folder it's on; it doesn't resume by itself.</summary>
+    void PauseLibraryScan()
+    {
+    }
+
+    /// <summary>Forgets a paused or finished whole-library search; its matches stay.</summary>
+    void ForgetLibraryScan()
+    {
+    }
+
     /// <summary>
     /// Hardlinks each match's files into the cross-seed folder under the
     /// names the new torrent expects, then adds the torrent to the client,

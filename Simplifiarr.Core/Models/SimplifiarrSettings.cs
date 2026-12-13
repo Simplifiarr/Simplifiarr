@@ -331,6 +331,13 @@ public class SimplifiarrSettings
     /// <summary>A search by itself adds what it proves for a new tracker, stopped.</summary>
     public bool CrossSeedAutoAdd { get; set; }
 
+    /// <summary>
+    /// A whole-library search stopped by a restart, or by trackers that
+    /// stopped answering, carries on by itself (after an hour for trackers).
+    /// One you paused waits for you.
+    /// </summary>
+    public bool CrossSeedLibraryAutoResume { get; set; }
+
     [JsonIgnore]
     public int CrossSeedEffectiveHours =>
         CrossSeedEveryHours > 0 ? CrossSeedEveryHours : AutoScanCrossSeed ? 24 : 0;

@@ -60,6 +60,7 @@ public sealed class AutoScanService : BackgroundService
                 try
                 {
                     await RunIfDueAsync(stoppingToken);
+                    await ResumeLibrarySearchIfDueAsync();
                     await SearchCrossSeedsIfDueAsync(stoppingToken);
                     await SearchSizeReductionIfDueAsync(stoppingToken);
                 }
@@ -134,6 +135,28 @@ public sealed class AutoScanService : BackgroundService
         AppLog.Info($"Storage: queued {suggestions.Count} automatic move(s) off full drives.");
 
         _mover.Enqueue(suggestions.Select(suggestion => new StorageMoveRequest(suggestion.Title, suggestion.ToLibraryPath)));
+    }
+
+    /// <summary>
+    /// With "Carry on by itself" ticked, a whole-library cross-seed search
+    /// that a restart or refusing trackers stopped is resumed once it's due.
+    /// It runs on in the background for hours, so it isn't waited for.
+    /// </summary>
+    private async Task ResumeLibrarySearchIfDueAsync()
+    {
+        var settings = await _settings.GetSettingsAsync();
+
+        if (!settings.CrossSeedLibraryAutoResume ||
+            _crossSeed.LibraryScan is not { State: LibraryScanState.Paused, ResumeAfterUtc: { } due } ||
+            due > DateTime.UtcNow ||
+            _scans.Progress.IsRunning || _crossSeed.IsScanning || _sizeReduction.IsSearching)
+        {
+            return;
+        }
+
+        AppLog.Info("Whole-library cross-seed search resumed by itself.");
+
+        _ = _crossSeed.ResumeLibraryScanAsync();
     }
 
     /// <summary>

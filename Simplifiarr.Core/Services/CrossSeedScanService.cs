@@ -51,7 +51,9 @@ public partial class CrossSeedScanService : ICrossSeedScanService
         IMediaCatalogService catalog,
         IWholeTorrentCandidateService wholeTorrent,
         ISettingsService settings,
-        string? dataFolder = null)
+        string? dataFolder = null,
+        ISonarrClient? sonarr = null,
+        IRadarrClient? radarr = null)
     {
         _client = client;
         _prowlarr = prowlarr;
@@ -61,9 +63,13 @@ public partial class CrossSeedScanService : ICrossSeedScanService
         _wholeTorrent = wholeTorrent;
         _settings = settings;
         _dataFolder = dataFolder;
+        _sonarr = sonarr;
+        _radarr = radarr;
 
         _history = (_dataFolder is null ? null : JsonFileStore.Load<History>(Path.Combine(_dataFolder, HistoryFileName))) ?? new History();
         _matches = LoadFound();
+
+        LoadLibrary();
     }
 
     public bool IsScanning { get; private set; }
@@ -151,7 +157,7 @@ public partial class CrossSeedScanService : ICrossSeedScanService
 
         return new TorrentRecord
         {
-            TorrentHash = "library:" + Path.GetFullPath(folder).ToLowerInvariant(),
+            TorrentHash = LibraryHash(folder),
             Name = searchAs.Trim(),
             ContentPath = folder,
             SavePath = Path.GetDirectoryName(folder) ?? folder,
@@ -160,6 +166,10 @@ public partial class CrossSeedScanService : ICrossSeedScanService
             Status = TorrentStatus.Seeding
         };
     }
+
+    /// <summary>What a library folder's searches are remembered under, as a torrent's are under its hash.</summary>
+    public static string LibraryHash(string folder) =>
+        "library:" + Path.GetFullPath(folder).ToLowerInvariant();
 
     /// <summary>A library folder that can be searched for, and the library it's in.</summary>
     public sealed record LibraryFolder(string Path, string Root)
@@ -1081,6 +1091,12 @@ public partial class CrossSeedScanService : ICrossSeedScanService
         int total,
         string torrentName)
     {
+        // A whole-library search counts folders, not the one it's on.
+        if (LibraryScan is { State: LibraryScanState.Running } library)
+        {
+            (done, total) = (library.Done, library.Total);
+        }
+
         Progress =
             new CrossSeedScanProgress(done, total, torrentName, Matches.Count);
 

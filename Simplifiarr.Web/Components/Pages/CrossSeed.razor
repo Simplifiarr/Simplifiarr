@@ -16,10 +16,20 @@
             Subtitle="Finds other torrents of files you already seed, so you can seed the same files on more trackers without downloading them again. A torrent only counts once its pieces have been checked against your files.">
     @if (Scanner.IsScanning)
     {
-        <button type="button" class="btn btn-secondary" @onclick="Scanner.Stop">
-            <i class="bi bi-stop-fill" aria-hidden="true"></i>
-            Stop
-        </button>
+        @if (Scanner.LibraryScan is { State: LibraryScanState.Running })
+        {
+            <button type="button" class="btn btn-secondary" @onclick="Scanner.PauseLibraryScan">
+                <i class="bi bi-pause-fill" aria-hidden="true"></i>
+                Pause
+            </button>
+        }
+        else
+        {
+            <button type="button" class="btn btn-secondary" @onclick="Scanner.Stop">
+                <i class="bi bi-stop-fill" aria-hidden="true"></i>
+                Stop
+            </button>
+        }
     }
     else
     {
@@ -211,7 +221,137 @@
     </div>
 }
 
-@if (Scanner.Progress is { } progress)
+@if (_isSetUp)
+{
+    var library = Scanner.LibraryScan;
+
+    <details class="panel mb-3" open="@(library is not null)">
+        <summary>
+            <strong>Search the whole library</strong>
+            <span class="cell-note ms-1">@LibrarySummary(library)</span>
+        </summary>
+
+        @if (library is null || library.State == LibraryScanState.Finished)
+        {
+            @if (library is not null)
+            {
+                <div class="mt-2">
+                    <strong>@library.What: finished.</strong>
+                    @CrossSeedScanService.Summary(library)
+                    <span class="cell-note d-block">Started @library.StartedUtc.ToLocalTime().ToString("g").</span>
+                </div>
+            }
+
+            <div class="cell-note mt-2">
+                Searches every film folder and TV season in turn, as "Search this release only" would, so it takes hours.
+                Folders already seeding in @Client.Name, and ones searched in the last @_settings.CrossSeedSkipRecentDays day(s), are skipped.
+                Sonarr's and Radarr's history give each folder's original release name to search for.
+                It saves its place after every folder: pause it any time and carry on later, even after a restart.
+            </div>
+
+            <div class="mt-2">
+                <label class="detail-label" for="lib-what">Search</label>
+                <select id="lib-what" class="form-select" @bind="_libraryWhat" disabled="@IsBusy">
+                    <option value="movies">Films</option>
+                    <option value="tv">TV</option>
+                    <option value="both">Films, then TV</option>
+                    <option value="show">One show</option>
+                </select>
+            </div>
+
+            @if (_libraryWhat == "show")
+            {
+                <div class="mt-2">
+                    <label class="detail-label" for="lib-show">Show</label>
+                    @if (_shows is null)
+                    {
+                        <div class="cell-note">Listing your shows...</div>
+                    }
+                    else
+                    {
+                        <select id="lib-show" class="form-select" @bind="_libraryShow" disabled="@IsBusy">
+                            <option value="">Choose a show...</option>
+                            @foreach (var show in _shows)
+                            {
+                                <option value="@show.Path">@show.Relative</option>
+                            }
+                        </select>
+                    }
+                </div>
+            }
+
+            <div class="d-flex gap-2 mt-2">
+                <button type="button" class="btn btn-secondary btn-sm"
+                        disabled="@(IsBusy || _settings.CrossSeedNoTrackers || _libraryWhat == "show" && string.IsNullOrWhiteSpace(_libraryShow))"
+                        @onclick="StartLibrary">
+                    <i class="bi bi-collection" aria-hidden="true"></i>
+                    Start whole-library search
+                </button>
+                @if (library is not null)
+                {
+                    <button type="button" class="btn btn-outline-secondary btn-sm" disabled="@IsBusy" @onclick="Scanner.ForgetLibraryScan">Clear</button>
+                }
+            </div>
+        }
+        else
+        {
+            <div class="mt-2">
+                <strong>@library.What: @(library.Done) of @library.Total folder(s)</strong>
+                @if (library.State == LibraryScanState.Running && library.Left is { } left)
+                {
+                    <text> · about @Duration(left) left</text>
+                }
+                <div class="cell-note">@CrossSeedScanService.Summary(library)</div>
+                @if (library.State == LibraryScanState.Paused)
+                {
+                    <div class="cell-note">@library.Note</div>
+                    @if (_settings.CrossSeedLibraryAutoResume && library.ResumeAfterUtc is { } due)
+                    {
+                        <div class="cell-note">Carries on by itself @(due <= DateTime.UtcNow ? "in a moment" : "at " + due.ToLocalTime().ToString("t")).</div>
+                    }
+                }
+            </div>
+
+            <div class="d-flex gap-2 mt-2">
+                @if (library.State == LibraryScanState.Running)
+                {
+                    <button type="button" class="btn btn-secondary btn-sm" @onclick="Scanner.PauseLibraryScan">
+                        <i class="bi bi-pause-fill" aria-hidden="true"></i>
+                        Pause
+                    </button>
+                }
+                else
+                {
+                    <button type="button" class="btn btn-secondary btn-sm" disabled="@(IsBusy || _settings.CrossSeedNoTrackers)" @onclick="ResumeLibrary">
+                        <i class="bi bi-play-fill" aria-hidden="true"></i>
+                        Resume
+                    </button>
+                    <button type="button" class="btn btn-outline-secondary btn-sm" disabled="@IsBusy" @onclick="Scanner.ForgetLibraryScan">Start over</button>
+                }
+            </div>
+        }
+
+        <div class="form-check mt-3">
+            <input id="lib-auto" class="form-check-input" type="checkbox" checked="@_settings.CrossSeedLibraryAutoResume"
+                   @onchange="e => SaveAsync(settings => settings.CrossSeedLibraryAutoResume = e.Value is true)" />
+            <label class="form-check-label" for="lib-auto">Carry on by itself</label>
+            <div class="cell-note">
+                After a restart, or an hour after the trackers stopped answering. Off: it waits for you to press Resume.
+                One you paused always waits for you.
+            </div>
+        </div>
+    </details>
+}
+
+@if (Scanner.LibraryScan is { State: LibraryScanState.Running } running && Scanner.Progress is { } libraryProgress)
+{
+    <div class="alert alert-info" role="status">
+        <strong>Searching folder @(Math.Min(running.Done + 1, running.Total)) of @running.Total</strong> -
+        @running.Found match(es) so far.
+        <div class="cell-note text-break">Now: @libraryProgress.CurrentTorrent. You can leave this page; the search carries on.</div>
+    </div>
+}
+else if (Scanner.Progress is { } progress)
 {
     <div class="alert alert-info" role="status">
         <strong>Checking torrent @(progress.Done + 1) of @progress.Total</strong> -
@@ -502,6 +642,9 @@ else
     {
         _wasScanning = Scanner.IsScanning;
 
+        // Its matches add to the list; they don't replace it.
+        _singleSearch = Scanner.LibraryScan is { State: LibraryScanState.Running };
+
         Scanner.Changed += OnChanged;
 
         var settings =
@@ -522,7 +665,13 @@ else
             _ = LoadIndexersAsync();
 
             // Listing every library folder takes a moment: done now, so typing is quick.
-            _ = Task.Run(() => _folders ??= CrossSeedScanService.LibraryFolders(settings));
+            _ = Task.Run(() =>
+            {
+                _folders ??= CrossSeedScanService.LibraryFolders(settings);
+                _shows = CrossSeedScanService.ShowFolders(settings);
+
+                _ = InvokeAsync(StateHasChanged);
+            });
 
             _torrents =
                 (await Client.TryGetTorrentsAsync())?
@@ -530,6 +679,60 @@ else
                     .OrderBy(torrent => torrent.Name, StringComparer.OrdinalIgnoreCase)
                     .ToList();
         }
+    }
+
+    private string _libraryWhat = "movies";
+    private string? _libraryShow;
+    private List<CrossSeedScanService.LibraryFolder>? _shows;
+
+    private static string LibrarySummary(LibraryScanStatus? library) =>
+        library is null ? "Every film and TV season, a folder at a time"
+        : library.State == LibraryScanState.Running ? $"{library.What}: running, {library.Done} of {library.Total}"
+        : library.State == LibraryScanState.Paused ? $"{library.What}: paused at {library.Done} of {library.Total}"
+        : $"{library.What}: finished, {library.Found} match(es)";
+
+    private static string Duration(TimeSpan span) =>
+        span.TotalMinutes < 1 ? "a minute"
+        : span.TotalHours < 1 ? $"{(int)Math.Ceiling(span.TotalMinutes)} min"
+        : span.TotalDays < 1 ? $"{(int)span.TotalHours} h {span.Minutes} min"
+        : $"{(int)span.TotalDays} d {span.Hours} h";
+
+    private void StartLibrary()
+    {
+        if (IsBusy)
+        {
+            return;
+        }
+
+        _addMessage = null;
+        _pending = [];
+        _singleSearch = true;
+
+        var choice =
+            _libraryWhat switch
+            {
+                "tv" => new LibraryScanChoice(false, true),
+                "both" => new LibraryScanChoice(true, true),
+                "show" => new LibraryScanChoice(false, false, _libraryShow),
+                _ => new LibraryScanChoice(true, false)
+            };
+
+        // Runs on its own for hours, so it carries on if this page is closed.
+        _ = Task.Run(() => Scanner.StartLibraryScanAsync(choice));
+    }
+
+    private void ResumeLibrary()
+    {
+        if (IsBusy)
+        {
+            return;
+        }
+
+        _addMessage = null;
+        _pending = [];
+        _singleSearch = true;
+
+        _ = Task.Run(Scanner.ResumeLibraryScanAsync);
     }
 
     private void Start()

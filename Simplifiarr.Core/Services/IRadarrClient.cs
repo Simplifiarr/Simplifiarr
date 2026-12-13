@@ -17,4 +17,10 @@ public interface IRadarrClient
 
     /// <summary>Radarr's movie folder format, or null if Radarr can't be reached.</summary>
     Task<ArrFolderFormats?> GetFolderFormatsAsync();
+
+    /// <summary>
+    /// The releases Radarr grabbed, imported or renamed from, newest first,
+    /// for finding what each title came as. Empty when Radarr can't be reached.
+    /// </summary>
+    Task<List<ArrGrab>> GetGrabsAsync() => Task.FromResult(new List<ArrGrab>());
 }

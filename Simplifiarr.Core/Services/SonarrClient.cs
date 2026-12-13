@@ -238,6 +238,18 @@ public class SonarrClient : ISonarrClient
         }
     }
 
+    public async Task<List<ArrGrab>> GetGrabsAsync()
+    {
+        try
+        {
+            return await ArrHistory.ReadAsync(SendAsync, "includeSeries=true&includeEpisode=true");
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
+    }
+
     private async Task<string?> SendAsync(
         string relativePath)
     {

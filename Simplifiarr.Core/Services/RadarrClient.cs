@@ -156,6 +156,18 @@ public class RadarrClient : IRadarrClient
         }
     }
 
+    public async Task<List<ArrGrab>> GetGrabsAsync()
+    {
+        try
+        {
+            return await ArrHistory.ReadAsync(SendAsync, "includeMovie=true");
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
+    }
+
     private async Task<string?> SendAsync(
         string relativePath)
     {
