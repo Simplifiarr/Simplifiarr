@@ -526,6 +526,29 @@ public class CrossSeedTests : TempFolderTest
     }
 
     [TestMethod]
+    public async Task A_search_that_finds_nothing_the_right_size_says_so()
+    {
+        var album = Path.Combine(Folder, "Music", "Low Tide", "Harbour Lights (2019)");
+        Directory.CreateDirectory(album);
+        File.WriteAllBytes(Path.Combine(album, "01 Pier.flac"), Bytes(4));
+
+        OnIndexer("Low Tide - Harbour Lights (2019) [FLAC]", Bytes(5, 90000));
+
+        await _crossSeed.ScanFolderAsync(album, "Low Tide - Harbour Lights");
+
+        StringAssert.Contains(_crossSeed.LastMessage, "1 result(s)");
+        StringAssert.Contains(_crossSeed.LastMessage, "none the size of your files");
+    }
+
+    [TestMethod]
+    public void Why_nothing_was_found_is_put_plainly()
+    {
+        Assert.AreEqual("The trackers had nothing for \"Pier\".", CrossSeedScanService.NothingFound(new(["Pier"], 0, 0, 3, false), 1));
+        StringAssert.Contains(CrossSeedScanService.NothingFound(new(["Pier"], 4, 2, 3, false), 1), "2 of 4 result(s)");
+        StringAssert.Contains(CrossSeedScanService.NothingFound(new([], 0, 0, 3, true), 1), "carries this kind");
+    }
+
+    [TestMethod]
     public async Task A_library_folder_needs_something_to_search_for()
     {
         var album = Path.Combine(Folder, "Music", "Low Tide");

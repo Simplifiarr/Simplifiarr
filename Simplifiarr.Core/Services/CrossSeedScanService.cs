@@ -365,6 +365,7 @@ public partial class CrossSeedScanService : ICrossSeedScanService
 
             var found = Matches.Count - foundBefore;
             var skipped = AlreadyInClient.Count - skippedBefore;
+            var tally = _tally;
 
             var message =
                 chosen is not null
@@ -374,6 +375,12 @@ public partial class CrossSeedScanService : ICrossSeedScanService
                     : token.IsCancellationRequested
                         ? $"Search stopped after {checkedCount.Done} of {checkedCount.Total} torrent(s). {found} match(es) found so far."
                         : $"Search finished. {found} new match(es) across {checkedCount.Total} torrent(s).";
+
+            // One search that found nothing: say what was asked and why nothing fitted.
+            if (chosen is not null && found == 0 && !token.IsCancellationRequested && !checkedCount.Refused && checkedCount.Failed == 0)
+            {
+                message += " " + NothingFound(tally, chosen.SizeBytes);
+            }
 
             if (checkedCount.Refused)
             {
@@ -530,6 +537,23 @@ public partial class CrossSeedScanService : ICrossSeedScanService
         Changed?.Invoke();
     }
 
+    /// <summary>What the last run's searches turned up, to explain a search that found nothing.</summary>
+    public sealed record SearchTally(IReadOnlyList<string> Queries, int Results, int SameSize, int Trackers, bool NoTracker);
+
+    private SearchTally _tally = new([], 0, 0, 0, false);
+
+    /// <summary>Why one search found nothing to add, in a sentence.</summary>
+    public static string NothingFound(SearchTally tally, long bytes)
+    {
+        var asked = string.Join(" and ", tally.Queries.Select(query => $"\"{query}\""));
+
+        return tally.NoTracker ? "None of the ticked trackers carries this kind of thing, so none was asked."
+            : tally.Queries.Count == 0 ? "There was nothing to search for."
+            : tally.Results == 0 ? $"The trackers had nothing for {asked}."
+            : tally.SameSize == 0 ? $"The trackers had {tally.Results} result(s) for {asked}, but none the size of your files ({SizeFormatter.FormatBytes(bytes)}), so none can be the same files."
+            : $"{tally.SameSize} of {tally.Results} result(s) for {asked} were the right size, but their files aren't exactly yours.";
+    }
+
     private async Task<(int Done, int Total, int Recent, int Failed, bool Refused)> ScanTorrentsAsync(
         List<TorrentRecord> allTorrents,
         IReadOnlyCollection<TorrentRecord> toSearch,
@@ -538,6 +562,8 @@ public partial class CrossSeedScanService : ICrossSeedScanService
         bool single,
         CancellationToken token)
     {
+        _tally = new SearchTally([], 0, 0, 0, settings.CrossSeedNoTrackers);
+
         var searchable =
             toSearch
                 .Where(IsSearchable)
@@ -600,6 +626,11 @@ public partial class CrossSeedScanService : ICrossSeedScanService
                     .Where(indexer => indexer.Enabled && (chosenIds is null || chosenIds.Contains(indexer.Id)))
                     .ToList();
 
+        var asked = new List<string>();
+        var results = 0;
+        var sameSize = 0;
+        var noTrackers = false;
+
         var done = 0;
         var searches = 0;
         var failed = 0;
@@ -652,6 +683,7 @@ public partial class CrossSeedScanService : ICrossSeedScanService
                 var fit = chosen.Where(indexer => CrossSeedKinds.Carries(indexer.Kinds, kinds)).ToList();
 
                 noTracker = fit.Count == 0;
+                noTrackers |= noTracker;
                 indexerIds = fit.Count == chosen.Count ? chosenIds : fit.Select(indexer => indexer.Id).ToList();
             }
 
@@ -681,6 +713,9 @@ public partial class CrossSeedScanService : ICrossSeedScanService
                 var releases =
                     await _prowlarr.TrySearchAsync(query, null, indexerIds);
 
+                asked.Add(query);
+                results += releases?.Count ?? 0;
+
                 // The search didn't happen; that's not "nothing there".
                 if (releases is null)
                 {
@@ -688,6 +723,8 @@ public partial class CrossSeedScanService : ICrossSeedScanService
 
                     break;
                 }
+
+                sameSize += SameContent(releases, sizes).Count();
 
                 foreach (var release in SameContent(releases, sizes).Take(CandidatesPerTorrent * group.Count()))
                 {
@@ -752,6 +789,8 @@ public partial class CrossSeedScanService : ICrossSeedScanService
 
             done += group.Count();
         }
+
+        _tally = new SearchTally(asked, results, sameSize, chosen.Count, noTrackers);
 
         return (done, torrents.Count, recent, failed, refused);
     }
