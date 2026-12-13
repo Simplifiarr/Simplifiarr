@@ -168,6 +168,7 @@ public class TrackerSiteTests : TempFolderTest
         var flat = TrackerSiteClient.ParseUnit3d("""{"username":"gulls","ratio":"3.99","seeding":156,"leeching":2,"hit_and_runs":1}""");
 
         Assert.AreEqual(1, flat?.HitAndRuns);
+        Assert.IsNull(flat?.ActiveHitAndRuns, "UNIT3D's API only gives the all-time count.");
         Assert.AreEqual(156, flat?.Seeding);
         Assert.AreEqual(3.99, flat?.Ratio);
 
@@ -184,9 +185,10 @@ public class TrackerSiteTests : TempFolderTest
     public void DigitalCore_accounts_are_read_from_the_status_user()
     {
         var account = TrackerSiteClient.ParseDigitalCore(
-            """{"user":{"id":7,"uploaded":3000,"downloaded":1000,"warned":"no","hnr_warned":"yes","hit_and_run_total":2,"myseedstotal":40},"settings":{"serverTime":1}}""");
+            """{"user":{"id":7,"uploaded":3000,"downloaded":1000,"warned":"no","hnr_warned":"yes","hit_and_run_total":2,"hnr":1,"myseedstotal":40},"settings":{"serverTime":1}}""");
 
-        Assert.AreEqual(2, account?.HitAndRuns);
+        Assert.AreEqual(2, account?.HitAndRuns, "All time.");
+        Assert.AreEqual(1, account?.ActiveHitAndRuns, "Still standing.");
         Assert.IsTrue(account?.HitAndRunWarned);
         Assert.IsFalse(account?.Warned);
         Assert.AreEqual(3.0, account?.Ratio);

@@ -336,6 +336,7 @@ public sealed partial class SeedCheckService : ISeedCheckService
                     var first = status.HitAndRuns is null && status.SeenHitAndRuns is null;
 
                     status.HitAndRuns = account.HitAndRuns;
+                    status.ActiveHitAndRuns = account.ActiveHitAndRuns;
                     status.HitAndRunWarned = account.HitAndRunWarned;
                     status.Warned = account.Warned;
                     status.Ratio = account.Ratio;

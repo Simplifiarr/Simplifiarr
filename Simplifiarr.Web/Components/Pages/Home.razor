@@ -424,7 +424,8 @@ else
             var name = SeedCheck.Sites.FirstOrDefault(site => site.Id == status.SiteId)?.Name ?? "A tracker site";
             var detail =
                 status.HitAndRuns is { } count && count > (status.SeenHitAndRuns ?? 0)
-                    ? $"It counts {Count(count, "hit-and-run", "hit-and-runs")} against you, up from {status.SeenHitAndRuns ?? 0:N0}."
+                    ? $"It has a new hit-and-run: {count:N0} all time, up from {status.SeenHitAndRuns ?? 0:N0}." +
+                      (status.ActiveHitAndRuns is { } active ? $" {Count(active, "is", "are")} still active." : "")
                     : status.OnRatioWatch
                         ? $"You're on ratio watch there: ratio {status.Ratio:0.##}, and it requires {status.RequiredRatio:0.##}."
                         : "Your account there has a warning.";

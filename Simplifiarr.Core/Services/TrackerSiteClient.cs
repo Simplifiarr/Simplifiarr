@@ -7,7 +7,9 @@ namespace Simplifiarr.Core.Services;
 
 /// <summary>What a tracker site says about your account.</summary>
 /// <param name="RequiredRatio">Gazelle: the ratio you must keep, below which you're on ratio watch.</param>
-public sealed record TrackerAccount(int? HitAndRuns, bool? HitAndRunWarned, bool? Warned, double? Ratio, int? Seeding, double? RequiredRatio = null);
+/// <param name="HitAndRuns">Every hit-and-run the site has ever counted against you; it only goes up.</param>
+/// <param name="ActiveHitAndRuns">Those still standing, when the site says; UNIT3D's API doesn't.</param>
+public sealed record TrackerAccount(int? HitAndRuns, bool? HitAndRunWarned, bool? Warned, double? Ratio, int? Seeding, double? RequiredRatio = null, int? ActiveHitAndRuns = null);
 
 /// <summary>Reads your account from a tracker site. Only reads.</summary>
 public interface ITrackerSiteClient
@@ -174,7 +176,11 @@ public sealed class TrackerSiteClient : ITrackerSiteClient
 
     // ------------------------------------------------------------ reading
 
-    /// <summary>UNIT3D's /api/user: flat, or wrapped in "data" on some sites; numbers may come as strings.</summary>
+    /// <summary>
+    /// UNIT3D's /api/user: flat, or wrapped in "data" on some sites; numbers
+    /// may come as strings. Its hit_and_runs is the all-time count; which are
+    /// still active is only on the site's own pages.
+    /// </summary>
     public static TrackerAccount? ParseUnit3d(string json)
     {
         try
@@ -290,7 +296,8 @@ public sealed class TrackerSiteClient : ITrackerSiteClient
                 Flag(user, "hnr_warned"),
                 Flag(user, "warned"),
                 uploaded is { } up && downloaded is > 0 and var down ? up / down : null,
-                (int?)Number(user, "myseedstotal"));
+                (int?)Number(user, "myseedstotal"),
+                ActiveHitAndRuns: (int?)Number(user, "hnr"));
         }
         catch (JsonException)
         {

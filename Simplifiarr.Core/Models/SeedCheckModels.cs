@@ -136,8 +136,11 @@ public sealed class TrackerSiteStatus
 
     public DateTime CheckedUtc { get; set; }
 
-    /// <summary>Hit-and-runs the site counts against you, or null when it didn't say.</summary>
+    /// <summary>Every hit-and-run the site has ever counted against you, or null when it didn't say. A rise is a new one.</summary>
     public int? HitAndRuns { get; set; }
+
+    /// <summary>The hit-and-runs still standing, or null when the site only gives the all-time count.</summary>
+    public int? ActiveHitAndRuns { get; set; }
 
     /// <summary>The count you last saw, so only a rise is warned about.</summary>
     public int? SeenHitAndRuns { get; set; }
