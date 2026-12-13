@@ -3,7 +3,7 @@ using Simplifiarr.Core.Utilities;
 
 namespace Simplifiarr.Core.Services;
 
-public class CrossSeedScanService : ICrossSeedScanService
+public partial class CrossSeedScanService : ICrossSeedScanService
 {
     // Per torrent, only the closest-sized releases are worth downloading.
     private const int CandidatesPerTorrent = 20;
@@ -125,11 +125,130 @@ public class CrossSeedScanService : ICrossSeedScanService
     public Task<List<ProwlarrIndexer>> GetIndexersAsync() =>
         _prowlarr.GetIndexersAsync();
 
-    public async Task ScanAsync(string? torrentHash = null, bool automatic = false)
+    public Task ScanAsync(string? torrentHash = null, bool automatic = false) =>
+        RunAsync(torrentHash, null, automatic);
+
+    public Task ScanFolderAsync(string folder, string searchAs) =>
+        RunAsync(null, FolderAsTorrent(folder, searchAs), false);
+
+    /// <summary>
+    /// A library folder in a torrent's place: searched for by
+    /// <paramref name="searchAs"/>, its files the ones to prove against.
+    /// </summary>
+    public static TorrentRecord FolderAsTorrent(string folder, string searchAs)
+    {
+        long size = 0;
+
+        try
+        {
+            size = File.Exists(folder)
+                ? new FileInfo(folder).Length
+                : new DirectoryInfo(folder).EnumerateFiles("*", SearchOption.AllDirectories).Sum(file => file.Length);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+        }
+
+        return new TorrentRecord
+        {
+            TorrentHash = "library:" + Path.GetFullPath(folder).ToLowerInvariant(),
+            Name = searchAs.Trim(),
+            ContentPath = folder,
+            SavePath = Path.GetDirectoryName(folder) ?? folder,
+            SizeBytes = size,
+            Progress = 1,
+            Status = TorrentStatus.Seeding
+        };
+    }
+
+    /// <summary>A library folder that can be searched for, and the library it's in.</summary>
+    public sealed record LibraryFolder(string Path, string Root)
+    {
+        public string Relative => System.IO.Path.GetRelativePath(Root, Path);
+    }
+
+    /// <summary>
+    /// Every folder in every library one or two levels down: a film or a
+    /// show, a season, an artist or an album.
+    /// </summary>
+    public static List<LibraryFolder> LibraryFolders(SimplifiarrSettings settings)
+    {
+        var roots =
+            settings.DriveProfiles
+                .Where(profile => profile.Enabled)
+                .SelectMany(profile => new[]
+                    {
+                        profile.MovieLibraryPath, profile.TvLibraryPath, profile.BookLibraryPath,
+                        profile.AudiobookLibraryPath, profile.MusicLibraryPath, profile.ComicLibraryPath
+                    }
+                    .Concat(profile.CustomFolders.Values.Select(folders => folders.LibraryPath)))
+                .Where(path => !string.IsNullOrWhiteSpace(path))
+                .Select(path => System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(path)))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Where(Directory.Exists)
+                .ToList();
+
+        var folders = new List<LibraryFolder>();
+        var options = new EnumerationOptions { IgnoreInaccessible = true, AttributesToSkip = FileAttributes.Hidden | FileAttributes.System };
+
+        foreach (var root in roots)
+        {
+            try
+            {
+                foreach (var top in Directory.EnumerateDirectories(root, "*", options))
+                {
+                    folders.Add(new LibraryFolder(top, root));
+
+                    try
+                    {
+                        folders.AddRange(Directory.EnumerateDirectories(top, "*", options).Select(inner => new LibraryFolder(inner, root)));
+                    }
+                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                    {
+                    }
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+
+        return folders;
+    }
+
+    /// <summary>
+    /// What to ask the indexers for a library folder: "Artist - Album" for
+    /// an album in its artist's folder, "Show S01" for a season, else the
+    /// folder's own name.
+    /// </summary>
+    public static string SearchName(LibraryFolder folder)
+    {
+        var name = System.IO.Path.GetFileName(folder.Path);
+        var parent = System.IO.Path.GetDirectoryName(folder.Path)!;
+
+        if (string.Equals(System.IO.Path.TrimEndingDirectorySeparator(parent), folder.Root, StringComparison.OrdinalIgnoreCase))
+        {
+            return name;
+        }
+
+        var parentName = System.IO.Path.GetFileName(parent);
+
+        if (SeasonFolder().Match(name) is { Success: true } season)
+        {
+            return $"{parentName} S{int.Parse(season.Groups[1].Value):00}";
+        }
+
+        return $"{parentName} - {name}";
+    }
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"^(?:season|series|staffel|saison)\s*(\d{1,2})$", System.Text.RegularExpressions.RegexOptions.IgnoreCase)]
+    private static partial System.Text.RegularExpressions.Regex SeasonFolder();
+
+    private async Task RunAsync(string? torrentHash, TorrentRecord? folder, bool automatic)
     {
         CancellationToken token;
 
-        var single = !string.IsNullOrWhiteSpace(torrentHash);
+        var single = !string.IsNullOrWhiteSpace(torrentHash) || folder is not null;
 
         lock (_sync)
         {
@@ -197,14 +316,28 @@ public class CrossSeedScanService : ICrossSeedScanService
             }
 
             var chosen =
-                single
+                folder ?? (single
                     ? allTorrents.FirstOrDefault(torrent =>
                         string.Equals(torrent.TorrentHash, torrentHash, StringComparison.OrdinalIgnoreCase))
-                    : null;
+                    : null);
 
             if (single && chosen is null)
             {
                 Finish(false, $"That torrent is no longer in {_client.Name}.");
+
+                return;
+            }
+
+            if (folder is not null && string.IsNullOrWhiteSpace(folder.Name))
+            {
+                Finish(false, "Type what to search the indexers for.");
+
+                return;
+            }
+
+            if (folder is not null && !IsSearchable(folder))
+            {
+                Finish(false, $"{folder.ContentPath} isn't there any more.");
 
                 return;
             }

@@ -162,28 +162,52 @@
     </details>
 }
 
-@if (_isSetUp && _torrents is { Count: > 0 })
+@if (_isSetUp)
 {
     <div class="panel mb-3">
-        <label class="detail-label" for="one-torrent">Or search for one torrent</label>
-        <div class="d-flex flex-wrap gap-2">
-            <select id="one-torrent" class="form-select fill-row" @bind="_selectedHash" disabled="@IsBusy">
-                <option value="">Choose a torrent...</option>
-                @foreach (var torrent in _torrents)
-                {
-                    <option value="@torrent.TorrentHash">@torrent.Name</option>
-                }
-            </select>
+        <label class="detail-label" for="find-one">Or search for one release</label>
+        <input id="find-one" class="form-control" placeholder="Type part of a torrent or library folder name..."
+               value="@_find" @oninput="e => Find(e.Value?.ToString())" disabled="@IsBusy" autocomplete="off" />
+        <div class="cell-note mt-1">Your torrents, and folders in your libraries even if they aren't in @Client.Name. Matches already in the list stay; this one's are added to them.</div>
 
-            <button type="button"
-                    class="btn btn-secondary"
-                    disabled="@(IsBusy || string.IsNullOrWhiteSpace(_selectedHash))"
-                    @onclick="StartOne">
-                <i class="bi bi-search" aria-hidden="true"></i>
-                Search this one
-            </button>
-        </div>
-        <div class="cell-note mt-1">Matches already in the list stay; this one's are added to them.</div>
+        @if (_picked is { } picked)
+        {
+            <div class="mt-2 p-2 border rounded">
+                <div class="text-break"><strong>@picked.Label</strong></div>
+                <div class="cell-note text-break">@picked.Note</div>
+
+                @if (picked.Folder is not null)
+                {
+                    <label class="form-label cell-note mt-2 mb-0" for="search-as">Search the indexers for</label>
+                    <input id="search-as" class="form-control form-control-sm" @bind="_searchAs" disabled="@IsBusy" />
+                    <div class="cell-note mt-1">Only a release with exactly these files is offered: one whose tags or names were changed since it was downloaded won't match.</div>
+                }
+
+                <div class="d-flex gap-2 mt-2">
+                    <button type="button" class="btn btn-secondary btn-sm" disabled="@(IsBusy || picked.Folder is not null && string.IsNullOrWhiteSpace(_searchAs))" @onclick="StartOne">
+                        <i class="bi bi-search" aria-hidden="true"></i>
+                        Search this release only
+                    </button>
+                    <button type="button" class="btn btn-outline-secondary btn-sm" disabled="@IsBusy" @onclick="() => _picked = null">Cancel</button>
+                </div>
+            </div>
+        }
+        else if (_found.Count > 0)
+        {
+            <div class="list-group mt-2">
+                @foreach (var item in _found)
+                {
+                    <button type="button" class="list-group-item list-group-item-action text-start" @onclick="() => Pick(item)">
+                        <span class="text-break">@item.Label</span>
+                        <span class="cell-note d-block text-break">@item.Note</span>
+                    </button>
+                }
+            </div>
+        }
+        else if (_find.Trim().Length >= 2)
+        {
+            <div class="cell-note mt-2">Nothing by that name.</div>
+        }
     </div>
 }
 
@@ -435,7 +459,6 @@ else
     // Torrents that can be searched for on their own; null if the client
     // couldn't be reached.
     private List<TorrentRecord>? _torrents = [];
-    private string _selectedHash = string.Empty;
 
     private bool _isSetUp;
     private bool _isAdding;
@@ -481,6 +504,9 @@ else
         {
             _ = LoadIndexersAsync();
 
+            // Listing every library folder takes a moment: done now, so typing is quick.
+            _ = Task.Run(() => _folders ??= CrossSeedScanService.LibraryFolders(settings));
+
             _torrents =
                 (await Client.TryGetTorrentsAsync())?
                     .Where(CrossSeedScanService.IsSearchable)
@@ -505,14 +531,61 @@ else
         _ = Task.Run(() => Scanner.ScanAsync());
     }
 
-    private void StartOne()
+    // One thing that can be searched for: a torrent, or a library folder.
+    private sealed record FindItem(string Label, string Note, string? Hash, CrossSeedScanService.LibraryFolder? Folder);
+
+    private string _find = string.Empty;
+    private List<FindItem> _found = [];
+    private FindItem? _picked;
+    private string _searchAs = string.Empty;
+    private List<CrossSeedScanService.LibraryFolder>? _folders;
+
+    private void Find(string? text)
     {
-        if (IsBusy || string.IsNullOrWhiteSpace(_selectedHash))
+        _find = text ?? string.Empty;
+        _picked = null;
+
+        var words = _find.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        if (_find.Trim().Length < 2 || words.Length == 0)
         {
+            _found = [];
+
             return;
         }
 
-        var hash = _selectedHash;
+        // Every word somewhere in the name, whatever the dots and dashes.
+        bool Has(string name) => words.All(word => name.Contains(word, StringComparison.OrdinalIgnoreCase));
+
+        _folders ??= _settings is null ? [] : CrossSeedScanService.LibraryFolders(_settings);
+
+        var torrents =
+            (_torrents ?? [])
+                .Where(torrent => Has(torrent.Name))
+                .Take(15)
+                .Select(torrent => new FindItem(torrent.Name, $"Torrent in {Client.Name}", torrent.TorrentHash, null));
+
+        var folders =
+            _folders
+                .Where(folder => Has(folder.Relative))
+                .Take(15)
+                .Select(folder => new FindItem(folder.Relative, $"Library folder: {folder.Path}", null, folder));
+
+        _found = torrents.Concat(folders).ToList();
+    }
+
+    private void Pick(FindItem item)
+    {
+        _picked = item;
+        _searchAs = item.Folder is { } folder ? CrossSeedScanService.SearchName(folder) : string.Empty;
+    }
+
+    private void StartOne()
+    {
+        if (IsBusy || _picked is not { } picked)
+        {
+            return;
+        }
 
         _addMessage = null;
         _pending = [];
@@ -520,7 +593,11 @@ else
         // Earlier matches stay, so ticks on them stay too.
         _singleSearch = true;
 
-        _ = Task.Run(() => Scanner.ScanAsync(hash));
+        var searchAs = _searchAs;
+
+        _ = picked.Folder is { } folder
+            ? Task.Run(() => Scanner.ScanFolderAsync(folder.Path, searchAs))
+            : Task.Run(() => Scanner.ScanAsync(picked.Hash));
     }
 
     // Raised from the scan's own thread - hop back onto this page's.

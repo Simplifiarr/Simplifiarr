@@ -79,6 +79,14 @@ public interface ICrossSeedScanService
     /// <summary>Takes matches off the list; the next search doesn't offer them again.</summary>
     void Dismiss(IReadOnlyCollection<CrossSeedScanResult> matches);
 
+    /// <summary>
+    /// Searches for a library folder that isn't (or is no longer) in the
+    /// client: its files are what any release is proven against, and
+    /// <paramref name="searchAs"/> is what the indexers are asked for.
+    /// Adds to the matches already found.
+    /// </summary>
+    Task ScanFolderAsync(string folder, string searchAs);
+
     void Stop();
 
     /// <summary>

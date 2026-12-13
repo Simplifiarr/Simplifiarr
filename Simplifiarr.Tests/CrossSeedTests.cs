@@ -504,6 +504,65 @@ public class CrossSeedTests : TempFolderTest
     }
 
     [TestMethod]
+    public async Task A_library_folder_not_in_qBittorrent_can_be_searched_and_added()
+    {
+        var content = Bytes(3);
+        var album = Path.Combine(Folder, "Music", "Low Tide", "Harbour Lights (2019)");
+        Directory.CreateDirectory(album);
+        var track = Path.Combine(album, "01 Pier.flac");
+        File.WriteAllBytes(track, content);
+
+        OnIndexer("Low Tide - Pier.flac", content);
+
+        await _crossSeed.ScanFolderAsync(album, "Low Tide - Harbour Lights");
+
+        Assert.IsTrue(_crossSeed.LastSucceeded, _crossSeed.LastMessage);
+        Assert.AreEqual("Low Tide - Harbour Lights", _prowlarr.Asked[0].Query);
+
+        var summary = await _crossSeed.AddAsync(_crossSeed.Matches);
+
+        Assert.AreEqual(1, summary.AddedToClient, string.Join("; ", summary.Problems));
+        Assert.AreEqual(2, await new HardlinkService().GetHardlinkCountAsync(track), "The library file is linked, not copied.");
+    }
+
+    [TestMethod]
+    public async Task A_library_folder_needs_something_to_search_for()
+    {
+        var album = Path.Combine(Folder, "Music", "Low Tide");
+        Directory.CreateDirectory(album);
+
+        await _crossSeed.ScanFolderAsync(album, "  ");
+
+        Assert.IsFalse(_crossSeed.LastSucceeded);
+        Assert.AreEqual(0, _prowlarr.Searches);
+    }
+
+    [TestMethod]
+    public void Library_folders_are_searched_for_by_artist_and_album_or_show_and_season()
+    {
+        var root = Path.Combine(Folder, "Library");
+
+        Assert.AreEqual("Low Tide - Harbour Lights (2019)", CrossSeedScanService.SearchName(new(Path.Combine(root, "Low Tide", "Harbour Lights (2019)"), root)));
+        Assert.AreEqual("Night Shift S02", CrossSeedScanService.SearchName(new(Path.Combine(root, "Night Shift", "Season 2"), root)));
+        Assert.AreEqual("Harbour (2019)", CrossSeedScanService.SearchName(new(Path.Combine(root, "Harbour (2019)"), root)));
+    }
+
+    [TestMethod]
+    public void Every_library_folder_one_or_two_levels_down_can_be_found()
+    {
+        var music = Path.Combine(Folder, "Music");
+        Directory.CreateDirectory(Path.Combine(music, "Low Tide", "Harbour Lights (2019)", "CD 01"));
+
+        var settings = new SimplifiarrSettings();
+        settings.DriveProfiles.Clear();
+        settings.DriveProfiles.Add(new DriveProfile { MusicLibraryPath = music });
+
+        var folders = CrossSeedScanService.LibraryFolders(settings).Select(folder => folder.Relative).ToList();
+
+        CollectionAssert.AreEquivalent(new[] { "Low Tide", Path.Combine("Low Tide", "Harbour Lights (2019)") }, folders);
+    }
+
+    [TestMethod]
     public async Task A_chosen_torrent_that_has_gone_says_so()
     {
         await _crossSeed.ScanAsync("not-a-hash");
