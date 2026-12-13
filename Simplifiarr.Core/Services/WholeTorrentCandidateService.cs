@@ -149,7 +149,8 @@ public class WholeTorrentCandidateService : IWholeTorrentCandidateService
         TorrentMetadata candidateTorrent,
         WholeTorrentMatchResult match,
         byte[] candidateTorrentBytes,
-        string outputRoot)
+        string outputRoot,
+        bool justProven = false)
     {
         if (!match.IsMatch)
         {
@@ -188,12 +189,14 @@ public class WholeTorrentCandidateService : IWholeTorrentCandidateService
                     ? await _reconstructionService.ReconstructAsync(
                         candidateTorrent,
                         entryMatch.ResolvedPath,
-                        outputRoot)
+                        outputRoot,
+                        justProven ? entryMatch.VerificationResult : null)
                     : await _reconstructionService.ReconstructFileEntryAsync(
                         candidateTorrent,
                         entryMatch.FileEntry,
                         entryMatch.ResolvedPath,
-                        outputRoot);
+                        outputRoot,
+                        justProven ? entryMatch.VerificationResult : null);
 
             if (!reconstructResult.Success)
             {

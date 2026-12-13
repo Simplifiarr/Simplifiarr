@@ -4,10 +4,15 @@ namespace Simplifiarr.Core.Services;
 
 public interface ITorrentReconstructionService
 {
+    /// <summary>
+    /// Verifies the file against the torrent, then hardlinks it into place.
+    /// With <paramref name="proven"/>, a full match just made, it isn't read again.
+    /// </summary>
     Task<TorrentReconstructionResult> ReconstructAsync(
         TorrentMetadata torrent,
         string candidateFilePath,
-        string outputRoot);
+        string outputRoot,
+        PieceVerificationResult? proven = null);
 
     /// <summary>
     /// Searches catalogAssets for a same-size candidate, then verifies each
@@ -30,7 +35,8 @@ public interface ITorrentReconstructionService
         TorrentMetadata torrent,
         TorrentFileEntry fileEntry,
         string candidateFilePath,
-        string outputRoot);
+        string outputRoot,
+        PieceVerificationResult? proven = null);
 
     /// <summary>
     /// Same as ReconstructFromCatalogAsync, but for a single file entry of a

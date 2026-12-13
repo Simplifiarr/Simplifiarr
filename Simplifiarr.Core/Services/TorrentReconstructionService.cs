@@ -34,12 +34,16 @@ public class TorrentReconstructionService
     public async Task<TorrentReconstructionResult> ReconstructAsync(
         TorrentMetadata torrent,
         string candidateFilePath,
-        string outputRoot)
+        string outputRoot,
+        PieceVerificationResult? proven = null)
     {
+        // Just proven: reading every byte again only slows the drive.
         var verification =
-            await _verificationService.VerifyAsync(
-                torrent,
-                candidateFilePath);
+            proven is { IsFullMatch: true }
+                ? proven
+                : await _verificationService.VerifyAsync(
+                    torrent,
+                    candidateFilePath);
 
         if (!verification.IsFullMatch)
         {
@@ -122,13 +126,16 @@ public class TorrentReconstructionService
         TorrentMetadata torrent,
         TorrentFileEntry fileEntry,
         string candidateFilePath,
-        string outputRoot)
+        string outputRoot,
+        PieceVerificationResult? proven = null)
     {
         var verification =
-            await _verificationService.VerifyFileEntryAsync(
-                torrent,
-                fileEntry,
-                candidateFilePath);
+            proven is { IsFullMatch: true }
+                ? proven
+                : await _verificationService.VerifyFileEntryAsync(
+                    torrent,
+                    fileEntry,
+                    candidateFilePath);
 
         if (!verification.IsFullMatch)
         {

@@ -451,8 +451,13 @@ public partial class CrossSeedScanService : ICrossSeedScanService
             AppLog.Warn($"Cross-seed {match.CandidateResult.Title} wasn't added: {why}");
         }
 
-        foreach (var match in matches)
+        var queue = matches.ToList();
+
+        for (var index = 0; index < queue.Count; index++)
         {
+            var match = queue[index];
+            var justProven = false;
+
             if (match.NeedsRecheck)
             {
                 onProgress?.Invoke($"Checking {match.CandidateResult.Title} again...");
@@ -475,17 +480,22 @@ public partial class CrossSeedScanService : ICrossSeedScanService
 
                 match.Match = again;
                 match.NeedsRecheck = false;
+                justProven = true;
             }
 
-            // Every piece is checked once more against the file first, so a large one takes a while.
-            onProgress?.Invoke($"Checking {match.CandidateResult.Title} against your files, then linking it (a large one takes a few minutes)...");
+            // Every piece is checked once more against the file first (unless
+            // that was just done), so a large one takes a while.
+            onProgress?.Invoke(justProven
+                ? $"Linking {match.CandidateResult.Title}..."
+                : $"Checking {match.CandidateResult.Title} against your files, then linking it (a large one takes a few minutes)...");
 
             var result =
                 await _wholeTorrent.CommitAsync(
                     match.CandidateMetadata,
                     match.Match,
                     match.CandidateTorrentBytes,
-                    settings.CrossSeedTorrentStoragePath);
+                    settings.CrossSeedTorrentStoragePath,
+                    justProven);
 
             if (!result.Success)
             {
@@ -514,6 +524,15 @@ public partial class CrossSeedScanService : ICrossSeedScanService
             if (addResult.Success)
             {
                 added++;
+
+                // The client reads every byte of it to check it. Reading the
+                // next one at the same time makes both crawl on the same drive.
+                if (index < queue.Count - 1)
+                {
+                    onProgress?.Invoke($"Waiting for {_client.Name} to finish checking {match.CandidateResult.Title}...");
+
+                    await WaitWhileCheckingAsync(match.CandidateMetadata.InfoHashHex);
+                }
             }
             else
             {
@@ -525,6 +544,52 @@ public partial class CrossSeedScanService : ICrossSeedScanService
         Changed?.Invoke();
 
         return new CrossSeedAddSummary(linked, failedToLink, added, failedToAdd) { Problems = problems };
+    }
+
+    /// <summary>How often the client is asked whether it has finished checking a torrent just added.</summary>
+    public TimeSpan CheckingPoll { get; set; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>Longest wait for the client to check one torrent before going on anyway.</summary>
+    public static readonly TimeSpan LongestCheckingWait = TimeSpan.FromHours(1);
+
+    // Until the client has finished checking the torrent (or it can't be told).
+    private async Task WaitWhileCheckingAsync(string? hash)
+    {
+        if (string.IsNullOrWhiteSpace(hash) || CheckingPoll <= TimeSpan.Zero)
+        {
+            return;
+        }
+
+        var until = DateTime.UtcNow + LongestCheckingWait;
+        var seen = false;
+        var unseen = 0;
+
+        while (DateTime.UtcNow < until)
+        {
+            await Task.Delay(CheckingPoll);
+
+            var torrent =
+                (await _client.TryGetTorrentsAsync())?
+                    .FirstOrDefault(item => new[] { item.TorrentHash, item.InfoHashV1, item.InfoHashV2 }.Contains(hash, StringComparer.OrdinalIgnoreCase));
+
+            if (torrent is null)
+            {
+                // Not listed yet, or the client can't be reached: give it a little while.
+                if (seen || ++unseen >= 6)
+                {
+                    return;
+                }
+
+                continue;
+            }
+
+            seen = true;
+
+            if (torrent.Status is not (TorrentStatus.Checking or TorrentStatus.Preparing or TorrentStatus.Queued))
+            {
+                return;
+            }
+        }
     }
 
     public void Dismiss(IReadOnlyCollection<CrossSeedScanResult> matches)

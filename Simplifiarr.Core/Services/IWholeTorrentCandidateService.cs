@@ -32,9 +32,11 @@ public interface IWholeTorrentCandidateService
     /// Refuses to act unless match.IsMatch. A partial match links what it
     /// has; the client downloads the rest.
     /// </summary>
+    /// <param name="justProven">The match was proven moments ago: its files aren't read again before linking.</param>
     Task<WholeTorrentReconstructionResult> CommitAsync(
         TorrentMetadata candidateTorrent,
         WholeTorrentMatchResult match,
         byte[] candidateTorrentBytes,
-        string outputRoot);
+        string outputRoot,
+        bool justProven = false);
 }

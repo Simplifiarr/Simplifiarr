@@ -180,9 +180,13 @@ internal sealed class FakeTorrentClient : ITorrentClient
         return Task.FromResult(new TorrentAddResult { Success = true });
     }
 
+    /// <summary>Called with each torrent added, as the client would list it while checking it.</summary>
+    public Action<byte[]>? OnAdded { get; set; }
+
     public Task<TorrentAddResult> AddTorrentAsync(byte[] torrentBytes, string savePath)
     {
         AddedTo.Add(savePath);
+        OnAdded?.Invoke(torrentBytes);
 
         return Task.FromResult(new TorrentAddResult { Success = true });
     }
@@ -326,7 +330,10 @@ public class CrossSeedTests : TempFolderTest
                 new FileScannerService(),
                 _catalog,
                 new WholeTorrentCandidateService(verification, _reconstruction),
-                new OneDriveSettings(new DriveProfile { Name = "Test Drive" }));
+                new OneDriveSettings(new DriveProfile { Name = "Test Drive" }))
+            {
+                CheckingPoll = TimeSpan.Zero
+            };
     }
 
     private static byte[] Bytes(int seed, int length = 40000)
@@ -765,7 +772,8 @@ public class CrossSeedTests : TempFolderTest
             {
                 SearchPause = TimeSpan.Zero,
                 ManualSearchPause = TimeSpan.Zero,
-                RetryPause = TimeSpan.Zero
+                RetryPause = TimeSpan.Zero,
+                CheckingPoll = TimeSpan.Zero
             };
 
         return (crossSeed, radarr, sonarr, movies, tv);
@@ -946,7 +954,8 @@ public class CrossSeedTests : TempFolderTest
             data)
         {
             SearchPause = TimeSpan.Zero,
-            ManualSearchPause = TimeSpan.Zero
+            ManualSearchPause = TimeSpan.Zero,
+            CheckingPoll = TimeSpan.Zero
         };
 
     [TestMethod]
@@ -1198,6 +1207,112 @@ public class CrossSeedTests : TempFolderTest
 
         Assert.AreEqual(1, summary.AddedToClient);
         Assert.IsEmpty(WithData(data).Matches, "Added: gone from the list on disk too.");
+    }
+
+    /// <summary>Counts every time a file is read to check its pieces.</summary>
+    private sealed class CountingVerification(ITorrentPieceVerificationService inner) : ITorrentPieceVerificationService
+    {
+        public int Reads { get; set; }
+
+        public Task<PieceVerificationResult> VerifyAsync(TorrentMetadata torrent, string candidateFilePath)
+        {
+            Reads++;
+
+            return inner.VerifyAsync(torrent, candidateFilePath);
+        }
+
+        public Task<PieceVerificationResult> VerifyFileEntryAsync(TorrentMetadata torrent, TorrentFileEntry fileEntry, string candidateFilePath, int mostPieces = 0)
+        {
+            Reads++;
+
+            return inner.VerifyFileEntryAsync(torrent, fileEntry, candidateFilePath, mostPieces);
+        }
+
+        public Task<PieceVerificationResult> VerifyWholeTorrentAsync(TorrentMetadata torrent, IReadOnlyList<FileEntryMatch> matches)
+        {
+            Reads++;
+
+            return inner.VerifyWholeTorrentAsync(torrent, matches);
+        }
+    }
+
+    [TestMethod]
+    public async Task A_match_proven_again_after_a_restart_isnt_read_a_third_time_to_link_it()
+    {
+        var data = Path.Combine(Folder, "data");
+        var content = Bytes(1);
+
+        Seeding("Harbour.Lights.2019.1080p.BluRay.x264-GROUP.mkv", content);
+        OnIndexer("Harbour Lights (2019) 1080p.mkv", content);
+
+        await WithData(data).ScanAsync(automatic: true);
+
+        var counting = new CountingVerification(new TorrentPieceVerificationService());
+        var restarted =
+            new CrossSeedScanService(
+                _qbittorrent, _prowlarr, new ReleaseParser(), new FileScannerService(), _catalog,
+                new WholeTorrentCandidateService(counting, new TorrentReconstructionService(counting, new HardlinkService())),
+                new OneDriveSettings(new DriveProfile { Name = "Test Drive" }), data)
+            {
+                CheckingPoll = TimeSpan.Zero
+            };
+
+        var summary = await restarted.AddAsync([restarted.Matches.Single()]);
+
+        Assert.AreEqual(1, summary.AddedToClient, string.Join("; ", summary.Problems));
+        Assert.AreEqual(1, counting.Reads, "Proven once against the file, then linked without reading it again.");
+    }
+
+    [TestMethod]
+    public async Task The_next_match_waits_until_the_client_has_checked_the_last_one()
+    {
+        var first = Bytes(1);
+        var second = Bytes(2, 50000);
+
+        Seeding("Harbour.Lights.2019.1080p.BluRay.x264-GROUP.mkv", first);
+        Seeding("Low.Tide.2020.1080p.BluRay.x264-GROUP.mkv", second);
+        OnIndexer("Harbour Lights (2019) 1080p.mkv", first);
+        OnIndexer("Low Tide (2020) 1080p.mkv", second);
+
+        await _crossSeed.ScanAsync();
+
+        Assert.HasCount(2, _crossSeed.Matches);
+
+        _crossSeed.CheckingPoll = TimeSpan.FromMilliseconds(10);
+
+        // The client lists each one as checking, then done after a few looks.
+        var looks = 0;
+        TorrentRecord? checking = null;
+
+        _qbittorrent.OnAdded = bytes =>
+        {
+            checking = new TorrentRecord { TorrentHash = BencodeTorrentReader.TryParse(bytes)!.InfoHashHex!, Name = "added", Status = TorrentStatus.Checking };
+            _qbittorrent.Torrents.Add(checking);
+        };
+
+        var steps = new List<string>();
+
+        await _crossSeed.AddAsync(_crossSeed.Matches, step =>
+        {
+            steps.Add(step);
+
+            if (step.StartsWith("Waiting", StringComparison.Ordinal) && checking is not null)
+            {
+                _ = Task.Run(async () =>
+                {
+                    while (++looks < 3)
+                    {
+                        await Task.Delay(15);
+                    }
+
+                    checking.Status = TorrentStatus.Stopped;
+                });
+            }
+        });
+
+        Assert.AreEqual(1, steps.Count(step => step.StartsWith("Waiting for Test client to finish checking", StringComparison.Ordinal)), "Only between two; not after the last.");
+        Assert.IsLessThan(steps.FindLastIndex(step => step.StartsWith("Checking", StringComparison.Ordinal)), steps.FindIndex(step => step.StartsWith("Waiting", StringComparison.Ordinal)), "The second is read only after the wait.");
+        Assert.HasCount(2, _qbittorrent.AddedTo);
     }
 
     [TestMethod]
