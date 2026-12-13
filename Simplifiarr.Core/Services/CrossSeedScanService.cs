@@ -542,6 +542,77 @@ public partial class CrossSeedScanService : ICrossSeedScanService
 
     private SearchTally _tally = new([], 0, 0, 0, false);
 
+    private List<CrossSeedNearMiss> _nearMisses = [];
+
+    public IReadOnlyList<CrossSeedNearMiss> NearMisses
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _nearMisses.ToList();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Why a release the right size isn't your files, from its files' sizes
+    /// against yours: another release of the same thing (each file a little
+    /// off), files you haven't got, or the same sizes but other contents.
+    /// </summary>
+    public static string WhyNotYours(TorrentMetadata torrent, IReadOnlyCollection<long> yours, string? failure)
+    {
+        var entries =
+            torrent.IsSingleFile || torrent.Files.Count == 0
+                ? [new TorrentFileEntry { PathSegments = [torrent.Name], LengthBytes = torrent.TotalLengthBytes }]
+                : torrent.Files;
+
+        var media = entries.Where(entry => entry.LengthBytes > 0 && !WholeTorrentCandidateService.IsSmallExtra(entry)).ToList();
+
+        if (media.Count == 0)
+        {
+            return failure ?? "It has nothing to check against your files.";
+        }
+
+        var exact = media.Count(entry => yours.Contains(entry.LengthBytes));
+        var close = media.Count(entry => !yours.Contains(entry.LengthBytes) && yours.Any(size => Math.Abs(size - entry.LengthBytes) <= size / 100));
+        var other = media.Count - exact - close;
+        var files = media.Count == 1 ? "its file" : $"its {media.Count} files";
+
+        if (exact == media.Count)
+        {
+            return media.Count == 1
+                ? "Its file is exactly the size of yours, but the contents differ (yours may have been re-tagged or changed since it was downloaded)."
+                : $"All {media.Count} of its files are exactly the size of yours, but the contents differ (yours may have been re-tagged or changed since they were downloaded).";
+        }
+
+        if (close == media.Count)
+        {
+            return $"Another release of the same thing: {files} are each a few KB or MB off yours (another group's copy), so none is byte for byte yours.";
+        }
+
+        var parts = new List<string>();
+
+        if (exact > 0)
+        {
+            parts.Add($"{exact} of {media.Count} files are exactly the size of yours");
+        }
+
+        if (close > 0)
+        {
+            parts.Add($"{close} {(close == 1 ? "is" : "are")} slightly off (another release's copy)");
+        }
+
+        if (other > 0)
+        {
+            var named = string.Join(", ", media.Where(entry => !yours.Any(size => Math.Abs(size - entry.LengthBytes) <= size / 100)).Take(3).Select(entry => entry.PathSegments.LastOrDefault() ?? entry.RelativePath));
+
+            parts.Add($"{other} {(other == 1 ? "doesn't" : "don't")} match any of yours by size ({named}{(other > 3 ? ", ..." : null)})");
+        }
+
+        return string.Join("; ", parts) + ".";
+    }
+
     /// <summary>Why one search found nothing to add, in a sentence.</summary>
     public static string NothingFound(SearchTally tally, long bytes)
     {
@@ -551,7 +622,7 @@ public partial class CrossSeedScanService : ICrossSeedScanService
             : tally.Queries.Count == 0 ? "There was nothing to search for."
             : tally.Results == 0 ? $"The trackers had nothing for {asked}."
             : tally.SameSize == 0 ? $"The trackers had {tally.Results} result(s) for {asked}, but none the size of your files ({SizeFormatter.FormatBytes(bytes)}), so none can be the same files."
-            : $"{tally.SameSize} of {tally.Results} result(s) for {asked} were the right size, but their files aren't exactly yours.";
+            : $"{tally.SameSize} of {tally.Results} result(s) for {asked} were the right size, but their files aren't exactly yours: see why below.";
     }
 
     private async Task<(int Done, int Total, int Recent, int Failed, bool Refused)> ScanTorrentsAsync(
@@ -563,6 +634,11 @@ public partial class CrossSeedScanService : ICrossSeedScanService
         CancellationToken token)
     {
         _tally = new SearchTally([], 0, 0, 0, settings.CrossSeedNoTrackers);
+
+        lock (_sync)
+        {
+            _nearMisses = [];
+        }
 
         var searchable =
             toSearch
@@ -924,9 +1000,17 @@ public partial class CrossSeedScanService : ICrossSeedScanService
 
         if (!match.IsMatch)
         {
+            // One release searched by hand: say why each close one isn't yours.
+            var why = remembering ? null : WhyNotYours(metadata, ownFiles.Distinct(StringComparer.OrdinalIgnoreCase).Select(Length).ToHashSet(), match.FailureReason);
+
             lock (_sync)
             {
                 Reject(key);
+
+                if (why is not null)
+                {
+                    _nearMisses.Add(new CrossSeedNearMiss(release.Title, release.Indexer, release.SizeBytes, why));
+                }
             }
 
             return;

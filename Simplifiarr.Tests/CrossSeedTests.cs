@@ -541,6 +541,36 @@ public class CrossSeedTests : TempFolderTest
     }
 
     [TestMethod]
+    public async Task A_release_the_right_size_but_not_yours_is_shown_with_why()
+    {
+        var album = Path.Combine(Folder, "TV", "Night Shift");
+        Directory.CreateDirectory(album);
+        File.WriteAllBytes(Path.Combine(album, "Night.Shift.S01E01.mkv"), Bytes(6, 40000));
+
+        // Another group's copy: the same episode, a few bytes longer.
+        OnIndexer("Night.Shift.S01E01.1080p.WEB-OTHER.mkv", Bytes(7, 40100));
+
+        await _crossSeed.ScanFolderAsync(album, "Night Shift S01");
+
+        var miss = _crossSeed.NearMisses.Single();
+
+        Assert.AreEqual("Night.Shift.S01E01.1080p.WEB-OTHER.mkv", miss.Title);
+        StringAssert.Contains(miss.Why, "Another release of the same thing");
+        StringAssert.Contains(_crossSeed.LastMessage, "see why below");
+    }
+
+    [TestMethod]
+    public void Why_a_release_isnt_yours_tells_a_re_tag_from_another_release_from_missing_files()
+    {
+        static TorrentMetadata Torrent(params int[] sizes) =>
+            new() { Files = sizes.Select((size, index) => new TorrentFileEntry { PathSegments = ["Pier", $"0{index + 1} Track.flac"], LengthBytes = size }).ToList() };
+
+        StringAssert.Contains(CrossSeedScanService.WhyNotYours(Torrent(1000, 2000), [1000, 2000], null), "exactly the size of yours, but the contents differ");
+        StringAssert.Contains(CrossSeedScanService.WhyNotYours(Torrent(1003, 2004), [1000, 2000], null), "Another release");
+        StringAssert.Contains(CrossSeedScanService.WhyNotYours(Torrent(1000, 9000), [1000, 2000], null), "1 doesn't match any of yours by size (02 Track.flac)");
+    }
+
+    [TestMethod]
     public void Why_nothing_was_found_is_put_plainly()
     {
         Assert.AreEqual("The trackers had nothing for \"Pier\".", CrossSeedScanService.NothingFound(new(["Pier"], 0, 0, 3, false), 1));

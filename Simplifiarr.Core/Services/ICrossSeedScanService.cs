@@ -12,6 +12,11 @@ public sealed record CrossSeedScanProgress(
     int Found);
 
 /// <summary>
+/// A release the right size that turned out not to be your files, and why.
+/// </summary>
+public sealed record CrossSeedNearMiss(string Title, string Indexer, long SizeBytes, string Why);
+
+/// <summary>
 /// What happened when matches were added.
 /// </summary>
 public sealed record CrossSeedAddSummary(
@@ -56,6 +61,12 @@ public interface ICrossSeedScanService
     /// the client.
     /// </summary>
     IReadOnlyList<string> AlreadyInClient { get; }
+
+    /// <summary>
+    /// From the last search for one release: the releases the right size
+    /// that weren't your files, each with why.
+    /// </summary>
+    IReadOnlyList<CrossSeedNearMiss> NearMisses => [];
 
     /// <summary>
     /// Raised (from the scan's own thread) whenever any of the above changes.

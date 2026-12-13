@@ -230,6 +230,23 @@ else if (!string.IsNullOrWhiteSpace(Scanner.LastMessage))
     </div>
 }
 
+@if (!Scanner.IsScanning && Scanner.NearMisses is { Count: > 0 } nearMisses)
+{
+    <details class="panel mb-3" open>
+        <summary><strong>Close, but not the same files</strong> <span class="cell-note">@nearMisses.Count release(s) the right size</span></summary>
+        <ul class="list-unstyled mt-2 mb-0">
+            @foreach (var miss in nearMisses)
+            {
+                <li class="mb-2">
+                    <div class="text-break">@miss.Title</div>
+                    <div class="cell-note">@miss.Indexer · @SizeFormatter.FormatBytes(miss.SizeBytes)</div>
+                    <div class="cell-note">@miss.Why</div>
+                </li>
+            }
+        </ul>
+    </details>
+}
+
 @if (!string.IsNullOrWhiteSpace(_addMessage))
 {
     <div class="alert alert-info" role="status">@_addMessage</div>
