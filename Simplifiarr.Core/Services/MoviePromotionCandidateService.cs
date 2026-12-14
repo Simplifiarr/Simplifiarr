@@ -130,7 +130,7 @@ public class MoviePromotionCandidateService
             torrents);
 
         var unfinished =
-            UnfinishedDownloads.From(torrents);
+            await UnfinishedDownloads.FromAsync(torrents, _torrentScanner);
 
         var history =
             await _historyService.GetHistoryAsync();

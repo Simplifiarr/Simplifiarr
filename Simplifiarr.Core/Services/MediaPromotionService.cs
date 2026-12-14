@@ -178,7 +178,7 @@ public class MediaPromotionService
         var unfinished =
             _torrentClient is null
                 ? UnfinishedDownloads.None
-                : UnfinishedDownloads.From(await _torrentClient.TryGetTorrentsAsync());
+                : await UnfinishedDownloads.FromAsync(await _torrentClient.TryGetTorrentsAsync(), _torrentClient);
 
         foreach (var downloadPath in downloadPaths)
         {
