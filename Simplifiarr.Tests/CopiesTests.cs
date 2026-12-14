@@ -58,7 +58,8 @@ public class CopiesTests : TempFolderTest
                 _quarantine)
             {
                 VersionMinimumBytes = 1,
-                ListingMaxAge = TimeSpan.Zero
+                ListingMaxAge = TimeSpan.Zero,
+                ReleaseWait = TimeSpan.Zero
             };
     }
 
@@ -164,6 +165,67 @@ public class CopiesTests : TempFolderTest
         Assert.AreEqual(1, done.Done, string.Join("; ", done.Skipped));
         Assert.AreEqual(film, _quarantine.Files.Single(), "The library copy goes to Quarantine first.");
         Assert.AreEqual(NativeHardlinks.GetIdentity(download)!.Value.FileIndex, NativeHardlinks.GetIdentity(film)!.Value.FileIndex);
+    }
+
+    // The library film is also seeded by a cross-seed torrent, and another
+    // torrent seeds a second copy of the same bytes.
+    private (string Film, string Copy) SharedLibraryFile()
+    {
+        var film = Write(_movies, @"Night Pier (2021)\Night Pier (2021).mkv", "the film");
+        var cross = Torrent(@"Night.Pier.2021.CROSS\Night.Pier.2021.mkv");
+        Directory.CreateDirectory(Path.GetDirectoryName(cross)!);
+        Assert.IsNull(NativeHardlinks.CreateHardlink(film, cross));
+        Seeding(Path.GetDirectoryName(cross)!);
+
+        var copy = Write(Torrent("Night.Pier.2021.1080p"), "Night.Pier.2021.1080p.mkv", "the film");
+        _client.Torrents.Add(
+            new TorrentRecord
+            {
+                Name = "Night.Pier.2021.1080p",
+                TorrentHash = "abc",
+                ContentPath = Path.GetDirectoryName(copy)!,
+                Status = TorrentStatus.Seeding,
+                State = "uploading"
+            });
+
+        return (film, copy);
+    }
+
+    [TestMethod]
+    public async Task A_library_file_another_torrent_seeds_turns_the_download_into_the_link()
+    {
+        var (film, copy) = SharedLibraryFile();
+
+        var link = (await _service.ScanAsync()).ToLink.Single();
+
+        Assert.IsTrue(link.ReplaceDownload);
+
+        var done = await _service.LinkAsync([link]);
+
+        Assert.AreEqual(1, done.Done, string.Join("; ", done.Skipped));
+        Assert.AreEqual(copy, _quarantine.Files.Single(), "The download's own copy goes to Quarantine, not the library's.");
+        Assert.AreEqual(NativeHardlinks.GetIdentity(film)!.Value.FileIndex, NativeHardlinks.GetIdentity(copy)!.Value.FileIndex);
+        CollectionAssert.AreEqual(new[] { "stop", "start" }, _client.Calls, "Its torrent is stopped for the swap and started again.");
+    }
+
+    [TestMethod]
+    public async Task A_download_whose_torrent_was_stopped_stays_stopped_and_different_bytes_are_left_alone()
+    {
+        var (_, copy) = SharedLibraryFile();
+        _client.Torrents.Single(torrent => torrent.TorrentHash == "abc").Status = TorrentStatus.Stopped;
+
+        var link = (await _service.ScanAsync()).ToLink.Single();
+
+        // Same size and time, different bytes.
+        File.WriteAllText(copy, "the filn");
+        File.SetLastWriteTimeUtc(copy, link.Download.ModifiedUtc);
+
+        var done = await _service.LinkAsync([link]);
+
+        Assert.AreEqual(0, done.Done);
+        StringAssert.Contains(done.Skipped.Single(), "aren't the same");
+        Assert.IsEmpty(_quarantine.Files);
+        Assert.IsEmpty(_client.Calls, "A stopped torrent is neither stopped nor started.");
     }
 
     [TestMethod]

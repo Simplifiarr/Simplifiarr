@@ -334,14 +334,22 @@ public sealed class CopiesService : ICopiesService
                     // moves the torrent next to the library copy instead.
                     if (sameDrive)
                     {
+                        // Linking frees a file only when its one name goes:
+                        // the library copy if nothing else uses it, else the
+                        // download's copy.
+                        bool Shared(CopyFile file) =>
+                            file.Names.Count() > 1 ||
+                            (linkCounts.TryGetValue(file, out var count) && count > file.Names.Count());
+
+                        var libraryShared = Shared(match);
+
                         result.ToLink.Add(
                             new CopyToLink
                             {
                                 Library = match,
                                 Download = download,
-                                LibraryHasOtherNames =
-                                    match.LibraryNames.Count > 1 ||
-                                    (linkCounts.TryGetValue(match, out var count) && count > match.Names.Count())
+                                ReplaceDownload = libraryShared,
+                                LibraryHasOtherNames = libraryShared && Shared(download)
                             });
                     }
 
@@ -1226,6 +1234,10 @@ public sealed class CopiesService : ICopiesService
 
         try
         {
+            // The library copies something else also uses: their downloads
+            // become the link instead, a torrent at a time.
+            var swaps = new List<CopyToLink>();
+
             foreach (var link in links)
             {
                 var library = link.Library.LibraryNames.FirstOrDefault() ?? string.Empty;
@@ -1235,6 +1247,20 @@ public sealed class CopiesService : ICopiesService
                 if (await LinkProblemAsync(link, library, download) is { } problem)
                 {
                     Skip(result, $"{name}: {problem}");
+                    continue;
+                }
+
+                if (NativeHardlinks.GetIdentity(library) is { LinkCount: > 1 })
+                {
+                    if (NativeHardlinks.GetIdentity(download) is { LinkCount: > 1 })
+                    {
+                        Skip(result, $"{name}: both files have other names too, so linking would free nothing.");
+                    }
+                    else
+                    {
+                        swaps.Add(link);
+                    }
+
                     continue;
                 }
 
@@ -1268,6 +1294,11 @@ public sealed class CopiesService : ICopiesService
                 }
             }
 
+            if (swaps.Count > 0)
+            {
+                await SwapDownloadsAsync(swaps, result);
+            }
+
             Save();
 
             return result;
@@ -1275,6 +1306,153 @@ public sealed class CopiesService : ICopiesService
         finally
         {
             _gate.Release();
+        }
+    }
+
+    /// <summary>How long a stopped torrent may take to let go of its files.</summary>
+    public TimeSpan ReleaseWait { get; set; } = TimeSpan.FromSeconds(20);
+
+    /// <summary>
+    /// Makes each download a name for its library file, which something else
+    /// also uses: the download's own copy goes to Quarantine. Its torrent is
+    /// stopped while that is done and started again afterwards, and every
+    /// byte is compared first, since the torrent goes on seeding the library's.
+    /// </summary>
+    private async Task SwapDownloadsAsync(List<CopyToLink> swaps, CopiesActionResult result)
+    {
+        var torrents = await _client.TryGetTorrentsAsync();
+
+        if (torrents is null)
+        {
+            foreach (var link in swaps)
+            {
+                Skip(result, $"{link.Library.FileName}: the torrent client couldn't be asked which torrent uses the download.");
+            }
+
+            return;
+        }
+
+        var lookup = new TorrentLookup(torrents);
+        var fileLists = new Dictionary<string, HashSet<string>?>(StringComparer.OrdinalIgnoreCase);
+        var byTorrent = new Dictionary<string, (TorrentRecord Record, List<CopyToLink> Links)>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var link in swaps)
+        {
+            var found = await SeedingTorrentRecordAsync(link.Download.DownloadNames, lookup, fileLists);
+
+            if (found?.Record is not { TorrentHash.Length: > 0 } record)
+            {
+                Skip(result, $"{link.Library.FileName}: no torrent could be found for the download - check again first.");
+                continue;
+            }
+
+            if (!byTorrent.TryGetValue(record.TorrentHash, out var group))
+            {
+                group = (record, []);
+                byTorrent[record.TorrentHash] = group;
+            }
+
+            group.Links.Add(link);
+        }
+
+        foreach (var (hash, (record, group)) in byTorrent)
+        {
+            var running = record.Status is not (TorrentStatus.Stopped or TorrentStatus.Error);
+
+            if (running && await _client.StopTorrentAsync(hash) is { } stopProblem)
+            {
+                foreach (var link in group)
+                {
+                    Skip(result, $"{link.Library.FileName}: \"{record.Name}\" couldn't be stopped ({stopProblem}).");
+                }
+
+                continue;
+            }
+
+            try
+            {
+                foreach (var link in group)
+                {
+                    var library = link.Library.LibraryNames[0];
+                    var download = link.Download.DownloadNames[0];
+                    var name = link.Library.FileName;
+
+                    if (!await LetGoAsync(download))
+                    {
+                        Skip(result, $"{name}: \"{record.Name}\" still had the download open.");
+                        continue;
+                    }
+
+                    if (!await FileContentComparer.AreIdenticalAsync(library, download))
+                    {
+                        Skip(result, $"{name}: the two files aren't the same inside.");
+                        continue;
+                    }
+
+                    // The download is the one moved aside, and the library
+                    // file linked in its place.
+                    var plan =
+                        await _planner!.CreatePlanAsync(
+                            new DuplicateCandidate
+                            {
+                                LibraryPath = download,
+                                DownloadPath = library,
+                                LibraryFileName = Path.GetFileName(download),
+                                DownloadFileName = name,
+                                SizeBytes = link.Download.SizeBytes,
+                                LibraryHardlinkCount = 1
+                            });
+
+                    if (plan is null || !plan.CanConvert)
+                    {
+                        Skip(result, $"{name}: {plan?.Reason ?? "it can't be linked."}");
+                        continue;
+                    }
+
+                    if (await _remediation!.ExecuteAsync(plan))
+                    {
+                        result.Done++;
+                        result.FreedBytes += link.Download.SizeBytes;
+                        Forget(last => last.ToLink.RemoveAll(row => string.Equals(row.Library.Path, library, StringComparison.OrdinalIgnoreCase)));
+                    }
+                    else
+                    {
+                        Skip(result, $"{name}: linking failed (see History).");
+                    }
+                }
+            }
+            finally
+            {
+                if (running && await _client.StartTorrentAsync(hash) is { } startProblem)
+                {
+                    Skip(result, $"\"{record.Name}\" couldn't be started again ({startProblem}) - start it in the torrent client.");
+                }
+            }
+        }
+    }
+
+    // A stopped torrent lets go of its files a moment later.
+    private async Task<bool> LetGoAsync(string path)
+    {
+        var until = DateTime.UtcNow + ReleaseWait;
+
+        while (true)
+        {
+            try
+            {
+                using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    return true;
+                }
+            }
+            catch (IOException) when (DateTime.UtcNow < until)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(500));
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                return false;
+            }
         }
     }
 
@@ -1292,11 +1470,6 @@ public sealed class CopiesService : ICopiesService
             !SameTime(libraryInfo.LastWriteTimeUtc, link.Library.ModifiedUtc) || !SameTime(downloadInfo.LastWriteTimeUtc, link.Download.ModifiedUtc))
         {
             return "it changed since the check - check again first.";
-        }
-
-        if (NativeHardlinks.GetIdentity(library) is { LinkCount: > 1 })
-        {
-            return "the library file has another name too, so linking would free nothing.";
         }
 
         // The library copy goes to Quarantine, so this is a close look

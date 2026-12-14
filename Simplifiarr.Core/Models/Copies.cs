@@ -90,8 +90,15 @@ public class CopyToLink
 
     public CopyFile Download { get; set; } = new();
 
-    /// <summary>The library file has other names too, so linking would free nothing.</summary>
+    /// <summary>Both files have other names too, so linking either way would free nothing.</summary>
     public bool LibraryHasOtherNames { get; set; }
+
+    /// <summary>
+    /// The library file has another name too (another torrent seeds it, say),
+    /// so linking turns the download into a name for the library file instead:
+    /// its torrent stops for a moment while that is done.
+    /// </summary>
+    public bool ReplaceDownload { get; set; }
 
     [JsonIgnore]
     public long FreedBytes => LibraryHasOtherNames ? 0 : Library.SizeBytes;

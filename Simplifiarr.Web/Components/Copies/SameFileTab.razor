@@ -62,6 +62,9 @@
                 <strong>Link @PickedLinks.Count library file(s) to their downloads?</strong>
                 <text>
                     Each library copy goes to Quarantine and the library gets a second name for the download instead.
+                    Where the library file is also used by something else, like another torrent, it's the other way round:
+                    the download's torrent stops for a moment, its copy goes to Quarantine after a byte-for-byte check,
+                    and it seeds the library file from then on.
                     Seeding carries on. Empty Quarantine to get the space back.
                 </text>
             }
@@ -227,6 +230,10 @@ else
                                 @(row.Download.SeedingUnknown ? $"{Result.ClientName} couldn't be asked" : $"seeding as \"{row.Download.Torrent}\"")
                                 · @Path.GetDirectoryName(row.Download.Path)
                             </div>
+                            @if (row.ReplaceDownload)
+                            {
+                                <div class="cell-note">The library file is also used elsewhere, so this copy becomes the link; its torrent stops for a moment.</div>
+                            }
                         </td>
                         <td class="col-num" data-label="Frees">@SizeFormatter.FormatBytes(row.FreedBytes)</td>
                     </tr>
