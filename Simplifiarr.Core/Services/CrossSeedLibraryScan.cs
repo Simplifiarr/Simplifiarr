@@ -12,9 +12,6 @@ public enum LibraryScanState
     Finished
 }
 
-/// <summary>What a whole-library search covers: films, TV, or one show (its folder).</summary>
-public sealed record LibraryScanChoice(bool Movies, bool Tv, string? Show = null);
-
 /// <summary>
 /// A whole-library search: how far it has got, what it skipped and why, and
 /// what it found. It is saved after every folder, so it survives a restart.
@@ -45,7 +42,6 @@ public partial class CrossSeedScanService
     /// <summary>Waited before searching a folder again after a failed search.</summary>
     public TimeSpan RetryPause { get; set; } = TimeSpan.FromSeconds(30);
 
-    private readonly ISonarrClient? _sonarr;
     private readonly IRadarrClient? _radarr;
 
     private LibraryRun? _library;
@@ -63,39 +59,11 @@ public partial class CrossSeedScanService
 
     /// <summary>
     /// The folders a whole-library search goes through, in order: each film's
-    /// folder, then each TV season (a show without season folders is searched
-    /// as one). With a show chosen, only that show's seasons.
+    /// folder. TV isn't searched this way: a season pack matched by every
+    /// tracker added too many torrents at once for the client to check.
     /// </summary>
-    public static List<LibraryFolder> LibraryScanFolders(SimplifiarrSettings settings, LibraryScanChoice choice)
-    {
-        var folders = new List<LibraryFolder>();
-
-        if (!string.IsNullOrWhiteSpace(choice.Show))
-        {
-            var show = Path.TrimEndingDirectorySeparator(Path.GetFullPath(choice.Show));
-            var root = Path.GetDirectoryName(show) ?? show;
-
-            folders.AddRange(Seasons(new LibraryFolder(show, root)));
-
-            return folders;
-        }
-
-        if (choice.Movies)
-        {
-            folders.AddRange(LibraryRoots(settings, profile => profile.MovieLibraryPath).SelectMany(TopFolders));
-        }
-
-        if (choice.Tv)
-        {
-            folders.AddRange(LibraryRoots(settings, profile => profile.TvLibraryPath).SelectMany(TopFolders).SelectMany(Seasons));
-        }
-
-        return folders;
-    }
-
-    /// <summary>Every show folder in the TV libraries, to search one show.</summary>
-    public static List<LibraryFolder> ShowFolders(SimplifiarrSettings settings) =>
-        LibraryRoots(settings, profile => profile.TvLibraryPath).SelectMany(TopFolders).OrderBy(folder => folder.Relative, StringComparer.OrdinalIgnoreCase).ToList();
+    public static List<LibraryFolder> LibraryScanFolders(SimplifiarrSettings settings) =>
+        LibraryRoots(settings, profile => profile.MovieLibraryPath).SelectMany(TopFolders).ToList();
 
     private static List<string> LibraryRoots(SimplifiarrSettings settings, Func<DriveProfile, string> path) =>
         settings.DriveProfiles
@@ -125,37 +93,12 @@ public partial class CrossSeedScanService
         }
     }
 
-    private static IEnumerable<LibraryFolder> Seasons(LibraryFolder show)
-    {
-        List<LibraryFolder> seasons;
+    private const string FilmsOnly = "Films";
 
-        try
-        {
-            seasons =
-                Directory.EnumerateDirectories(show.Path, "*", FolderOptions)
-                    .Where(path => SeasonFolder().IsMatch(Path.GetFileName(path)))
-                    .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
-                    .Select(path => new LibraryFolder(path, show.Root))
-                    .ToList();
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            seasons = [];
-        }
-
-        return seasons.Count > 0 ? seasons : [show];
-    }
-
-    public async Task StartLibraryScanAsync(LibraryScanChoice choice)
+    public async Task StartLibraryScanAsync()
     {
         var settings = await _settings.GetSettingsAsync();
-        var folders = LibraryScanFolders(settings, choice);
-
-        var what =
-            !string.IsNullOrWhiteSpace(choice.Show) ? Path.GetFileName(Path.TrimEndingDirectorySeparator(choice.Show))
-            : choice.Movies && choice.Tv ? "Films and TV"
-            : choice.Movies ? "Films"
-            : "TV";
+        var folders = LibraryScanFolders(settings);
 
         lock (_sync)
         {
@@ -166,7 +109,7 @@ public partial class CrossSeedScanService
 
             _library = new LibraryRun
             {
-                What = what,
+                What = FilmsOnly,
                 StartedUtc = DateTime.UtcNow,
                 State = LibraryScanState.Paused,
                 Items = folders.Select(folder => new LibraryRun.Item { Path = folder.Path, Root = folder.Root }).ToList()
@@ -345,7 +288,7 @@ public partial class CrossSeedScanService
 
         var settings = await _settings.GetSettingsAsync();
 
-        Report(library.Next, library.Items.Count, "Reading Sonarr and Radarr history...");
+        Report(library.Next, library.Items.Count, "Reading Radarr history...");
 
         var grabs = await ArrGrabsAsync();
 
@@ -483,11 +426,9 @@ public partial class CrossSeedScanService
             }
         }
 
-        // Sonarr or Radarr fetched it as a torrent that's still seeding: the
-        // ordinary search already looks for that one.
-        var season = Season(folder);
-
-        if (Grabs(folder, grabs).Any(grab => grab.TorrentHash is { } hash && seedingHashes.Contains(hash) && (season is null || grab.Season == season)))
+        // Radarr fetched it as a torrent that's still seeding: the ordinary
+        // search already looks for that one.
+        if (Grabs(folder, grabs).Any(grab => grab.TorrentHash is { } hash && seedingHashes.Contains(hash)))
         {
             return Skip.Covered;
         }
@@ -567,20 +508,10 @@ public partial class CrossSeedScanService
         return identities;
     }
 
-    // Sonarr's and Radarr's releases, by the film's or show's folder.
+    // Radarr's releases, by the film's folder.
     private async Task<Dictionary<string, List<ArrGrab>>> ArrGrabsAsync()
     {
-        var all = new List<ArrGrab>();
-
-        if (_radarr is not null)
-        {
-            all.AddRange(await _radarr.GetGrabsAsync());
-        }
-
-        if (_sonarr is not null)
-        {
-            all.AddRange(await _sonarr.GetGrabsAsync());
-        }
+        var all = _radarr is null ? [] : await _radarr.GetGrabsAsync();
 
         return all
             .GroupBy(grab => FolderKey(grab.Folder), StringComparer.OrdinalIgnoreCase)
@@ -590,41 +521,18 @@ public partial class CrossSeedScanService
     private static string FolderKey(string path) =>
         Path.TrimEndingDirectorySeparator(path.Replace('/', '\\')).ToLowerInvariant();
 
-    private static int? Season(LibraryFolder folder) =>
-        SeasonFolder().Match(Path.GetFileName(folder.Path)) is { Success: true } season ? int.Parse(season.Groups[1].Value) : null;
-
-    // A season's releases are its show's.
-    private static List<ArrGrab> Grabs(LibraryFolder folder, Dictionary<string, List<ArrGrab>> grabs)
-    {
-        var owner = Season(folder) is null ? folder.Path : Path.GetDirectoryName(folder.Path) ?? folder.Path;
-
-        return grabs.TryGetValue(FolderKey(owner), out var found) ? found : [];
-    }
+    private static List<ArrGrab> Grabs(LibraryFolder folder, Dictionary<string, List<ArrGrab>> grabs) =>
+        grabs.TryGetValue(FolderKey(folder.Path), out var found) ? found : [];
 
     /// <summary>
-    /// The name the folder's release had on its tracker, from Sonarr's or
-    /// Radarr's history: the newest film release, or for a season the newest
-    /// whole-season pack. Null when they don't know it; the folder's own
-    /// name is searched for then.
+    /// The name the film's release had on its tracker, from Radarr's history:
+    /// the newest. Null when Radarr doesn't know it; the folder's own name is
+    /// searched for then.
     /// </summary>
-    public string? ReleaseName(LibraryFolder folder, Dictionary<string, List<ArrGrab>> grabs)
-    {
-        var season = Season(folder);
-
-        foreach (var grab in Grabs(folder, grabs))
-        {
-            var parsed = _releaseParser.Parse(grab.ReleaseName);
-
-            if (season is null
-                    ? parsed.Season is null && parsed.Episode is null
-                    : parsed.Season == season && parsed.Episode is null && parsed.AirDate is null)
-            {
-                return grab.ReleaseName;
-            }
-        }
-
-        return null;
-    }
+    public string? ReleaseName(LibraryFolder folder, Dictionary<string, List<ArrGrab>> grabs) =>
+        Grabs(folder, grabs)
+            .Select(grab => grab.ReleaseName)
+            .FirstOrDefault(name => _releaseParser.Parse(name) is { Season: null, Episode: null });
 
     /// <summary>
     /// Called once at start-up: a search that was running when the app
@@ -633,6 +541,16 @@ public partial class CrossSeedScanService
     private void LoadLibrary()
     {
         _library = _dataFolder is null ? null : JsonFileStore.Load<LibraryRun>(Path.Combine(_dataFolder, LibraryScanFileName));
+
+        // A TV search from before TV was taken out isn't carried on. Its matches stay.
+        if (_library is not null && _library.What != FilmsOnly)
+        {
+            _library = null;
+
+            SaveLibrary();
+
+            return;
+        }
 
         if (_library is { State: LibraryScanState.Running })
         {

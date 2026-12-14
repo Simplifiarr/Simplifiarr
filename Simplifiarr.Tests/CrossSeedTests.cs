@@ -749,7 +749,7 @@ public class CrossSeedTests : TempFolderTest
     }
 
     // A library of films and TV for the whole-library search, with its own service.
-    private (CrossSeedScanService CrossSeed, FakeRadarr Radarr, FakeSonarr Sonarr, string Movies, string Tv) Library(string? data = null)
+    private (CrossSeedScanService CrossSeed, FakeRadarr Radarr, string Movies, string Tv) Library(string? data = null)
     {
         var movies = Path.Combine(Folder, "Movies");
         var tv = Path.Combine(Folder, "TV");
@@ -762,13 +762,12 @@ public class CrossSeedTests : TempFolderTest
         settings.Settings.DriveProfiles.Add(profile);
 
         var radarr = new FakeRadarr();
-        var sonarr = new FakeSonarr();
 
         var crossSeed =
             new CrossSeedScanService(
                 _qbittorrent, _prowlarr, new ReleaseParser(), new FileScannerService(), _catalog,
                 new WholeTorrentCandidateService(new TorrentPieceVerificationService(), _reconstruction), settings,
-                data, sonarr, radarr)
+                data, radarr)
             {
                 SearchPause = TimeSpan.Zero,
                 ManualSearchPause = TimeSpan.Zero,
@@ -776,7 +775,7 @@ public class CrossSeedTests : TempFolderTest
                 CheckingPoll = TimeSpan.Zero
             };
 
-        return (crossSeed, radarr, sonarr, movies, tv);
+        return (crossSeed, radarr, movies, tv);
     }
 
     private static string Put(string folder, string name, byte[] content)
@@ -790,74 +789,55 @@ public class CrossSeedTests : TempFolderTest
     }
 
     [TestMethod]
-    public async Task The_whole_library_is_searched_films_first_then_each_tv_season()
+    public async Task Every_film_is_searched_and_tv_isnt()
     {
-        var (crossSeed, _, _, movies, tv) = Library();
+        var (crossSeed, _, movies, tv) = Library();
         var film = Bytes(11, 41000);
 
         Put(Path.Combine(movies, "Harbour (2019)"), "Harbour (2019).mkv", film);
-        Put(Path.Combine(tv, "Night Shift", "Season 01"), "Night Shift S01E01.mkv", Bytes(12, 42000));
-        Put(Path.Combine(tv, "Night Shift", "Season 02"), "Night Shift S02E01.mkv", Bytes(13, 43000));
-        Put(Path.Combine(tv, "Gulls"), "Gulls.mkv", Bytes(14, 44000));
+        Put(Path.Combine(movies, "Pier (2020)"), "Pier (2020).mkv", Bytes(12, 42000));
+        Put(Path.Combine(tv, "Night Shift", "Season 01"), "Night Shift S01E01.mkv", Bytes(13, 43000));
 
         OnIndexer("Harbour.2019.1080p.WEB-OTHER.mkv", film);
 
-        await crossSeed.StartLibraryScanAsync(new LibraryScanChoice(true, true));
+        await crossSeed.StartLibraryScanAsync();
 
         var status = crossSeed.LibraryScan!;
 
         Assert.AreEqual(LibraryScanState.Finished, status.State, crossSeed.LastMessage);
-        Assert.AreEqual(4, status.Searched);
+        Assert.AreEqual("Films", status.What);
+        Assert.AreEqual(2, status.Searched);
         Assert.AreEqual(1, status.Found);
         Assert.HasCount(1, crossSeed.Matches);
 
-        var first = _prowlarr.Asked.Select(asked => asked.Query).Distinct().ToList();
+        var asked = _prowlarr.Asked.Select(asked => asked.Query).Distinct().ToList();
 
-        Assert.AreEqual("Harbour 2019", first[0], "Films come first.");
-        CollectionAssert.IsSubsetOf(new[] { "Night Shift S01", "Night Shift S02", "Gulls" }, first, "Each season on its own; a show without season folders as one.");
-        StringAssert.Contains(crossSeed.LastMessage, "4 searched");
+        CollectionAssert.IsSubsetOf(new[] { "Harbour 2019", "Pier 2020" }, asked);
+        Assert.IsFalse(asked.Any(query => query.StartsWith("Night Shift", StringComparison.Ordinal)), "TV isn't searched.");
+        StringAssert.Contains(crossSeed.LastMessage, "2 searched");
     }
 
     [TestMethod]
-    public async Task One_show_searches_only_its_seasons()
+    public async Task The_release_name_from_Radarr_is_searched_for()
     {
-        var (crossSeed, _, _, _, tv) = Library();
-
-        Put(Path.Combine(tv, "Night Shift", "Season 01"), "Night Shift S01E01.mkv", Bytes(12));
-        Put(Path.Combine(tv, "Gulls", "Season 01"), "Gulls S01E01.mkv", Bytes(14));
-
-        await crossSeed.StartLibraryScanAsync(new LibraryScanChoice(false, false, Path.Combine(tv, "Night Shift")));
-
-        Assert.AreEqual(1, crossSeed.LibraryScan!.Total);
-        Assert.IsTrue(_prowlarr.Asked.All(asked => asked.Query.StartsWith("Night Shift", StringComparison.Ordinal)));
-    }
-
-    [TestMethod]
-    public async Task The_release_name_from_Radarr_and_Sonarr_is_searched_for()
-    {
-        var (crossSeed, radarr, sonarr, movies, tv) = Library();
+        var (crossSeed, radarr, movies, _) = Library();
 
         Put(Path.Combine(movies, "Harbour Lights"), "Harbour Lights.mkv", Bytes(11));
-        Put(Path.Combine(tv, "Night Shift", "Season 01"), "Night Shift S01E01.mkv", Bytes(12));
 
         radarr.Grabs.Add(new ArrGrab(Path.Combine(movies, "Harbour Lights"), null, "Harbour.Lights.2019.1080p.BluRay.x264-GROUP", null, "Test indexer", DateTime.UtcNow));
-        sonarr.Grabs.Add(new ArrGrab(Path.Combine(tv, "Night Shift"), 1, "Night.Shift.S01E02.1080p.WEB-GROUP", null, "Test indexer", DateTime.UtcNow));
-        sonarr.Grabs.Add(new ArrGrab(Path.Combine(tv, "Night Shift"), 1, "Night.Shift.S01.1080p.WEB-GROUP", null, "Test indexer", DateTime.UtcNow.AddDays(-1)));
 
-        await crossSeed.StartLibraryScanAsync(new LibraryScanChoice(true, true));
+        await crossSeed.StartLibraryScanAsync();
 
         var asked = _prowlarr.Asked.Select(asked => asked.Query).ToList();
 
         CollectionAssert.Contains(asked, "Harbour Lights 2019", "The year from Radarr, which the folder hasn't got.");
         CollectionAssert.Contains(asked, "Harbour Lights 2019 1080p BluRay x264-GROUP");
-        CollectionAssert.Contains(asked, "Night Shift S01 1080p WEB-GROUP", "The season pack's name, not an episode's.");
-        Assert.IsFalse(asked.Any(query => query.Contains("S01E02", StringComparison.Ordinal)));
     }
 
     [TestMethod]
-    public async Task Folders_already_seeding_or_searched_lately_are_skipped()
+    public async Task Films_already_seeding_or_searched_lately_are_skipped()
     {
-        var (crossSeed, radarr, _, movies, _) = Library();
+        var (crossSeed, radarr, movies, _) = Library();
 
         Put(Path.Combine(movies, "Harbour (2019)"), "Harbour (2019).mkv", Bytes(11));
         Put(Path.Combine(movies, "Pier (2020)"), "Pier (2020).mkv", Bytes(12));
@@ -865,7 +845,7 @@ public class CrossSeedTests : TempFolderTest
         var seeding = Seeding("Pier.2020.1080p.WEB-GROUP.mkv", Bytes(12));
         radarr.Grabs.Add(new ArrGrab(Path.Combine(movies, "Pier (2020)"), null, "Pier.2020.1080p.WEB-GROUP", seeding.TorrentHash.ToUpperInvariant(), "Test indexer", DateTime.UtcNow));
 
-        await crossSeed.StartLibraryScanAsync(new LibraryScanChoice(true, false));
+        await crossSeed.StartLibraryScanAsync();
 
         var first = crossSeed.LibraryScan!;
 
@@ -874,17 +854,17 @@ public class CrossSeedTests : TempFolderTest
 
         var asked = _prowlarr.Searches;
 
-        await crossSeed.StartLibraryScanAsync(new LibraryScanChoice(true, false));
+        await crossSeed.StartLibraryScanAsync();
 
         Assert.AreEqual(1, crossSeed.LibraryScan!.Recent);
         Assert.AreEqual(asked, _prowlarr.Searches, "Nothing is asked again so soon.");
     }
 
     [TestMethod]
-    public async Task A_whole_library_search_pauses_when_trackers_refuse_and_carries_on_after_a_restart()
+    public async Task A_film_search_pauses_when_trackers_refuse_and_carries_on_after_a_restart()
     {
         var data = Path.Combine(Folder, "data");
-        var (crossSeed, _, _, movies, _) = Library(data);
+        var (crossSeed, _, movies, _) = Library(data);
 
         foreach (var number in Enumerable.Range(1, 3))
         {
@@ -893,7 +873,7 @@ public class CrossSeedTests : TempFolderTest
 
         _prowlarr.Failing = true;
 
-        await crossSeed.StartLibraryScanAsync(new LibraryScanChoice(true, false));
+        await crossSeed.StartLibraryScanAsync();
 
         var paused = crossSeed.LibraryScan!;
 
@@ -904,7 +884,7 @@ public class CrossSeedTests : TempFolderTest
 
         // A restart: a new service reads where it got to.
         _prowlarr.Failing = false;
-        var (again, _, _, _, _) = Library(data);
+        var (again, _, _, _) = Library(data);
 
         Assert.AreEqual(LibraryScanState.Paused, again.LibraryScan!.State);
         Assert.AreEqual(3, again.LibraryScan.Total);
@@ -918,6 +898,19 @@ public class CrossSeedTests : TempFolderTest
 
         Assert.IsNull(again.LibraryScan);
         Assert.IsNull(Library(data).CrossSeed.LibraryScan, "Forgotten for good.");
+    }
+
+    [TestMethod]
+    public void A_saved_tv_search_from_before_isnt_carried_on()
+    {
+        var data = Path.Combine(Folder, "data");
+        Directory.CreateDirectory(data);
+
+        var file = Path.Combine(data, "cross-seed-library-scan.json");
+        File.WriteAllText(file, """{"What":"TV","State":1,"Items":[{"Path":"M:\\TV\\Night Shift\\Season 01","Root":"M:\\TV"}],"Next":0}""");
+
+        Assert.IsNull(Library(data).CrossSeed.LibraryScan);
+        Assert.IsFalse(File.Exists(file));
     }
 
     [TestMethod]

@@ -52,7 +52,6 @@ public partial class CrossSeedScanService : ICrossSeedScanService
         IWholeTorrentCandidateService wholeTorrent,
         ISettingsService settings,
         string? dataFolder = null,
-        ISonarrClient? sonarr = null,
         IRadarrClient? radarr = null)
     {
         _client = client;
@@ -63,7 +62,6 @@ public partial class CrossSeedScanService : ICrossSeedScanService
         _wholeTorrent = wholeTorrent;
         _settings = settings;
         _dataFolder = dataFolder;
-        _sonarr = sonarr;
         _radarr = radarr;
 
         _history = (_dataFolder is null ? null : JsonFileStore.Load<History>(Path.Combine(_dataFolder, HistoryFileName))) ?? new History();

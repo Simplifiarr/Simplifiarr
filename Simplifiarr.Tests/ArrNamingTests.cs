@@ -6,10 +6,6 @@ namespace Simplifiarr.Tests;
 
 internal sealed class FakeSonarr : ISonarrClient
 {
-    public List<ArrGrab> Grabs { get; } = [];
-
-    public Task<List<ArrGrab>> GetGrabsAsync() => Task.FromResult(Grabs.ToList());
-
     public Dictionary<string, ArrIdentity> Answers { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     public ArrFolderFormats? Formats { get; set; } = new() { SeasonFolderFormat = "Season {season}" };

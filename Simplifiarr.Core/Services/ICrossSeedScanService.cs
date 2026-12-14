@@ -104,11 +104,11 @@ public interface ICrossSeedScanService
     LibraryScanStatus? LibraryScan => null;
 
     /// <summary>
-    /// Starts searching every chosen library folder in turn, as a search for
-    /// one release would, after skipping those already seeding or searched
+    /// Starts searching every film folder in turn, as a search for one
+    /// release would, after skipping those already seeding or searched
     /// lately. Replaces any earlier whole-library search; keeps the matches.
     /// </summary>
-    Task StartLibraryScanAsync(LibraryScanChoice choice) => Task.CompletedTask;
+    Task StartLibraryScanAsync() => Task.CompletedTask;
 
     /// <summary>Carries on a paused whole-library search from the folder it had reached.</summary>
     Task ResumeLibraryScanAsync() => Task.CompletedTask;

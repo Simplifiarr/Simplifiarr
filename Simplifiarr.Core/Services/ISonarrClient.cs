@@ -17,10 +17,4 @@ public interface ISonarrClient
 
     /// <summary>Sonarr's folder formats, or null if Sonarr can't be reached.</summary>
     Task<ArrFolderFormats?> GetFolderFormatsAsync();
-
-    /// <summary>
-    /// The releases Sonarr grabbed, imported or renamed from, newest first,
-    /// for finding what each title came as. Empty when Sonarr can't be reached.
-    /// </summary>
-    Task<List<ArrGrab>> GetGrabsAsync() => Task.FromResult(new List<ArrGrab>());
 }

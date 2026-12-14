@@ -227,7 +227,7 @@
 
     <details class="panel mb-3" open="@(library is not null)">
         <summary>
-            <strong>Search the whole library</strong>
+            <strong>Search all your films</strong>
             <span class="cell-note ms-1">@LibrarySummary(library)</span>
         </summary>
 
@@ -243,49 +243,20 @@
             }
 
             <div class="cell-note mt-2">
-                Searches every film folder and TV season in turn, as "Search this release only" would, so it takes hours.
+                Searches every film folder in turn, as "Search this release only" would, so it takes hours.
                 Folders already seeding in @Client.Name, and ones searched in the last @_settings.CrossSeedSkipRecentDays day(s), are skipped.
-                Sonarr's and Radarr's history give each folder's original release name to search for.
+                Radarr's history gives each film's original release name to search for.
                 It saves its place after every folder: pause it any time and carry on later, even after a restart.
+                TV isn't searched this way: season packs found on every tracker add more torrents at once than @Client.Name can check.
+                Search a show's seasons one at a time above instead.
             </div>
-
-            <div class="mt-2">
-                <label class="detail-label" for="lib-what">Search</label>
-                <select id="lib-what" class="form-select" @bind="_libraryWhat" disabled="@IsBusy">
-                    <option value="movies">Films</option>
-                    <option value="tv">TV</option>
-                    <option value="both">Films, then TV</option>
-                    <option value="show">One show</option>
-                </select>
-            </div>
-
-            @if (_libraryWhat == "show")
-            {
-                <div class="mt-2">
-                    <label class="detail-label" for="lib-show">Show</label>
-                    @if (_shows is null)
-                    {
-                        <div class="cell-note">Listing your shows...</div>
-                    }
-                    else
-                    {
-                        <select id="lib-show" class="form-select" @bind="_libraryShow" disabled="@IsBusy">
-                            <option value="">Choose a show...</option>
-                            @foreach (var show in _shows)
-                            {
-                                <option value="@show.Path">@show.Relative</option>
-                            }
-                        </select>
-                    }
-                </div>
-            }
 
             <div class="d-flex gap-2 mt-2">
                 <button type="button" class="btn btn-secondary btn-sm"
-                        disabled="@(IsBusy || _settings.CrossSeedNoTrackers || _libraryWhat == "show" && string.IsNullOrWhiteSpace(_libraryShow))"
+                        disabled="@(IsBusy || _settings.CrossSeedNoTrackers)"
                         @onclick="StartLibrary">
                     <i class="bi bi-collection" aria-hidden="true"></i>
-                    Start whole-library search
+                    Search all films
                 </button>
                 @if (library is not null)
                 {
@@ -668,7 +639,6 @@ else
             _ = Task.Run(() =>
             {
                 _folders ??= CrossSeedScanService.LibraryFolders(settings);
-                _shows = CrossSeedScanService.ShowFolders(settings);
 
                 _ = InvokeAsync(StateHasChanged);
             });
@@ -681,12 +651,8 @@ else
         }
     }
 
-    private string _libraryWhat = "movies";
-    private string? _libraryShow;
-    private List<CrossSeedScanService.LibraryFolder>? _shows;
-
     private static string LibrarySummary(LibraryScanStatus? library) =>
-        library is null ? "Every film and TV season, a folder at a time"
+        library is null ? "Every film, a folder at a time"
         : library.State == LibraryScanState.Running ? $"{library.What}: running, {library.Done} of {library.Total}"
         : library.State == LibraryScanState.Paused ? $"{library.What}: paused at {library.Done} of {library.Total}"
         : $"{library.What}: finished, {library.Found} match(es)";
@@ -708,17 +674,8 @@ else
         _pending = [];
         _singleSearch = true;
 
-        var choice =
-            _libraryWhat switch
-            {
-                "tv" => new LibraryScanChoice(false, true),
-                "both" => new LibraryScanChoice(true, true),
-                "show" => new LibraryScanChoice(false, false, _libraryShow),
-                _ => new LibraryScanChoice(true, false)
-            };
-
         // Runs on its own for hours, so it carries on if this page is closed.
-        _ = Task.Run(() => Scanner.StartLibraryScanAsync(choice));
+        _ = Task.Run(Scanner.StartLibraryScanAsync);
     }
 
     private void ResumeLibrary()
