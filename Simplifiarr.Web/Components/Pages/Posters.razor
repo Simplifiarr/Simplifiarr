@@ -168,10 +168,20 @@ else
 
     <PageHeader Title="@OpenTitle"
                 Subtitle="@($"{(_open.Year is null ? "" : $"{_open.Year} · ")}Choose a {label}. Clicking one sets it in Jellyfin straight away.")">
-        <TitleJump Find="FindTitlesAsync"
-                   OnPick="GoToTitleAsync"
-                   Placeholder="@($"Go to a {OneOf(_kind)}...")"
-                   Disabled="@(_isSetting || _isLoadingItems || _isJumping)" />
+        @if (EditKind is not null)
+        {
+            <button type="button" class="btn btn-secondary" aria-expanded="@_isEditing" disabled="@_isSetting" @onclick="() => _isEditing = !_isEditing">
+                <i class="bi bi-pencil" aria-hidden="true"></i>
+                Edit details
+            </button>
+        }
+        <button type="button" class="btn btn-secondary" disabled="@_isSetting" @onclick="BackAsync">
+            <i class="bi bi-arrow-left" aria-hidden="true"></i>
+            @(_series is null ? "Back" : $"Back to {_series.Name}")
+        </button>
+    </PageHeader>
+
+    <div class="picture-steps">
         @if (Position() is { } position)
         {
             <button type="button" class="btn btn-secondary" disabled="@(_isSetting || _isLoadingItems || _isJumping || position.Index == 0)"
@@ -200,11 +210,24 @@ else
                 <i class="bi bi-chevron-right" aria-hidden="true"></i>
             </button>
         }
-        <button type="button" class="btn btn-secondary" disabled="@_isSetting" @onclick="BackAsync">
-            <i class="bi bi-arrow-left" aria-hidden="true"></i>
-            @(_series is null ? "Back" : $"Back to {_series.Name}")
-        </button>
-    </PageHeader>
+        <TitleJump Find="FindTitlesAsync"
+                   OnPick="GoToTitleAsync"
+                   Placeholder="@($"Go to a {OneOf(_kind)}...")"
+                   Disabled="@(_isSetting || _isLoadingItems || _isJumping)" />
+    </div>
+
+    @if (_isEditing && EditKind is { } editKind)
+    {
+        var edited = _open.Id;
+
+        <TitleDetails @key="edited"
+                      Kind="editKind"
+                      ItemId="@edited"
+                      Name="@_open.Name"
+                      Year="_open.Year"
+                      OnChanged="() => DetailsChangedAsync(edited)"
+                      OnClose="() => _isEditing = false" />
+    }
 
     @if (_open.Type == "Series")
     {
@@ -713,6 +736,7 @@ else
         _lastChange = null;
         _pending = null;
         _link = string.Empty;
+        _isEditing = false;
 
         if (!OpenTypes.Any(type => type.Type == _type))
         {
@@ -835,6 +859,47 @@ else
             {
                 _isLoadingOptions = false;
             }
+        }
+    }
+
+    // ------------------------------------------------------------- Details
+
+    private bool _isEditing;
+
+    /// <summary>What its details are edited as; null for what can't be (a collection, a season).</summary>
+    private MetadataKind? EditKind =>
+        _open?.Type switch
+        {
+            "Movie" => MetadataKind.Movies,
+            "Series" => MetadataKind.Tv,
+            _ => null
+        };
+
+    // Its name, year or ids may be others now, and so may the pictures found by them.
+    private async Task DetailsChangedAsync(string itemId)
+    {
+        try
+        {
+            if (await Jellyfin.GetPosterItemAsync(itemId) is not { } item)
+            {
+                return;
+            }
+
+            Replace(_items, item);
+            _version = DateTime.UtcNow.Ticks;
+
+            // Another title may have been opened meanwhile.
+            if (_open?.Id == itemId)
+            {
+                _open = item;
+
+                await LoadOptionsAsync();
+            }
+        }
+        catch (InvalidOperationException exception)
+        {
+            _message = exception.Message;
+            _messageIsProblem = true;
         }
     }
 

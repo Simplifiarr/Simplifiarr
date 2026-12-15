@@ -1,0 +1,269 @@
+@using Simplifiarr.Core.Models
+@using Simplifiarr.Core.Services
+@using Simplifiarr.Core.Services.Metadata
+
+@inject IMetadataFixerService Fixer
+@inject ISettingsService SettingsService
+
+@*
+    A film's or show's details, changed from another page: say which title it
+    really is and use what's found for it, or type any detail by hand.
+*@
+
+<section class="section">
+    <div class="panel p-3 mb-3">
+        <h2 class="section-title">Is it the wrong @Noun?</h2>
+        <p class="cell-note">Find the right one on @_matcher, then paste its page's address here. You see what would change before anything is saved.</p>
+
+        <form class="d-flex flex-wrap gap-2 align-items-center" @onsubmit="FindAsync">
+            <input class="form-control fill-row"
+                   aria-label="@($"The right {Noun}'s page address or id")"
+                   placeholder="@Placeholder"
+                   disabled="@_isBusy"
+                   @bind="_chosenId"
+                   @bind:event="oninput" />
+            <button type="submit" class="btn btn-primary" disabled="@(_isBusy || string.IsNullOrWhiteSpace(_chosenId))">
+                @(_isFinding ? "Looking..." : "Look it up")
+            </button>
+            <a class="btn btn-secondary" target="_blank" rel="noreferrer noopener" href="@SearchLink">
+                <i class="bi bi-box-arrow-up-right" aria-hidden="true"></i>
+                Search @_matcher
+            </a>
+        </form>
+
+        @if (_message is not null)
+        {
+            <div class="cell-note mt-2 @(_ok ? null : "status-warn")" role="status">@_message</div>
+        }
+
+        @if (_found is { Changes.Count: > 0 } found)
+        {
+            <p class="mt-3 mb-2">
+                Found as <strong>@(found.FoundAs.Length > 0 ? found.FoundAs : Name)</strong>@(found.MatchSource.Length > 0 ? $" on {found.MatchSource}" : null).
+                Untick anything to leave as it is.
+            </p>
+
+            <div class="table-scroll">
+                <table class="table metadata-changes">
+                    <thead>
+                        <tr>
+                            <th class="col-check"></th>
+                            <th>Field</th>
+                            <th>Now</th>
+                            <th>New</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var change in found.Changes)
+                        {
+                            var on = !_unticked.Contains(change.Field);
+                            var label = Label(found.Item, change.Field);
+
+                            <tr @key="change.Field" class="@(on ? null : "row-disabled")">
+                                <td class="col-check">
+                                    <input class="form-check-input" type="checkbox" checked="@on" disabled="@_isBusy" @onchange="e => Tick(change.Field, e.Value is true)" aria-label="@($"Use {label}")" />
+                                </td>
+                                <td class="metadata-field-name">
+                                    @label
+                                    <span class="cell-note">@change.Source</span>
+                                </td>
+                                <td class="metadata-value" data-label="Now"><MetadataValue Field="@change.Field" Values="@change.Now" /></td>
+                                <td class="metadata-value" data-label="New"><MetadataValue Field="@change.Field" Values="@change.New" /></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+
+            <div class="d-flex flex-wrap gap-2 align-items-center mt-2">
+                <button type="button" class="btn btn-primary btn-sm" disabled="@(_isBusy || Ticked(found).Count == 0)" @onclick="() => UseAsync(found)">
+                    @(_isSaving ? "Saving..." : $"Use these {Ticked(found).Count} detail(s)")
+                </button>
+                <button type="button" class="btn btn-secondary btn-sm" disabled="@_isBusy" @onclick="() => _found = null">Cancel</button>
+                <span class="cell-note">Writes the .nfo file and pictures beside it and updates Jellyfin. Undo it on <a href="@MetadataLink">Metadata</a>, under Handled.</span>
+            </div>
+        }
+    </div>
+
+    @* A new key reads the details again after the ones found were used. *@
+    <MetadataEditForm @key="_saves" Kind="Kind" ItemId="@ItemId" OnSaved="EditedAsync" OnClose="OnClose" />
+</section>
+
+@code
+{
+    /// <summary>Movies or Tv.</summary>
+    [Parameter, EditorRequired] public MetadataKind Kind { get; set; }
+
+    [Parameter, EditorRequired] public string ItemId { get; set; } = string.Empty;
+
+    [Parameter] public string Name { get; set; } = string.Empty;
+
+    [Parameter] public int? Year { get; set; }
+
+    /// <summary>After anything was saved.</summary>
+    [Parameter] public EventCallback OnChanged { get; set; }
+
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private readonly HashSet<string> _unticked = [];
+    private string _matcher = "TMDB";
+    private string? _chosenId;
+    private MetadataReview? _found;
+    private string? _message;
+    private bool _ok;
+    private bool _isFinding;
+    private bool _isSaving;
+    private int _saves;
+
+    private bool _isBusy => _isFinding || _isSaving;
+
+    private string Noun => Kind == MetadataKind.Tv ? "show" : "movie";
+
+    private string MetadataLink => $"metadata/{Kind.ToString().ToLowerInvariant()}";
+
+    private string Placeholder =>
+        (Kind, _matcher) switch
+        {
+            (MetadataKind.Tv, "TVDB") => "https://thetvdb.com/series/... or its TVDB number",
+            (MetadataKind.Tv, _) => "https://www.themoviedb.org/tv/... or its TMDB number",
+            _ => "https://www.themoviedb.org/movie/... or its TMDB number"
+        };
+
+    // By name only: the year is often what's wrong.
+    private string SearchLink =>
+        (Kind, _matcher) switch
+        {
+            (MetadataKind.Tv, "TVDB") => $"https://thetvdb.com/search?query={Uri.EscapeDataString(BareName)}",
+            (MetadataKind.Tv, _) => $"https://www.themoviedb.org/search/tv?query={Uri.EscapeDataString(BareName)}",
+            _ => $"https://www.themoviedb.org/search/movie?query={Uri.EscapeDataString(BareName)}"
+        };
+
+    private string BareName =>
+        Year is { } year ? Name.Replace($"({year})", string.Empty).Trim() : Name;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var settings = await SettingsService.GetSettingsAsync();
+        var matchers = Fixer.Sources(Kind).Where(source => source.IsMatcher).ToList();
+
+        _matcher = (matchers.FirstOrDefault(source => source.NotReady(settings) is null) ?? matchers.FirstOrDefault())?.Name ?? "TMDB";
+    }
+
+    private string Label(MetadataItem item, string field) =>
+        MetadataFields.For(Kind, item.Level).FirstOrDefault(entry => entry.Key == field)?.Label
+        ?? MetadataFixerService.Label(Kind, field);
+
+    private List<string> Ticked(MetadataReview review) =>
+        review.Changes.Select(change => change.Field).Where(field => !_unticked.Contains(field)).ToList();
+
+    private void Tick(string field, bool on)
+    {
+        if (on)
+        {
+            _unticked.Remove(field);
+        }
+        else
+        {
+            _unticked.Add(field);
+        }
+    }
+
+    private async Task FindAsync()
+    {
+        if (_isBusy)
+        {
+            return;
+        }
+
+        _found = null;
+        _message = null;
+        _ok = false;
+
+        if (MetadataIds.Parse(_chosenId, _matcher.ToLowerInvariant()) is not { Length: > 0 } id)
+        {
+            _message = "That isn't an id or a page's address this can use. Paste a TVDB, TMDB or IMDb page's address, or the number from it.";
+
+            return;
+        }
+
+        _isFinding = true;
+
+        try
+        {
+            Show(await Fixer.RecheckAsync(Kind, ItemId, id));
+
+            if (_found is null)
+            {
+                _message ??= "It already has everything found for that one.";
+            }
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or HttpRequestException or IOException or TaskCanceledException)
+        {
+            _message = $"It couldn't be looked up ({exception.Message}).";
+        }
+        finally
+        {
+            _isFinding = false;
+        }
+    }
+
+    private void Show(MetadataReview? review)
+    {
+        _unticked.Clear();
+        _found = review is { Changes.Count: > 0 } ? review : null;
+        _message = review?.Problem ?? (review is { Match: MetadataMatch.None } ? $"No {Noun} was found for that." : null);
+        _ok = false;
+    }
+
+    private async Task UseAsync(MetadataReview review)
+    {
+        if (_isBusy)
+        {
+            return;
+        }
+
+        _isSaving = true;
+        _message = null;
+
+        try
+        {
+            var result = await Fixer.ApplyAsync(Kind, [new MetadataApply(review, Ticked(review))]);
+
+            _ok = result.Problems.Count == 0;
+            _message = _ok ? "Saved." : $"Not all of it went through: {string.Join(" ", result.Problems)}";
+
+            if (_ok)
+            {
+                _found = null;
+                _chosenId = null;
+            }
+
+            _saves++;
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or HttpRequestException or IOException or TaskCanceledException)
+        {
+            _ok = false;
+            _message = $"It couldn't be saved ({exception.Message}).";
+        }
+        finally
+        {
+            _isSaving = false;
+        }
+
+        await OnChanged.InvokeAsync();
+    }
+
+    // Typed in by hand: the form says how that went; what looking it up again found is offered here.
+    private async Task EditedAsync(MetadataEditResult result)
+    {
+        if (result.Again is { Changes.Count: > 0 } again)
+        {
+            Show(again);
+        }
+
+        if (result.Saved)
+        {
+            await OnChanged.InvokeAsync();
+        }
+    }
+}

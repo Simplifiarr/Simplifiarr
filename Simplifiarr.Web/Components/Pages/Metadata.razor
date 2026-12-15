@@ -1598,65 +1598,8 @@ else if (_settings is not null)
             _ => "603 or https://www.themoviedb.org/movie/603"
         };
 
-    private RenderFragment Value(string field, IReadOnlyList<string> values) => __builder =>
-    {
-        if (values.Count == 0 || values.All(string.IsNullOrWhiteSpace))
-        {
-            <span class="cell-note">Empty</span>
-        }
-        else if (field is MetadataFields.Poster or MetadataFields.Backdrop or MetadataFields.Thumb)
-        {
-            if (values[0] == JellyfinMetadataMap.Has)
-            {
-                <span>Has one</span>
-            }
-            else
-            {
-                <a href="@OmdbSource.ForBrowser(values[0], OmdbSource.PosterHeight)" target="_blank" rel="noreferrer noopener">
-                    <img class="metadata-picture @(field is MetadataFields.Backdrop or MetadataFields.Thumb ? "wide" : null)" loading="lazy" alt="" referrerpolicy="no-referrer" src="@Thumbnail(values[0])" />
-                </a>
-            }
-        }
-        else if (field == MetadataFields.Cast)
-        {
-            var names = values.Select(value => value.Split(MetadataFields.CastSeparator)[0]).ToList();
-
-            <span title="@string.Join("\n", values.Select(value => value.Replace(MetadataFields.CastSeparator.ToString(), " as ")))">
-                @string.Join(", ", names.Take(6))@(names.Count > 6 ? $" and {names.Count - 6} more" : null)
-            </span>
-        }
-        else if (field is MetadataFields.TrackTitles or MetadataFields.TrackArtists or MetadataFields.TrackNumbers or MetadataFields.DiscFolders)
-        {
-            <span class="metadata-lines">
-                @foreach (var line in values.Take(TrackLines))
-                {
-                    <span class="d-block">@line</span>
-                }
-                @if (values.Count > TrackLines)
-                {
-                    <span class="d-block cell-note">and @(values.Count - TrackLines) more</span>
-                }
-            </span>
-        }
-        else if (field == MetadataFields.Ids)
-        {
-            <span>@string.Join(" · ", values.Select(value => value.Replace(MetadataFields.IdSeparator, ' ')))</span>
-        }
-        else if (field == MetadataFields.Plot)
-        {
-            <span class="metadata-plot">@values[0]</span>
-        }
-        else
-        {
-            <span>@string.Join(", ", values)</span>
-        }
-    };
-
-    /// <summary>A small copy of a picture for the list: TMDB and fanart.tv both make them.</summary>
-    private static string Thumbnail(string url) =>
-        OmdbSource.ForBrowser(url).Replace("image.tmdb.org/t/p/original/", "image.tmdb.org/t/p/w300/", StringComparison.OrdinalIgnoreCase)
-           .Replace("assets.fanart.tv/fanart/", "assets.fanart.tv/preview/", StringComparison.OrdinalIgnoreCase)
-           .Replace("-L.jpg", url.Contains("covers.openlibrary.org", StringComparison.OrdinalIgnoreCase) ? "-M.jpg" : "-L.jpg", StringComparison.Ordinal);
+    private static RenderFragment Value(string field, IReadOnlyList<string> values) =>
+        @<MetadataValue Field="@field" Values="@values" />;
 
     private string SearchLink(string name, int? year) =>
         (_kind, FirstMatcher) switch
@@ -1686,9 +1629,6 @@ else if (_settings is not null)
     private string Noun => _kind switch { MetadataKind.Tv => "show or episode", MetadataKind.Music => "album", MetadataKind.Books => "book", _ => "title" };
 
     private string? Nouns => _kind == MetadataKind.Tv ? "shows and episodes" : null;
-
-    /// <summary>An album's track list shows this many tracks before "and N more".</summary>
-    private const int TrackLines = 30;
 
     private string ApplyNote(int count) =>
         _kind == MetadataKind.Music
