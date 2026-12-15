@@ -45,6 +45,11 @@
     --app-radius-control: 10px;
     --app-radius-sm: 8px;
 
+    /* Every dropdown list looks like the browser's own suggestion list. */
+    --app-menu-bg: #ffffff;
+    --app-menu-hover: #f0eff4;
+    --app-menu-shadow: 0 10px 28px rgba(0, 0, 0, .16);
+
     /* Behind a logo: dark in both themes, since most logos are white. */
     --app-checker-a: #2a2d33;
     --app-checker-b: #34383f;
@@ -60,6 +65,9 @@
     --app-bg: #111014;
     --app-surface: #18171c;
     --app-raised: #1f1e24;
+    --app-menu-bg: #1f1f22;
+    --app-menu-hover: #2c2c31;
+    --app-menu-shadow: 0 12px 32px rgba(0, 0, 0, .55);
     --app-border: #2b2a32;
     --app-text: #ececf1;
     --app-muted: #a3a1ad;
@@ -2595,13 +2603,13 @@ tr.is-left-out > td {
     z-index: 1041;
     min-width: 13rem;
     margin-top: .25rem;
-    padding: .3rem;
+    padding: .35rem;
     display: flex;
     flex-direction: column;
-    background: var(--app-surface);
+    background: var(--app-menu-bg);
     border: 1px solid var(--app-border);
-    border-radius: var(--app-radius-sm);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, .16);
+    border-radius: var(--app-radius-control);
+    box-shadow: var(--app-menu-shadow);
 }
 
 .more-menu-list.up {
@@ -2616,16 +2624,18 @@ tr.is-left-out > td {
     width: 100%;
     text-align: left;
     white-space: nowrap;
-    padding: .35rem .6rem;
+    padding: .6rem 1rem;
     border: 0;
-    border-radius: calc(var(--app-radius-sm) - 2px);
+    border-radius: var(--app-radius-sm);
     color: var(--app-text);
+    font-size: .875rem;
+    font-weight: 600;
     text-decoration: none;
 }
 
 .more-menu-list > .btn:hover:not(:disabled),
 .more-menu-list > .btn:focus-visible {
-    background: var(--app-raised);
+    background: var(--app-menu-hover);
 }
 
 .more-menu-list > .btn.text-danger {
@@ -2669,11 +2679,11 @@ tr.is-left-out > td {
     right: 0;
     z-index: 1041;
     margin-top: .25rem;
-    padding: .4rem;
-    background: var(--app-surface);
+    padding: .35rem;
+    background: var(--app-menu-bg);
     border: 1px solid var(--app-border);
-    border-radius: var(--app-radius-sm);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, .16);
+    border-radius: var(--app-radius-control);
+    box-shadow: var(--app-menu-shadow);
 }
 
 .multi-pick-options {
@@ -2685,14 +2695,16 @@ tr.is-left-out > td {
 .multi-pick-option {
     display: flex;
     align-items: center;
-    gap: .5rem;
-    padding: .35rem .4rem;
-    border-radius: calc(var(--app-radius-sm) - 2px);
+    gap: .6rem;
+    padding: .6rem 1rem;
+    border-radius: var(--app-radius-sm);
+    font-size: .875rem;
+    font-weight: 600;
     cursor: pointer;
 }
 
 .multi-pick-option:hover {
-    background: var(--app-raised);
+    background: var(--app-menu-hover);
 }
 
 .multi-pick-option .form-check-input {
@@ -2708,4 +2720,80 @@ tr.is-left-out > td {
 .panel:has(.multi-pick-list),
 .group-card:has(.multi-pick-list) {
     overflow: visible;
+}
+
+/* Dropdown lists (<select>): where the browser lets a page style the list
+   (Chrome and Edge), it looks like the suggestion list of a typed box.
+   Elsewhere the browser's own list stays. */
+
+@supports (appearance: base-select) {
+    select.form-select,
+    select.form-select::picker(select) {
+        appearance: base-select;
+    }
+
+    /* The chevron is the form-select's own background picture. */
+    select.form-select::picker-icon {
+        display: none;
+    }
+
+    select.form-select::picker(select) {
+        min-width: anchor-size(width);
+        max-height: min(22rem, 60vh);
+        margin-top: .25rem;
+        padding: .35rem;
+        background: var(--app-menu-bg);
+        color: var(--app-text);
+        border: 1px solid var(--app-border);
+        border-radius: var(--app-radius-control);
+        box-shadow: var(--app-menu-shadow);
+        scrollbar-width: thin;
+    }
+
+    select.form-select option {
+        padding: .6rem 1rem;
+        border-radius: var(--app-radius-sm);
+        font-size: .875rem;
+        font-weight: 600;
+        cursor: pointer;
+    }
+
+    select.form-select option::checkmark {
+        display: none;
+    }
+
+    select.form-select option:hover,
+    select.form-select option:focus-visible {
+        background: var(--app-menu-hover);
+        outline: none;
+    }
+
+    select.form-select option:checked {
+        color: var(--app-accent);
+    }
+
+    select.form-select option:disabled {
+        color: var(--app-muted);
+        cursor: default;
+    }
+
+    /* A group's heading: small and grey, so it doesn't read as a choice. */
+    select.form-select optgroup {
+        padding-top: .5rem;
+        color: var(--app-muted);
+        font-size: .72rem;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: .04em;
+    }
+
+    select.form-select optgroup option {
+        color: var(--app-text);
+        text-transform: none;
+        letter-spacing: normal;
+    }
+
+    select.form-select optgroup option:checked {
+        color: var(--app-accent);
+    }
 }
