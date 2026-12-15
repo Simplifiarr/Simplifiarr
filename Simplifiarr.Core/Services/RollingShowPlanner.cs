@@ -51,6 +51,16 @@ public static class RollingShowPlanner
                 continue;
             }
 
+            if (rule.OnceWatched)
+            {
+                if (rule.Watched != WatchRequirement.None && isWatched(episode))
+                {
+                    deletions.Add(new RollingDeletion(episode, "Watched"));
+                }
+
+                continue;
+            }
+
             var reason = TooOld(rule, episode, index, oldestKept, seasonHasSwitched, nowUtc);
 
             if (reason is null)
@@ -134,6 +144,17 @@ public static class RollingShowPlanner
         if (!rule.HasAnyLimit)
         {
             return "No limit set";
+        }
+
+        if (rule.OnceWatched)
+        {
+            var who =
+                rule.Watched == WatchRequirement.User && rule.Watchers.Count > 0
+                    ? $"{JoinNames(rule.Watchers)} {(rule.Watchers.Count == 1 ? "has" : "have")} watched it"
+                    : "it's been watched";
+
+            return $"Keeps each episode until {who}" +
+                   (rule.MinimumKeep is > 0 and var atLeast ? $" (at least {atLeast} episode{(atLeast == 1 ? "" : "s")})" : string.Empty);
         }
 
         var (count, unit) = rule.Simple;

@@ -261,9 +261,9 @@
     private static readonly HelpPage[] AutomaticPages =
     [
         new("rolling-shows", "tv", "Rolling Shows",
-            "For daily and weekly shows: keep only the newest episodes, the last so many days, or the current season, and let older ones go as new ones arrive. Can wait until an episode is watched. Sonarr stops looking for each episode before it is deleted. Preview before turning a rule on; runs on every Scan, or the moment Sonarr imports an episode with its webhook."),
+            "For daily and weekly shows: keep only the newest episodes, the last so many days, or the current season, and let older ones go as new ones arrive. Can wait until an episode is watched, or simply delete each one once it has been. Shows only Jellyfin has are listed too, under \"Not in Sonarr\". Sonarr stops looking for each episode before it is deleted. Preview before turning a rule on; runs on every Scan, or the moment Sonarr imports an episode with its webhook."),
         new("rolling-movies", "film", "Rolling Movies",
-            "Rules that delete movies by themselves. Pick which movies by Radarr tag, who asked for them in Seerr, folder, or one by one; they go a number of days after being watched (by whoever asked, anyone, or people you pick), after months unwatched, a number of days after arriving, or when their drive is over its limit. Each leaves Radarr, and Seerr so it can be asked for again. Favorites, movies you kept on Storage and the keep tag are never deleted. Preview before turning a rule on; runs on every Scan.")
+            "Rules that delete movies by themselves. Pick which movies by Radarr tag, who asked for them in Seerr, folder, or one by one; they go a number of days after being watched (by whoever asked, anyone, or people you pick), after months unwatched, a number of days after arriving, or when their drive is over its limit. Each leaves Radarr, and Seerr so it can be asked for again. Movies only Jellyfin has can be picked one by one, or covered by a folder or Seerr rule when you tick it; one that shares its folder with other movies loses only its own file. Favorites, movies you kept on Storage and the keep tag are never deleted. Preview before turning a rule on; runs on every Scan.")
     ];
 
     private sealed record HelpGroup(string Id, string Title, HelpPage[] Pages);
@@ -279,7 +279,7 @@
     private static readonly HelpPage[] SafetyPages =
     [
         new("setup", "ui-checks", "Setup checklist (under Settings)",
-            "Checks that your torrent client, Radarr, Sonarr and Seerr fit how Simplifiarr works: new torrents saved on the downloads drive, new titles added to a library there, each title already elsewhere downloading to its own drive (by its tag), and imports hardlinked. Fixes what it safely can with one click, and says how to change the rest yourself. When Storage moves a title, its tag moves with it."),
+            "Checks that your torrent client, Radarr, Sonarr, Seerr and Jellyfin fit how Simplifiarr works: new torrents saved on the downloads drive, new titles added to a library there, each title already elsewhere downloading to its own drive (by its tag), imports hardlinked, and the folders Jellyfin reads still there. Fixes what it safely can with one click, and says how to change the rest yourself. When Storage moves a title, its tag moves with it."),
         new("quarantine", "box-seam", "Quarantine",
             "Everything Simplifiarr took out of a library, waiting for you to restore or delete it."),
         new("history", "clock-history", "History",

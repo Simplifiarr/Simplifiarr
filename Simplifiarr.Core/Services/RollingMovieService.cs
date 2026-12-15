@@ -34,7 +34,7 @@ public interface IRollingMovieService
 
     void Remove(Guid ruleId);
 
-    /// <summary>Every movie in Radarr with a file. Kept for a couple of minutes.</summary>
+    /// <summary>Every movie in Radarr with a file, then the ones only Jellyfin has. Kept for a couple of minutes.</summary>
     Task<IReadOnlyList<RollingMovie>> GetMoviesAsync(bool fresh = false);
 
     /// <summary>Reads watch history again when it's over half an hour old.</summary>
@@ -64,6 +64,7 @@ public class RollingMovieService : IRollingMovieService
     private readonly IRollingShowService _seeds;
     private readonly ISettingsService _settings;
     private readonly IHistoryService _history;
+    private readonly IJellyfinOnlyService? _jellyfinOnly;
 
     private readonly object _sync = new();
     private readonly SemaphoreSlim _work = new(1, 1);
@@ -71,6 +72,9 @@ public class RollingMovieService : IRollingMovieService
 
     private RollingMovieState _state;
     private (DateTime Utc, IReadOnlyList<RollingMovie> Movies)? _movies;
+
+    // Why the movies only Jellyfin has couldn't be listed; null when they were.
+    private string? _jellyfinProblem;
 
     public RollingMovieService(
         IRadarrMovieClient radarr,
@@ -82,8 +86,10 @@ public class RollingMovieService : IRollingMovieService
         ITorrentClient client,
         IRollingShowService seeds,
         ISettingsService settings,
-        IHistoryService history)
+        IHistoryService history,
+        IJellyfinOnlyService? jellyfinOnly = null)
     {
+        _jellyfinOnly = jellyfinOnly;
         _radarr = radarr;
         _arr = arr;
         _watch = watch;
@@ -167,6 +173,21 @@ public class RollingMovieService : IRollingMovieService
         }
 
         var movies = await _radarr.GetMoviesWithFilesAsync();
+        _jellyfinProblem = null;
+
+        if (_jellyfinOnly is not null)
+        {
+            try
+            {
+                movies = [.. movies, .. await _jellyfinOnly.GetMoviesAsync()];
+            }
+            catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or InvalidOperationException or System.Text.Json.JsonException)
+            {
+                // Rules for Radarr's movies carry on without it.
+                _jellyfinProblem = $"Couldn't list the movies that are only in Jellyfin: {exception.Message}";
+            }
+        }
+
         _movies = (UtcNow(), movies);
 
         return movies;
@@ -194,6 +215,11 @@ public class RollingMovieService : IRollingMovieService
         try
         {
             var (facts, overLimit) = await GatherAsync(fresh: false);
+
+            if (rule.NeedsJellyfin && _jellyfinProblem is { } problem)
+            {
+                return new MovieRulePreview(new MoviePlan([], 0, 0), problem);
+            }
 
             return new MovieRulePreview(RollingMoviePlanner.Plan(rule, facts, KeepTag, overLimit, UtcNow()), null);
         }
@@ -247,6 +273,13 @@ public class RollingMovieService : IRollingMovieService
                 .GroupBy(record => Folder(Path.GetDirectoryName(record.Path) ?? record.Path), StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
 
+        var byFile =
+            _watch.Records
+                .Where(record => !record.IsSeries && record.Path.Length > 0)
+                .GroupBy(record => Folder(record.Path), StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
+
+        var downloadRoots = await DownloadRootsAsync();
         var drives = await _storage.GetDrivesAsync();
 
         var titles =
@@ -263,7 +296,16 @@ public class RollingMovieService : IRollingMovieService
         foreach (var movie in movies)
         {
             var folder = Folder(movie.FolderPath);
-            var watch = records.GetValueOrDefault(folder);
+            var watch =
+                movie.IsJellyfinOnly
+                    ? byFile.GetValueOrDefault(Folder(movie.JellyfinPath))
+                    : records.GetValueOrDefault(folder);
+
+            // Not in the watch history yet: "nobody watched it" isn't known.
+            if (movie.IsJellyfinOnly && watch is null)
+            {
+                continue;
+            }
 
             facts.Add(
                 new RollingMovieFacts(
@@ -273,8 +315,11 @@ public class RollingMovieService : IRollingMovieService
                     watch?.RequesterWatchedUtc,
                     watch?.StartedBy.Count > 0,
                     watch?.FavoriteOf.Count > 0,
-                    _ignored.IsIgnored(movie.FolderPath) || _ignored.IsIgnored(folder),
-                    titles.GetValueOrDefault(folder)?.IsSeeding == true,
+                    _ignored.IsIgnored(movie.FolderPath) || _ignored.IsIgnored(folder) ||
+                        (movie.Files.Count > 0 && _ignored.IsIgnored(Path.GetDirectoryName(folder) ?? folder)),
+                    movie.IsJellyfinOnly
+                        ? SeedNames(movie.Targets, downloadRoots).Count > 0
+                        : titles.GetValueOrDefault(folder)?.IsSeeding == true,
                     Path.GetPathRoot(movie.FolderPath) ?? string.Empty,
                     watch?.SeerrMediaId ?? 0));
         }
@@ -289,6 +334,12 @@ public class RollingMovieService : IRollingMovieService
         try
         {
             var (facts, overLimit) = await GatherAsync(fresh: true);
+
+            if (rule.NeedsJellyfin && _jellyfinProblem is { } problem)
+            {
+                return $"{problem} Nothing was deleted.";
+            }
+
             plan = RollingMoviePlanner.Plan(rule, facts, KeepTag, overLimit, UtcNow());
         }
         catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or InvalidOperationException or System.Text.Json.JsonException)
@@ -314,32 +365,36 @@ public class RollingMovieService : IRollingMovieService
             var movie = deletion.Facts.Movie;
             var folder = Folder(movie.FolderPath);
 
-            if (!Directory.Exists(folder))
+            var targets = movie.Targets.Where(Path.Exists).ToList();
+
+            if (targets.Count == 0)
             {
                 continue;
             }
 
-            // Other names of its files in a downloads folder: still seeding.
-            var seedNames =
-                Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories)
-                    .Where(file => NativeHardlinks.GetIdentity(file) is { LinkCount: > 1 })
-                    .SelectMany(NativeHardlinks.GetLinkPaths)
-                    .Where(name => !PathContainment.IsPathUnderRoot(name, folder))
-                    .Where(name => downloadRoots.Any(root => PathContainment.IsPathUnderRoot(name, root)))
-                    .ToList();
+            var seedNames = SeedNames(targets, downloadRoots);
 
             // First Radarr lets go of it, so it isn't downloaded again.
-            if (await _arr.RemoveAsync(StorageKinds.Movies, new ArrItem("Radarr", movie.Id, movie.Title, movie.FolderPath, movie.Year)) is { } refusal)
+            if (!movie.IsJellyfinOnly &&
+                await _arr.RemoveAsync(StorageKinds.Movies, new ArrItem("Radarr", movie.Id, movie.Title, movie.FolderPath, movie.Year)) is { } refusal)
             {
                 problems.Add($"{movie.Name}: {refusal}");
                 continue;
             }
 
-            string? quarantined;
+            string? quarantined = null;
 
             try
             {
-                quarantined = await RemoveAsync(folder, rule.Permanent);
+                foreach (var target in targets)
+                {
+                    quarantined = await RemoveAsync(target, rule.Permanent);
+
+                    if (quarantined is null)
+                    {
+                        break;
+                    }
+                }
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
@@ -349,8 +404,11 @@ public class RollingMovieService : IRollingMovieService
 
             if (quarantined is null)
             {
-                problems.Add($"{movie.Name} left Radarr but its folder couldn't be deleted; delete {folder} yourself");
-                await RecordAsync(movie, folder, false, $"{deletion.Reason}. Removed from Radarr, but the folder couldn't be deleted.");
+                problems.Add(
+                    movie.IsJellyfinOnly
+                        ? $"{movie.Name} couldn't be deleted"
+                        : $"{movie.Name} left Radarr but its folder couldn't be deleted; delete {folder} yourself");
+                await RecordAsync(movie, folder, false, $"{deletion.Reason}. " + (movie.IsJellyfinOnly ? "It couldn't be deleted." : "Removed from Radarr, but the folder couldn't be deleted."));
                 continue;
             }
 
@@ -415,17 +473,18 @@ public class RollingMovieService : IRollingMovieService
                 string.Equals(name, torrent.ContentPath, StringComparison.OrdinalIgnoreCase) ||
                 PathContainment.IsPathUnderRoot(name, torrent.ContentPath)));
 
-    private async Task<List<string>> DownloadRootsAsync()
-    {
-        var settings = await _settings.GetSettingsAsync();
+    private Task<List<string>> DownloadRootsAsync() =>
+        JellyfinOnlyService.DownloadRootsAsync(_settings);
 
-        return settings.ScanProfiles()
-            .Where(profile => profile.Enabled)
-            .SelectMany(profile => profile.AllDownloadPaths().Append(profile.SeedOnlyPath))
-            .Where(path => !string.IsNullOrWhiteSpace(path))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
+    // Other names of these files in a downloads folder: still seeding.
+    private static List<string> SeedNames(IReadOnlyCollection<string> targets, IReadOnlyCollection<string> downloadRoots) =>
+        targets
+            .SelectMany(target => Directory.Exists(target) ? Directory.EnumerateFiles(target, "*", SearchOption.AllDirectories) : [target])
+            .Where(file => NativeHardlinks.GetIdentity(file) is { LinkCount: > 1 })
+            .SelectMany(NativeHardlinks.GetLinkPaths)
+            .Where(name => !targets.Any(target => PathContainment.IsPathUnderRoot(name, target)))
+            .Where(name => downloadRoots.Any(root => PathContainment.IsPathUnderRoot(name, root)))
             .ToList();
-    }
 
     private static string Folder(string path) =>
         Path.TrimEndingDirectorySeparator(path.Replace('/', '\\'));

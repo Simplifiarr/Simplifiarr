@@ -91,13 +91,22 @@
                 {
                     <input class="form-control form-control-sm mw-18rem" list="rolling-movie-names" placeholder="Type a movie's name" aria-label="Movie name" value="@_movieSearch" @onchange="e => AddMovie(e.Value?.ToString())" />
                     <datalist id="rolling-movie-names">
-                        @foreach (var movie in _movies.Where(movie => !edited.MovieIds.Contains(movie.Id)))
+                        @foreach (var movie in _movies.Where(movie => !IsPicked(edited, movie)))
                         {
-                            <option value="@movie.Name"></option>
+                            <option value="@PickName(movie)"></option>
                         }
                     </datalist>
                 }
             </div>
+
+            @if (_movies.Any(movie => movie.IsJellyfinOnly) && (edited.AnyRequest || edited.RequestedBy.Count > 0 || edited.Folders.Count > 0))
+            {
+                <div class="form-check mt-2">
+                    <input id="include-jellyfin" class="form-check-input" type="checkbox" checked="@edited.IncludeJellyfinOnly" @onchange="e => Set(() => edited.IncludeJellyfinOnly = e.Value is true)" />
+                    <label class="form-check-label" for="include-jellyfin">Also movies that aren't in Radarr</label>
+                    <div class="cell-note">Nothing downloads those again once they're gone.</div>
+                </div>
+            }
 
             @* When: one sentence, and its usual partner. *@
             <div class="form-check mt-3 d-flex flex-wrap align-items-center gap-2 fs-icon">
@@ -194,6 +203,14 @@
                                         @deletion.Facts.Movie.Name
                                         · @SizeFormatter.FormatBytes(deletion.Facts.Movie.SizeBytes)
                                         · @deletion.Reason
+                                        @if (deletion.Facts.Movie.IsJellyfinOnly)
+                                        {
+                                            <text> · not in Radarr</text>
+                                        }
+                                        @if (deletion.Facts.Movie.Files.Count > 0)
+                                        {
+                                            <text> · only its own file: the folder holds other things too</text>
+                                        }
                                         @if (deletion.Facts.Seeding)
                                         {
                                             <text> · still seeding</text>
@@ -215,7 +232,7 @@
             </div>
             <div class="cell-note">
                 Turning on deletes what's listed above straight away, then checks again after every Scan.
-                Each movie leaves Radarr, and Seerr so it can be asked for again.
+                Each movie leaves Radarr (if it's there), and Seerr so it can be asked for again.
             </div>
 
             <details class="mt-4">
@@ -371,7 +388,7 @@ else
 
             if (_movies.Count == 0)
             {
-                _problem = "Radarr isn't set up, or has no movies with files. Add it in Settings, under Connections.";
+                _problem = "No movies found. Add Radarr or Jellyfin in Settings, under Connections.";
             }
         }
         catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or JsonException)
@@ -432,6 +449,7 @@ else
         picks.AddRange(rule.Tags.Select(tag => new Pick($"tagged {tag}", () => Toggle(rule.Tags, tag))));
         picks.AddRange(rule.Folders.Select(folder => new Pick($"in {folder}", () => Toggle(rule.Folders, folder))));
         picks.AddRange(rule.MovieIds.Select(id => new Pick(rule.MovieNames.GetValueOrDefault(id, $"movie {id}"), () => RemoveMovie(id))));
+        picks.AddRange(rule.JellyfinMovies.Select(movie => new Pick(movie.Value, () => Set(() => rule.JellyfinMovies.Remove(movie.Key)))));
 
         return picks;
     }
@@ -467,6 +485,12 @@ else
                 Toggle(rule.Tags, what);
                 break;
             case "folder":
+                // A folder Radarr has nothing in would match no movies without this.
+                if (_movies.Where(movie => PathContainment.IsPathUnderRoot(movie.FolderPath, what)).All(movie => movie.IsJellyfinOnly))
+                {
+                    rule.IncludeJellyfinOnly = true;
+                }
+
                 Toggle(rule.Folders, what);
                 break;
         }
@@ -544,19 +568,32 @@ else
         }
     }
 
+    private static bool IsPicked(RollingMovieRule rule, RollingMovie movie) =>
+        movie.IsJellyfinOnly ? rule.JellyfinMovies.ContainsKey(movie.JellyfinId) : rule.MovieIds.Contains(movie.Id);
+
+    private static string PickName(RollingMovie movie) =>
+        movie.IsJellyfinOnly ? $"{movie.Name} - not in Radarr" : movie.Name;
+
     private void AddMovie(string? name)
     {
         _movieSearch = string.Empty;
 
         if (_editing is null ||
-            _movies.FirstOrDefault(movie => string.Equals(movie.Name, name?.Trim(), StringComparison.OrdinalIgnoreCase)) is not { } movie ||
-            _editing.MovieIds.Contains(movie.Id))
+            _movies.FirstOrDefault(movie => !IsPicked(_editing, movie) && string.Equals(PickName(movie), name?.Trim(), StringComparison.OrdinalIgnoreCase)) is not { } movie)
         {
             return;
         }
 
-        _editing.MovieIds.Add(movie.Id);
-        _editing.MovieNames[movie.Id] = movie.Name;
+        if (movie.IsJellyfinOnly)
+        {
+            _editing.JellyfinMovies[movie.JellyfinId] = movie.Name;
+        }
+        else
+        {
+            _editing.MovieIds.Add(movie.Id);
+            _editing.MovieNames[movie.Id] = movie.Name;
+        }
+
         _pickingMovie = false;
         Changed();
     }

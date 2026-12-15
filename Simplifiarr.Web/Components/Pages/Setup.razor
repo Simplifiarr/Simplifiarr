@@ -11,7 +11,7 @@
 <PageTabs Group="PageTabs.SettingsGroup" Label="Settings" />
 
 <PageHeader Title="Setup"
-            Subtitle="Checks that your torrent client, Radarr, Sonarr and Seerr are set up the way Simplifiarr expects, and changes what it safely can.">
+            Subtitle="Checks that your torrent client, Radarr, Sonarr, Seerr and Jellyfin are set up the way Simplifiarr expects, and changes what it safely can.">
     <button type="button" class="btn btn-secondary" disabled="@_busy" @onclick="CheckAsync">
         <i class="bi bi-arrow-repeat" aria-hidden="true"></i> @(_checking ? "Checking..." : "Check again")
     </button>
@@ -26,6 +26,7 @@
         <li>New torrents are saved on the downloads drive picked in <a href="settings">Settings</a>, and new titles are added to a library there, so every import is a hardlink.</li>
         <li>A title already on another drive downloads to that drive: its Radarr or Sonarr tag picks a download client whose category saves there. When Storage moves a title, its tag moves with it.</li>
         <li>Radarr and Sonarr hardlink imports instead of copying them.</li>
+        <li>The folders Jellyfin's libraries read are there. After files move or a drive goes, Jellyfin still lists what was in them, but it won't play.</li>
         <li>Nothing that would move torrents already in your client is changed for you; those say how to do it yourself.</li>
     </ul>
 </details>

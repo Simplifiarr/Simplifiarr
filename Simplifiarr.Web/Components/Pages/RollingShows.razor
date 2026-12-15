@@ -9,6 +9,7 @@
 
 @inject IRollingShowService Rolling
 @inject ISonarrShowClient Sonarr
+@inject IJellyfinOnlyService JellyfinOnly
 @inject IJellyfinClient Jellyfin
 @inject ITorrentClient Client
 @inject NavigationManager Navigation
@@ -36,37 +37,58 @@
 
     <div class="group-card">
         <div class="group-card-header">
-            <div class="group-card-title">@edited.SeriesTitle</div>
+            <div class="group-card-title">
+                @edited.SeriesTitle
+                @if (edited.IsJellyfinOnly)
+                {
+                    <span class="pill pill-muted ms-1">Not in Sonarr</span>
+                }
+            </div>
         </div>
 
         <div class="pad-body">
             <div class="d-flex flex-wrap align-items-center gap-2 fs-icon">
-                <span>Keep the last</span>
-                <input class="form-control mw-6rem"
-                       type="number"
-                       min="1"
-                       aria-label="How many"
-                       value="@_count"
-                       @oninput="e => SetCount(e.Value)" />
-                <select class="form-select mw-10rem" aria-label="Of what" value="@_unit" @onchange="e => SetUnit(e.Value)">
-                    <option value="@KeepUnit.Episodes">episodes</option>
-                    <option value="@KeepUnit.Days">days</option>
-                    <option value="@KeepUnit.Weeks">weeks</option>
-                    <option value="@KeepUnit.Seasons">seasons</option>
+                <span>Keep</span>
+                <select class="form-select w-auto" aria-label="Keep what" value="@(edited.OnceWatched ? "watched" : "last")" @onchange="e => SetOnceWatched(e.Value)">
+                    <option value="last">the last</option>
+                    <option value="watched">each episode until it's watched</option>
                 </select>
+                @if (!edited.OnceWatched)
+                {
+                    <input class="form-control mw-6rem"
+                           type="number"
+                           min="1"
+                           aria-label="How many"
+                           value="@_count"
+                           @oninput="e => SetCount(e.Value)" />
+                    <select class="form-select mw-10rem" aria-label="Of what" value="@_unit" @onchange="e => SetUnit(e.Value)">
+                        <option value="@KeepUnit.Episodes">episodes</option>
+                        <option value="@KeepUnit.Days">days</option>
+                        <option value="@KeepUnit.Weeks">weeks</option>
+                        <option value="@KeepUnit.Seasons">seasons</option>
+                    </select>
+                }
             </div>
 
-            <div class="form-check mt-3">
-                <input id="wait-watched" class="form-check-input" type="checkbox" checked="@(edited.Watched != WatchRequirement.None)" @onchange="e => SetWatched(e.Value is true)" />
-                <label class="form-check-label" for="wait-watched">
-                    Wait until it's been watched
-                </label>
-            </div>
+            @if (edited.IsJellyfinOnly)
+            {
+                <div class="cell-note mt-1">Sonarr doesn't have this show, so nothing downloads a deleted episode again.</div>
+            }
+
+            @if (!edited.OnceWatched)
+            {
+                <div class="form-check mt-3">
+                    <input id="wait-watched" class="form-check-input" type="checkbox" checked="@(edited.Watched != WatchRequirement.None)" @onchange="e => SetWatched(e.Value is true)" />
+                    <label class="form-check-label" for="wait-watched">
+                        Wait until it's been watched
+                    </label>
+                </div>
+            }
 
             @if (edited.Watched != WatchRequirement.None)
             {
-                <div class="ms-4 mt-1 d-flex flex-wrap gap-1 align-items-center" role="group" aria-label="Watched by">
-                    <span class="me-1">by</span>
+                <div class="@(edited.OnceWatched ? "mt-3" : "ms-4 mt-1") d-flex flex-wrap gap-1 align-items-center" role="group" aria-label="Watched by">
+                    <span class="me-1">@(edited.OnceWatched ? "Watched by" : "by")</span>
                     <button type="button" class="btn btn-sm @(Watchers.Count == 0 ? "btn-primary" : "btn-outline-secondary")" aria-pressed="@(Watchers.Count == 0)" @onclick="() => ToggleWatcher(null)">anyone</button>
                     @foreach (var user in _users)
                     {
@@ -143,7 +165,7 @@
                 }
             </div>
             <div class="cell-note">
-                Turning on deletes what's listed above straight away, then keeps the show trimmed as new episodes arrive.
+                Turning on deletes what's listed above straight away, then @(edited.OnceWatched ? "checks for newly watched episodes after every Scan." : "keeps the show trimmed as new episodes arrive.")
             </div>
 
             <details class="mt-4">
@@ -160,7 +182,7 @@
                         <label class="form-check-label" for="del-permanent">for good (daily shows fill Quarantine fast)</label>
                     </div>
 
-                    @if (_unit != KeepUnit.Episodes)
+                    @if (edited.OnceWatched || _unit != KeepUnit.Episodes)
                     {
                         <div class="detail-label">But always keep at least</div>
                         <div class="d-flex align-items-center gap-2">
@@ -169,7 +191,7 @@
                         </div>
                     }
 
-                    @if (_unit == KeepUnit.Seasons)
+                    @if (!edited.OnceWatched && _unit == KeepUnit.Seasons)
                     {
                         <div class="detail-label">A new season takes over</div>
                         <div class="d-flex flex-wrap align-items-center gap-2">
@@ -185,7 +207,7 @@
                         </div>
                     }
 
-                    @if (edited.Watched != WatchRequirement.None)
+                    @if (!edited.OnceWatched && edited.Watched != WatchRequirement.None)
                     {
                         <div class="detail-label">Unwatched episodes still go after</div>
                         <div class="d-flex align-items-center gap-2">
@@ -236,6 +258,15 @@ else
                 {
                     <option value="@show.Id">@show.Title</option>
                 }
+                @if (NewJellyfinShows is { Count: > 0 } jellyfinShows)
+                {
+                    <optgroup label="Not in Sonarr">
+                        @foreach (var show in jellyfinShows)
+                        {
+                            <option value="@($"{JellyfinPrefix}{show.Id}")">@NameOf(show)</option>
+                        }
+                    </optgroup>
+                }
             </select>
         </div>
     </div>
@@ -253,7 +284,13 @@ else
                     {
                         <tr @key="rule.Id">
                             <td>
-                                <div class="file-name">@rule.SeriesTitle</div>
+                                <div class="file-name">
+                                    @rule.SeriesTitle
+                                    @if (rule.IsJellyfinOnly)
+                                    {
+                                        <span class="pill pill-muted ms-1">Not in Sonarr</span>
+                                    }
+                                </div>
                                 <div class="cell-note">
                                     @RollingShowPlanner.Describe(rule)
                                     @if (rule.LastRunUtc is { } ran)
@@ -306,7 +343,10 @@ else
 
 @code
 {
+    private const string JellyfinPrefix = "jellyfin:";
+
     private IReadOnlyList<SonarrShow> _shows = [];
+    private IReadOnlyList<JellyfinOnlyShow> _jellyfinShows = [];
     private List<string> _users = [];
 
     private RollingShowRule? _editing;
@@ -359,9 +399,19 @@ else
         {
             _shows = await Sonarr.GetShowsAsync();
 
-            if (_shows.Count == 0)
+            try
             {
-                _problem = "Sonarr isn't set up, or has no shows. Add it in Settings, under Connections.";
+                _jellyfinShows = await JellyfinOnly.GetShowsAsync();
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or HttpRequestException or TaskCanceledException or JsonException)
+            {
+                // Jellyfin not set up or not answering: only Sonarr's are offered.
+                AppLog.Warn("Couldn't list the shows that are only in Jellyfin.", exception);
+            }
+
+            if (_shows.Count == 0 && _jellyfinShows.Count == 0)
+            {
+                _problem = "No shows found. Add Sonarr or Jellyfin in Settings, under Connections.";
             }
         }
         catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or JsonException)
@@ -384,8 +434,31 @@ else
     private bool IsSaved(RollingShowRule rule) =>
         Rolling.Rules.Any(saved => saved.Id == rule.Id);
 
+    private List<JellyfinOnlyShow> NewJellyfinShows =>
+        _jellyfinShows.Where(show => Rolling.Rules.All(rule => rule.JellyfinId != show.Id)).ToList();
+
+    // The same show can be on two drives: then its folder says which.
+    private string NameOf(JellyfinOnlyShow show) =>
+        _jellyfinShows.Count(other => string.Equals(other.Title, show.Title, StringComparison.OrdinalIgnoreCase)) > 1
+            ? $"{show.Title} ({show.Path})"
+            : show.Title;
+
     private async Task StartNew(object? value)
     {
+        if (value?.ToString() is { } text && text.StartsWith(JellyfinPrefix, StringComparison.Ordinal))
+        {
+            if (_jellyfinShows.FirstOrDefault(entry => entry.Id == text[JellyfinPrefix.Length..]) is { } jellyfinShow)
+            {
+                // Usually a finished set: no new episodes push the old ones out.
+                var watched = new RollingShowRule { JellyfinId = jellyfinShow.Id, SeriesTitle = NameOf(jellyfinShow), SeriesPath = jellyfinShow.Path, SeedDays = 7 };
+                watched.SetOnceWatched();
+
+                await OpenAsync(watched);
+            }
+
+            return;
+        }
+
         if (!int.TryParse(value?.ToString(), out var id) ||
             _shows.FirstOrDefault(show => show.Id == id) is not { } show)
         {
@@ -406,7 +479,7 @@ else
     {
         _editing = rule;
         (_count, _unit) = rule.Simple;
-        rule.SetSimple(_count, _unit);
+        ApplyLimit(rule);
 
         _message = null;
         _confirmRemove = false;
@@ -420,6 +493,29 @@ else
         _previewDelay?.Cancel();
         _editing = null;
         _preview = null;
+    }
+
+    private void ApplyLimit(RollingShowRule rule)
+    {
+        if (rule.OnceWatched)
+        {
+            rule.SetOnceWatched();
+        }
+        else
+        {
+            rule.SetSimple(_count, _unit);
+        }
+    }
+
+    private void SetOnceWatched(object? value)
+    {
+        if (_editing is null)
+        {
+            return;
+        }
+
+        _editing.OnceWatched = value?.ToString() == "watched";
+        Changed();
     }
 
     private void SetCount(object? value)
@@ -451,8 +547,9 @@ else
         _editing.WatchedBy = string.Empty;
         _editing.WatchedByUsers = [];
 
-        // A sensible cap, so a show nobody watches can't pile up.
-        if (wait && _editing.UnwatchedAfterDays is null)
+        // A sensible cap, so a show nobody watches can't pile up. Not for a
+        // show outside Sonarr: it may be decades old, and can't come back.
+        if (wait && !_editing.IsJellyfinOnly && _editing.UnwatchedAfterDays is null)
         {
             _editing.UnwatchedAfterDays = 30;
         }
@@ -525,7 +622,10 @@ else
     // moment after typing stops.
     private void Changed()
     {
-        _editing?.SetSimple(_count, _unit);
+        if (_editing is not null)
+        {
+            ApplyLimit(_editing);
+        }
 
         _previewDelay?.Cancel();
         _previewDelay = new CancellationTokenSource();
@@ -578,7 +678,7 @@ else
 
         try
         {
-            rule.SetSimple(_count, _unit);
+            ApplyLimit(rule);
             rule.IsOn = turnOn;
             Rolling.Save(rule);
 

@@ -6,7 +6,7 @@ using Simplifiarr.Core.Models;
 namespace Simplifiarr.Core.Services;
 
 /// <summary>A show in Sonarr.</summary>
-public sealed record SonarrShow(int Id, string Title, string Path);
+public sealed record SonarrShow(int Id, string Title, string Path, string TvdbId = "", string TmdbId = "", string ImdbId = "");
 
 /// <summary>What Rolling Shows needs from Sonarr.</summary>
 public interface ISonarrShowClient
@@ -48,7 +48,10 @@ public class SonarrShowClient : ISonarrShowClient
             .Select(series => new SonarrShow(
                 series.GetProperty("id").GetInt32(),
                 Text(series, "title"),
-                Text(series, "path")))
+                Text(series, "path"),
+                Id(series, "tvdbId"),
+                Id(series, "tmdbId"),
+                Text(series, "imdbId")))
             .OrderBy(show => show.Title, StringComparer.OrdinalIgnoreCase)
             .ToList();
     }
@@ -176,6 +179,9 @@ public class SonarrShowClient : ISonarrShowClient
 
     private static string Text(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() ?? string.Empty : string.Empty;
+
+    private static string Id(JsonElement element, string name) =>
+        Number(element, name) is > 0 and var id ? id.ToString() : string.Empty;
 
     private static int Number(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number ? value.GetInt32() : 0;

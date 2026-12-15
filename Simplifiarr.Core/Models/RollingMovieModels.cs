@@ -45,6 +45,15 @@ public sealed class RollingMovieRule
     /// <summary>Names for <see cref="MovieIds"/>, so the page can show them without Radarr.</summary>
     public Dictionary<int, string> MovieNames { get; set; } = [];
 
+    /// <summary>Picked one by one, for movies Radarr doesn't have: Jellyfin ids, and their names.</summary>
+    public Dictionary<string, string> JellyfinMovies { get; set; } = [];
+
+    /// <summary>
+    /// The folder and Seerr choices also cover movies Radarr doesn't have.
+    /// Off unless asked for, so a rule never starts deleting more by itself.
+    /// </summary>
+    public bool IncludeJellyfinOnly { get; set; }
+
     // ------------------------------------------------------------- When
 
     /// <summary>Goes this many days after it has been watched.</summary>
@@ -86,14 +95,18 @@ public sealed class RollingMovieRule
 
     [JsonIgnore]
     public bool HasAnyMovies =>
-        Tags.Count > 0 || AnyRequest || RequestedBy.Count > 0 || Folders.Count > 0 || MovieIds.Count > 0;
+        Tags.Count > 0 || AnyRequest || RequestedBy.Count > 0 || Folders.Count > 0 || MovieIds.Count > 0 || JellyfinMovies.Count > 0;
+
+    /// <summary>Whether it can't be worked out without Jellyfin's list.</summary>
+    [JsonIgnore]
+    public bool NeedsJellyfin => JellyfinMovies.Count > 0 || IncludeJellyfinOnly;
 
     [JsonIgnore]
     public bool HasAnyTrigger =>
         DaysAfterWatched is > 0 || UnwatchedMonths is > 0 || DaysAfterAdded is > 0 || WhenDriveFull;
 }
 
-/// <summary>A movie in Radarr that has a file.</summary>
+/// <summary>A movie with a file, in Radarr or (with a Jellyfin id) only in Jellyfin.</summary>
 public sealed record RollingMovie(
     int Id,
     string Title,
@@ -104,6 +117,26 @@ public sealed record RollingMovie(
     IReadOnlyList<string> Tags)
 {
     public string Name => Year is { } year ? $"{Title} ({year})" : Title;
+
+    /// <summary>Set when Radarr doesn't have it.</summary>
+    public string JellyfinId { get; init; } = string.Empty;
+
+    /// <summary>The file Jellyfin plays, which its watch history goes by.</summary>
+    public string JellyfinPath { get; init; } = string.Empty;
+
+    /// <summary>
+    /// Its own files, when its folder holds other things too: only these go.
+    /// Empty: the whole folder goes.
+    /// </summary>
+    public IReadOnlyList<string> Files { get; init; } = [];
+
+    public bool IsJellyfinOnly => JellyfinId.Length > 0;
+
+    public string Key => IsJellyfinOnly ? JellyfinId : Id.ToString();
+
+    /// <summary>What goes when it's deleted.</summary>
+    public IReadOnlyList<string> Targets =>
+        Files.Count > 0 ? Files : [Path.TrimEndingDirectorySeparator(FolderPath.Replace('/', '\\'))];
 }
 
 /// <summary>A movie with what is known about it from Jellyfin, Seerr and the disk.</summary>

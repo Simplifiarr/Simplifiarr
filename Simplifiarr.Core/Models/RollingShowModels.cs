@@ -51,10 +51,22 @@ public sealed class RollingShowRule
 
     public int SeriesId { get; set; }
 
+    /// <summary>Jellyfin's id, for a show Sonarr doesn't have; otherwise empty.</summary>
+    public string JellyfinId { get; set; } = string.Empty;
+
+    [JsonIgnore]
+    public bool IsJellyfinOnly => JellyfinId.Length > 0;
+
     public string SeriesTitle { get; set; } = string.Empty;
 
-    /// <summary>Sonarr's folder for the show.</summary>
+    /// <summary>Sonarr's folder for the show (Jellyfin's, when Sonarr doesn't have it).</summary>
     public string SeriesPath { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Instead of keeping the newest: each episode goes once it's been
+    /// watched (by <see cref="Watched"/>), and unwatched ones always stay.
+    /// </summary>
+    public bool OnceWatched { get; set; }
 
     /// <summary>Keep only the newest this many episodes.</summary>
     public int? KeepLatest { get; set; }
@@ -95,7 +107,22 @@ public sealed class RollingShowRule
         KeepDays = unit switch { KeepUnit.Days => count, KeepUnit.Weeks => count * 7, _ => null };
         KeepSeasons = unit == KeepUnit.Seasons ? count : null;
         KeepCurrentSeasonOnly = false;
+        OnceWatched = false;
         Unit = unit;
+    }
+
+    /// <summary>Each episode goes once watched, clearing the other limits.</summary>
+    public void SetOnceWatched()
+    {
+        KeepLatest = KeepDays = KeepSeasons = null;
+        KeepCurrentSeasonOnly = false;
+        UnwatchedAfterDays = null;
+        OnceWatched = true;
+
+        if (Watched == WatchRequirement.None)
+        {
+            Watched = WatchRequirement.Anyone;
+        }
     }
 
     public SeasonSwitch SeasonSwitch { get; set; } = SeasonSwitch.FirstEpisode;
@@ -154,7 +181,7 @@ public sealed class RollingShowRule
     public string LastRunMessage { get; set; } = string.Empty;
 
     public bool HasAnyLimit =>
-        KeepLatest is > 0 || KeepDays is > 0 || SeasonsToKeep is > 0;
+        OnceWatched || KeepLatest is > 0 || KeepDays is > 0 || SeasonsToKeep is > 0;
 }
 
 /// <summary>An episode with a file, as Sonarr has it.</summary>

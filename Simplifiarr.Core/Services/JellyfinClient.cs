@@ -98,6 +98,57 @@ public class JellyfinClient : IJellyfinClient
         }
     }
 
+    public async Task<IReadOnlyList<JellyfinFileItem>> GetFileItemsAsync(string itemType, string? parentId = null)
+    {
+        var items = new List<JellyfinFileItem>();
+
+        for (var start = 0; ; start += PageSize)
+        {
+            using var document =
+                await SendAsync(
+                    HttpMethod.Get,
+                    $"/Items?Recursive=true&IncludeItemTypes={Uri.EscapeDataString(itemType)}&CollapseBoxSetItems=false" +
+                    $"&Fields=Path,DateCreated,ProviderIds,MediaSources&EnableTotalRecordCount=false&StartIndex={start}&Limit={PageSize}" +
+                    (string.IsNullOrWhiteSpace(parentId) ? string.Empty : $"&ParentId={Uri.EscapeDataString(parentId)}"));
+
+            var page =
+                document is not null && document.RootElement.TryGetProperty("Items", out var array) && array.ValueKind == JsonValueKind.Array
+                    ? array.EnumerateArray().ToList()
+                    : [];
+
+            items.AddRange(page.Select(FileItemOf).Where(item => item.Path.Length > 0));
+
+            if (page.Count < PageSize)
+            {
+                return items;
+            }
+        }
+    }
+
+    private static JellyfinFileItem FileItemOf(JsonElement element)
+    {
+        var ids = element.TryGetProperty("ProviderIds", out var providers) && providers.ValueKind == JsonValueKind.Object ? providers : (JsonElement?)null;
+
+        return new JellyfinFileItem(
+            Text(element, "Id"),
+            Text(element, "Name"),
+            Text(element, "Path"),
+            WholeNumber(element, "ProductionYear"),
+            WholeNumber(element, "ParentIndexNumber"),
+            WholeNumber(element, "IndexNumber"),
+            Date(element, "DateCreated"),
+            Date(element, "PremiereDate"),
+            ids is { } tmdb ? Text(tmdb, "Tmdb") : string.Empty,
+            ids is { } tvdb ? Text(tvdb, "Tvdb") : string.Empty,
+            ids is { } imdb ? Text(imdb, "Imdb") : string.Empty)
+        {
+            Files =
+                element.TryGetProperty("MediaSources", out var sources) && sources.ValueKind == JsonValueKind.Array
+                    ? sources.EnumerateArray().Select(source => Text(source, "Path")).Where(file => file.Length > 0).ToList()
+                    : []
+        };
+    }
+
     public async Task<IReadOnlyList<JellyfinItem>> GetCollectionsAsync() =>
         await GetItemsAsync(
             "/Items?Recursive=true&IncludeItemTypes=BoxSet&EnableTotalRecordCount=false");
@@ -951,7 +1002,10 @@ public class JellyfinClient : IJellyfinClient
     private static int? WholeNumber(JsonElement element, string property) =>
         element.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number) ? number : null;
 
-    public async Task<IReadOnlyList<string>> GetLibraryFoldersAsync()
+    public async Task<IReadOnlyList<string>> GetLibraryFoldersAsync() =>
+        (await GetLibrariesAsync()).SelectMany(library => library.Folders).ToList();
+
+    public async Task<IReadOnlyList<JellyfinLibrary>> GetLibrariesAsync()
     {
         using var document =
             await SendAsync(HttpMethod.Get, "/Library/VirtualFolders");
@@ -964,12 +1018,26 @@ public class JellyfinClient : IJellyfinClient
 
         return document.RootElement
             .EnumerateArray()
-            .Where(folder => folder.TryGetProperty("Locations", out var locations) && locations.ValueKind == JsonValueKind.Array)
-            .SelectMany(folder => folder.GetProperty("Locations").EnumerateArray())
-            .Where(location => location.ValueKind == JsonValueKind.String)
-            .Select(location => location.GetString() ?? string.Empty)
-            .Where(location => location.Length > 0)
+            .Select(library => new JellyfinLibrary(Text(library, "ItemId"), Text(library, "Name"), Strings(library, "Locations")))
             .ToList();
+    }
+
+    public async Task<int?> CountInLibraryAsync(string libraryId)
+    {
+        if (libraryId.Length == 0)
+        {
+            return null;
+        }
+
+        var userId = await GetAdministratorIdAsync();
+
+        using var document =
+            await SendAsync(
+                HttpMethod.Get,
+                $"/Items?ParentId={Uri.EscapeDataString(libraryId)}&UserId={Uri.EscapeDataString(userId)}" +
+                "&Recursive=true&IsFolder=false&CollapseBoxSetItems=false&Limit=0&EnableTotalRecordCount=true");
+
+        return document is null ? null : WholeNumber(document.RootElement, "TotalRecordCount");
     }
 
     private static Models.CoverItem? CoverItemOf(

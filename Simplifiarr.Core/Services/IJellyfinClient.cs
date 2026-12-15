@@ -32,6 +32,27 @@ public sealed record JellyfinPlaylistEntry(string ItemId, string EntryId);
 /// <summary>A music playlist Jellyfin already has.</summary>
 public sealed record JellyfinPlaylist(string Id, string Name, int TrackCount);
 
+/// <summary>A film, show or episode with its file (a show's folder), ids and dates.</summary>
+public sealed record JellyfinFileItem(
+    string Id,
+    string Name,
+    string Path,
+    int? Year = null,
+    int? Season = null,
+    int? Number = null,
+    DateTime? AddedUtc = null,
+    DateTime? PremieredUtc = null,
+    string TmdbId = "",
+    string TvdbId = "",
+    string ImdbId = "")
+{
+    /// <summary>Every file it plays from, when it has several versions.</summary>
+    public IReadOnlyList<string> Files { get; init; } = [];
+}
+
+/// <summary>A Jellyfin library and the folders it reads.</summary>
+public sealed record JellyfinLibrary(string Id, string Name, IReadOnlyList<string> Folders);
+
 /// <summary>
 /// A film, show or collection in Jellyfin, as far as choosing its poster
 /// goes. The ids are the ones poster sites know the title by.
@@ -134,6 +155,9 @@ public interface IJellyfinClient
     /// libraries that has a file path.
     /// </summary>
     Task<IReadOnlyList<JellyfinItem>> GetLibraryItemsAsync();
+
+    /// <summary>Everything of one type ("Movie", "Series", "Episode") with a path, optionally inside one show.</summary>
+    Task<IReadOnlyList<JellyfinFileItem>> GetFileItemsAsync(string itemType, string? parentId = null);
 
     /// <summary>
     /// The collections Jellyfin already has.
@@ -270,6 +294,12 @@ public interface IJellyfinClient
 
     /// <summary>The folders Jellyfin's libraries are made of.</summary>
     Task<IReadOnlyList<string>> GetLibraryFoldersAsync();
+
+    /// <summary>Its libraries, each with the folders it reads.</summary>
+    Task<IReadOnlyList<JellyfinLibrary>> GetLibrariesAsync();
+
+    /// <summary>How many films, episodes, tracks and so on a library lists; null when Jellyfin doesn't say.</summary>
+    Task<int?> CountInLibraryAsync(string libraryId);
 
     /// <summary>Every music track Jellyfin has, with its genres, year and album.</summary>
     Task<IReadOnlyList<JellyfinTrack>> GetAudioTracksAsync() =>

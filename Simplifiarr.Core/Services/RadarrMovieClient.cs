@@ -9,6 +9,9 @@ public interface IRadarrMovieClient
     /// <summary>Every movie that has a file, with its tags by name. Empty when Radarr isn't set up.</summary>
     Task<IReadOnlyList<RollingMovie>> GetMoviesWithFilesAsync();
 
+    /// <summary>Every movie Radarr has, with a file or not. Empty when Radarr isn't set up.</summary>
+    Task<IReadOnlyList<ArrKnownTitle>> GetKnownMoviesAsync();
+
     /// <summary>Every tag Radarr has, by name.</summary>
     Task<IReadOnlyList<string>> GetTagsAsync();
 
@@ -67,6 +70,20 @@ public class RadarrMovieClient : IRadarrMovieClient
         }
 
         return result.OrderBy(movie => movie.Name, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    public async Task<IReadOnlyList<ArrKnownTitle>> GetKnownMoviesAsync()
+    {
+        using var movies = await GetAsync("/api/v3/movie");
+
+        return movies is null
+            ? []
+            : movies.RootElement.EnumerateArray()
+                .Select(movie => new ArrKnownTitle(
+                    Text(movie, "path"),
+                    movie.TryGetProperty("tmdbId", out var id) && id.ValueKind == JsonValueKind.Number && id.GetInt32() > 0 ? id.GetInt32().ToString() : string.Empty,
+                    ImdbId: Text(movie, "imdbId")))
+                .ToList();
     }
 
     public async Task<IReadOnlyList<string>> GetTagsAsync()

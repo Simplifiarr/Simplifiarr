@@ -53,14 +53,15 @@ public sealed class RetagPlan
 }
 
 /// <summary>
-/// Checks that the torrent client, Radarr, Sonarr and Seerr are set up the
+/// Checks that the torrent client, Radarr, Sonarr, Seerr and Jellyfin are set up the
 /// way Simplifiarr expects, and changes what it safely can:
 ///
 ///   - new downloads land on the downloads drive, and new titles are added
 ///     to a library there (so every import is a hardlink);
 ///   - each title already on another drive downloads to that drive, by its
 ///     tag (so its new episodes and upgrades are hardlinked too);
-///   - Radarr and Sonarr hardlink rather than copy.
+///   - Radarr and Sonarr hardlink rather than copy;
+///   - the folders Jellyfin's libraries read are there.
 ///
 /// Nothing that would move existing torrents is changed: that is left to you.
 /// </summary>
@@ -84,9 +85,11 @@ public sealed class StackSetupService : IStackSetupService
     private readonly HttpClient _http;
     private readonly ISettingsService _settings;
     private readonly ITorrentClient _client;
+    private readonly IJellyfinClient _jellyfin;
 
-    public StackSetupService(HttpClient http, ISettingsService settings, ITorrentClient client)
+    public StackSetupService(HttpClient http, ISettingsService settings, ITorrentClient client, IJellyfinClient jellyfin)
     {
+        _jellyfin = jellyfin;
         _http = http;
         _settings = settings;
         _client = client;
@@ -157,7 +160,26 @@ public sealed class StackSetupService : IStackSetupService
             checks.Add(new SetupCheck("seerr-setup", "Seerr", "Connected", SetupStatus.Skipped, "Not set up in Settings, so not checked."));
         }
 
+        checks.AddRange(await JellyfinChecksAsync(settings));
+
         return checks;
+    }
+
+    private async Task<List<SetupCheck>> JellyfinChecksAsync(SimplifiarrSettings settings)
+    {
+        if (!Configured(settings.JellyfinUrl, settings.JellyfinApiKey))
+        {
+            return [new SetupCheck("jellyfin-setup", "Jellyfin", "Connected", SetupStatus.Skipped, "Not set up in Settings, so not checked.")];
+        }
+
+        try
+        {
+            return await JellyfinFolderCheck.CheckAsync(await _jellyfin.GetLibrariesAsync(), Directory.Exists, _jellyfin.CountInLibraryAsync);
+        }
+        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or JsonException or InvalidOperationException)
+        {
+            return [new SetupCheck("jellyfin-setup", "Jellyfin", "Reachable", SetupStatus.Manual, $"Couldn't ask Jellyfin: {exception.Message}")];
+        }
     }
 
     private SetupCheck TorrentClientCheck(SimplifiarrSettings settings, string? downloadsRoot, TorrentClientLayout? layout)

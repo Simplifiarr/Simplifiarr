@@ -68,6 +68,7 @@ public class RollingShowService : IRollingShowService
     private readonly ISettingsService _settings;
     private readonly ITorrentClient _client;
     private readonly IHistoryService _history;
+    private readonly IJellyfinOnlyService? _jellyfinOnly;
 
     private readonly object _sync = new();
     private readonly SemaphoreSlim _work = new(1, 1);
@@ -80,8 +81,10 @@ public class RollingShowService : IRollingShowService
         IJellyfinClient jellyfin,
         ISettingsService settings,
         ITorrentClient client,
-        IHistoryService history)
+        IHistoryService history,
+        IJellyfinOnlyService? jellyfinOnly = null)
     {
+        _jellyfinOnly = jellyfinOnly;
         _sonarr = sonarr;
         _jellyfin = jellyfin;
         _settings = settings;
@@ -151,7 +154,11 @@ public class RollingShowService : IRollingShowService
     {
         try
         {
-            var episodes = await _sonarr.GetEpisodesWithFilesAsync(rule.SeriesId);
+            var episodes =
+                !rule.IsJellyfinOnly ? await _sonarr.GetEpisodesWithFilesAsync(rule.SeriesId)
+                : _jellyfinOnly is not null ? await _jellyfinOnly.GetEpisodesAsync(rule.JellyfinId)
+                : [];
+
             var watched = await WatchedPathsAsync(rule);
 
             return new RollingPreview(
@@ -218,7 +225,9 @@ public class RollingShowService : IRollingShowService
         }
 
         // First Sonarr stops looking for them, so they aren't downloaded again.
-        if (await _sonarr.UnmonitorAsync(preview.Deletions.Select(deletion => deletion.Episode.EpisodeId).ToList()) is { } refusal)
+        // (A show only Jellyfin has was never going to be.)
+        if (!rule.IsJellyfinOnly &&
+            await _sonarr.UnmonitorAsync(preview.Deletions.Select(deletion => deletion.Episode.EpisodeId).ToList()) is { } refusal)
         {
             return $"{refusal} Nothing was deleted.";
         }
@@ -284,7 +293,10 @@ public class RollingShowService : IRollingShowService
                 });
         }
 
-        await _sonarr.RescanAsync(rule.SeriesId);
+        if (!rule.IsJellyfinOnly)
+        {
+            await _sonarr.RescanAsync(rule.SeriesId);
+        }
 
         var message = $"Deleted {deleted} episode(s), freeing {SizeFormatter.FormatBytes(freed)}.";
 
@@ -453,17 +465,8 @@ public class RollingShowService : IRollingShowService
         return RollingShowPlanner.WatchedPaths(rule, perUser);
     }
 
-    private async Task<List<string>> DownloadRootsAsync()
-    {
-        var settings = await _settings.GetSettingsAsync();
-
-        return settings.ScanProfiles()
-            .Where(profile => profile.Enabled)
-            .SelectMany(profile => profile.AllDownloadPaths().Append(profile.SeedOnlyPath))
-            .Where(path => !string.IsNullOrWhiteSpace(path))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-    }
+    private Task<List<string>> DownloadRootsAsync() =>
+        JellyfinOnlyService.DownloadRootsAsync(_settings);
 
     private void Forget(RollingSeed seed)
     {

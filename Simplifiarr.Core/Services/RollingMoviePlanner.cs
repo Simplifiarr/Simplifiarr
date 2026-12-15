@@ -53,7 +53,20 @@ public static class RollingMoviePlanner
     {
         var movie = facts.Movie;
 
-        return rule.MovieIds.Contains(movie.Id) ||
+        if (movie.IsJellyfinOnly)
+        {
+            if (rule.JellyfinMovies.ContainsKey(movie.JellyfinId))
+            {
+                return true;
+            }
+
+            if (!rule.IncludeJellyfinOnly)
+            {
+                return false;
+            }
+        }
+
+        return (!movie.IsJellyfinOnly && rule.MovieIds.Contains(movie.Id)) ||
                movie.Tags.Any(tag => rule.Tags.Contains(tag, StringComparer.OrdinalIgnoreCase)) ||
                (facts.RequestedBy is { } requester &&
                 (rule.AnyRequest || rule.RequestedBy.Contains(requester, StringComparer.OrdinalIgnoreCase))) ||
@@ -138,7 +151,7 @@ public static class RollingMoviePlanner
         IReadOnlyDictionary<string, long> overLimitBytes,
         DateTime nowUtc)
     {
-        var chosen = deletions.Select(deletion => deletion.Facts.Movie.Id).ToHashSet();
+        var chosen = deletions.Select(deletion => deletion.Facts.Movie.Key).ToHashSet();
 
         foreach (var (root, over) in overLimitBytes)
         {
@@ -154,7 +167,7 @@ public static class RollingMoviePlanner
 
             var candidates =
                 open
-                    .Where(movie => SameRoot(movie.DriveRoot, root) && !movie.Seeding && !chosen.Contains(movie.Movie.Id))
+                    .Where(movie => SameRoot(movie.DriveRoot, root) && !movie.Seeding && !chosen.Contains(movie.Movie.Key))
                     .Where(movie => movie.Movie.AddedUtc is not { } added || added <= nowUtc.AddDays(-DriveFullGraceDays))
                     .Select(movie => (Movie: movie, Watched: WatchedAt(rule, movie)))
                     .OrderBy(entry => entry.Watched is null ? 1 : 0)
@@ -173,7 +186,7 @@ public static class RollingMoviePlanner
                         $"{root.TrimEnd('\\')} is over its limit; " +
                         (watched is { } when ? $"watched {Ago(when, nowUtc)}" : "never watched")));
 
-                chosen.Add(movie.Movie.Id);
+                chosen.Add(movie.Movie.Key);
                 stillOver -= movie.Movie.SizeBytes;
             }
         }
@@ -230,12 +243,14 @@ public static class RollingMoviePlanner
             parts.Add("in " + RollingShowPlanner.JoinNames(rule.Folders).Replace(" and ", " or "));
         }
 
-        if (rule.MovieIds.Count > 0)
+        var picked =
+            rule.MovieIds.Select(id => rule.MovieNames.GetValueOrDefault(id, $"movie {id}"))
+                .Concat(rule.JellyfinMovies.Values)
+                .ToList();
+
+        if (picked.Count > 0)
         {
-            parts.Add(
-                rule.MovieIds.Count <= 2
-                    ? RollingShowPlanner.JoinNames(rule.MovieIds.Select(id => rule.MovieNames.GetValueOrDefault(id, $"movie {id}")).ToList())
-                    : $"{rule.MovieIds.Count} picked movies");
+            parts.Add(picked.Count <= 2 ? RollingShowPlanner.JoinNames(picked) : $"{picked.Count} picked movies");
         }
 
         if (parts.Count == 0)
@@ -245,7 +260,7 @@ public static class RollingMoviePlanner
 
         var text = string.Join(", or ", parts);
 
-        return "Movies " + text;
+        return "Movies " + text + (rule.IncludeJellyfinOnly ? " (also ones not in Radarr)" : string.Empty);
     }
 
     /// <summary>When they go: "14 days after the requester watches, or 6 months unwatched".</summary>
