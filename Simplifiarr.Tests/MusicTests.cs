@@ -183,7 +183,7 @@ public class MusicAnalyzerTests
     }
 
     [TestMethod]
-    public void The_same_track_in_two_formats_keeps_the_better_one()
+    public void The_same_track_in_two_formats_offers_either_one_to_keep()
     {
         var tracks = new[]
         {
@@ -193,7 +193,9 @@ public class MusicAnalyzerTests
 
         var issue = Analyze(tracks).Single(found => found.Key.StartsWith("twice|"));
 
-        Assert.AreEqual(".mp3", Path.GetExtension(issue.Paths.Single()));
+        Assert.AreEqual("FLAC,MP3", string.Join(",", issue.Formats.Select(choice => choice.Format)));
+        Assert.AreEqual(".mp3", Path.GetExtension(issue.Formats[0].Extra.Single().Path));
+        Assert.AreEqual(".flac", Path.GetExtension(issue.Formats[1].Extra.Single().Path));
     }
 
     [TestMethod]
@@ -410,6 +412,36 @@ public class MusicFileTests : TempFolderTest
 
         Assert.IsTrue(File.Exists(Path.Combine(root, "Low Tide", "Pier (2019)", "Low Tide - Pier.mp3")), message);
         Assert.IsTrue(File.Exists(other), "The other loose track stays.");
+    }
+
+    [TestMethod]
+    public async Task Keeping_the_mp3s_quarantines_only_the_flacs_that_have_one()
+    {
+        var root = Path.Combine(Folder, "Music");
+        var album = Path.Combine(root, "Low Tide", "Harbour Lights");
+        Directory.CreateDirectory(album);
+
+        MusicTrack Add(string name)
+        {
+            var path = Path.Combine(album, name);
+            File.WriteAllText(path, name);
+
+            return new MusicTrack { Path = path, Folder = album, LibraryRoot = root, Extension = Path.GetExtension(name), SizeBytes = name.Length, Tags = new MusicTags { Title = name, Album = "Harbour Lights", Artist = "Low Tide" } };
+        }
+
+        // Track 3 is there as FLAC and M4A, and track 4 only as FLAC.
+        var tracks = new[] { "01 Pier.flac", "01 Pier.mp3", "02 Gulls.flac", "02 Gulls.mp3", "03 Night Pier.flac", "03 Night Pier.m4a", "04 Night Shift.flac" }.Select(Add).ToList();
+        var issue = MusicAnalyzer.Analyze([root], tracks, [], []).Single(found => found.Key.StartsWith("twice|"));
+
+        // This MP3 went after the scan, so its FLAC is all that's left.
+        File.Delete(Path.Combine(album, "02 Gulls.mp3"));
+
+        var settings = new DriveSettings(new SimplifiarrSettings());
+        var quarantine = new FakeQuarantine();
+        var message = await new MusicCleanupService(settings, quarantine, new HistoryService(settings)).KeepFormatAsync(issue, "MP3");
+
+        Assert.AreEqual(Path.Combine(album, "01 Pier.flac"), quarantine.Files.Single());
+        StringAssert.Contains(message, "1 left alone");
     }
 
     [TestMethod]

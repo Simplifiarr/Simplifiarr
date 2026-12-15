@@ -454,10 +454,31 @@ public static partial class MusicAnalyzer
             return;
         }
 
-        // Keep the best of each pair: lossless, then biggest.
-        var extra =
+        // Which one to keep is the user's call (the MP3s may be there because
+        // the FLACs were converted). A track that isn't in the chosen format
+        // has nothing to keep in its place, so it is left alone.
+        var formats =
             pairs
-                .SelectMany(group => group.OrderByDescending(track => track.IsLossless).ThenByDescending(track => track.SizeBytes).Skip(1))
+                .SelectMany(group => group)
+                .GroupBy(track => track.Extension, StringComparer.OrdinalIgnoreCase)
+                .OrderByDescending(format => MusicFormats.IsLossless(format.Key))
+                .ThenByDescending(format => format.Sum(track => track.SizeBytes))
+                .Select(format =>
+                {
+                    var extra =
+                        pairs
+                            .Select(group => (Group: group, Kept: group.Where(track => track.Extension.Equals(format.Key, StringComparison.OrdinalIgnoreCase)).MaxBy(track => track.SizeBytes)))
+                            .Where(pair => pair.Kept is not null)
+                            .SelectMany(pair => pair.Group.Where(track => track != pair.Kept).Select(track => (Track: track, Kept: pair.Kept!)))
+                            .ToList();
+
+                    return new MusicFormatChoice(
+                        format.Key.TrimStart('.').ToUpperInvariant(),
+                        format.Count(),
+                        format.Sum(track => track.SizeBytes),
+                        extra.Select(item => new MusicExtra(item.Track.Path, item.Kept.Path)).ToList(),
+                        extra.Sum(item => item.Track.SizeBytes));
+                })
                 .ToList();
 
         issues.Add(
@@ -466,10 +487,10 @@ public static partial class MusicAnalyzer
                 Kind = MusicIssueKind.Duplicate,
                 Key = "twice|" + folder,
                 Title = $"{pairs.Count} track(s) in two formats in one folder",
-                Detail = $"Each is there as {string.Join(" and ", pairs[0].Select(track => track.Extension.TrimStart('.').ToUpperInvariant()))}. Quarantine takes the extra {string.Join("/", extra.Select(track => track.Extension.TrimStart('.').ToUpperInvariant()).Distinct())} copies and keeps the better one.",
+                Detail = $"They are there as {string.Join(" and ", formats.Select(format => format.Format))}. Pick the one to keep; the other copies go to Quarantine.",
                 Folder = folder,
-                Paths = extra.Select(track => track.Path).ToList(),
-                Bytes = extra.Sum(track => track.SizeBytes)
+                Paths = pairs.SelectMany(group => group).Select(track => track.Path).ToList(),
+                Formats = formats
             });
     }
 

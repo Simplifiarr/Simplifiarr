@@ -228,6 +228,26 @@ else
                                 </ul>
                             }
 
+                            @if (issue.Formats.Count > 0)
+                            {
+                                <ul class="list-unstyled mb-2">
+                                    @foreach (var choice in issue.Formats)
+                                    {
+                                        <li class="mb-1">
+                                            <label class="d-flex gap-2 align-items-start">
+                                                <input type="radio" name="@issue.Key" class="form-check-input mt-1" disabled="@_working"
+                                                       checked="@(_keep.GetValueOrDefault(issue.Key) == choice.Format)"
+                                                       @onchange="() => _keep[issue.Key] = choice.Format" />
+                                                <span>
+                                                    Keep the @choice.Format copies
+                                                    <span class="cell-note d-block">@choice.Tracks track(s) · @SizeFormatter.FormatBytes(choice.Bytes) · sends @SizeFormatter.FormatBytes(choice.ExtraBytes) to Quarantine</span>
+                                                </span>
+                                            </label>
+                                        </li>
+                                    }
+                                </ul>
+                            }
+
                             @if (issue.Moves.Count > 0)
                             {
                                 <details class="mb-2">
@@ -311,6 +331,12 @@ else
                                 else if (issue.CanTidy)
                                 {
                                     <button type="button" class="btn btn-primary btn-sm" @onclick="() => _confirm = issue.Key">Tidy...</button>
+                                }
+                                else if (issue.Formats.Count > 0)
+                                {
+                                    <button type="button" class="btn btn-outline-danger btn-sm" disabled="@(KeptFormat(issue) is null)" @onclick="() => _confirm = issue.Key">
+                                        @(KeptFormat(issue) is { } kept ? $"Keep the {kept.Format} copies..." : "Pick one to keep")
+                                    </button>
                                 }
                                 else if (issue.Kind == MusicIssueKind.Duplicate || issue.Copies.Count > 0 || issue.CanQuarantine)
                                 {
@@ -913,6 +939,10 @@ else
     private string? Kept(MusicIssue issue) =>
         _keep.TryGetValue(issue.Key, out var folder) ? folder : issue.Copies.FirstOrDefault(copy => copy.Suggested)?.Folder;
 
+    // Nothing is ticked to start with: only the user knows which one they want.
+    private MusicFormatChoice? KeptFormat(MusicIssue issue) =>
+        _keep.TryGetValue(issue.Key, out var format) ? issue.Formats.FirstOrDefault(choice => choice.Format == format) : null;
+
     private static string ConfirmLabel(MusicIssue issue) =>
         issue.CanTidy ? "Yes, tidy"
         : issue.Key == "empty" ? "Yes, remove"
@@ -923,6 +953,7 @@ else
         : issue.CanTidy ? $"Moves {issue.Moves.Count} file(s). A file already at the new place is left where it is."
         : issue.Copies.Count > 0 && issue.Key.StartsWith("already|") && Kept(issue) == issue.Copies[^1].Folder ? "Sends the copy already there to Quarantine, then moves these into its place."
         : issue.Copies.Count > 0 ? $"Keeps {Kept(issue)} and sends the other copies to Quarantine."
+        : KeptFormat(issue) is { } format ? $"Keeps the {format.Format} copies and sends the other {format.Extra.Count} file(s) to Quarantine."
         : issue.Key == "empty" ? "Deletes the empty folders."
         : $"Sends {issue.Paths.Count} file(s) to Quarantine.";
 
@@ -941,6 +972,10 @@ else
                 var keep = Kept(issue);
 
                 _message = keep is null ? "Pick the copy to keep." : await Cleanup.KeepCopyAsync(issue, keep);
+            }
+            else if (issue.Formats.Count > 0)
+            {
+                _message = KeptFormat(issue) is { } format ? await Cleanup.KeepFormatAsync(issue, format.Format) : "Pick the format to keep.";
             }
             else
             {

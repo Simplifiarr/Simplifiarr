@@ -42,6 +42,13 @@ public interface IMusicCleanupService
     Task<string> KeepCopyAsync(MusicIssue issue, string keepFolder);
 
     /// <summary>
+    /// Keeps one format of tracks that are there in two, and sends the
+    /// other copies to Quarantine. A track whose copy to keep is gone since
+    /// the scan is left alone.
+    /// </summary>
+    Task<string> KeepFormatAsync(MusicIssue issue, string format);
+
+    /// <summary>
     /// What a track is by its sound (AcoustID, then MusicBrainz for the
     /// albums it's on), for a track whose tags say too little. Each answer
     /// is a full set of tags; Problem says why there are none.
@@ -837,6 +844,20 @@ public sealed class MusicCleanupService : IMusicCleanupService
         }
 
         return message;
+    }
+
+    public async Task<string> KeepFormatAsync(MusicIssue issue, string format)
+    {
+        if (issue.Formats.FirstOrDefault(choice => choice.Format == format) is not { } chosen)
+        {
+            return "Nothing was changed: that format couldn't be found. Scan again.";
+        }
+
+        var safe = chosen.Extra.Where(extra => File.Exists(extra.Kept)).Select(extra => extra.Path).ToList();
+        var alone = chosen.Extra.Count - safe.Count;
+        var message = $"Kept the {chosen.Format} copies. {await QuarantineAsync(issue, safe)}";
+
+        return alone == 0 ? message : $"{message} {alone} left alone, because the {chosen.Format} copy is gone.";
     }
 
     public async Task<string> TagAndTidyAsync(MusicIssue issue, string path, MusicTags tags)

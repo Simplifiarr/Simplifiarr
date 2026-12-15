@@ -107,6 +107,17 @@ public sealed record MusicCopy(
     bool Suggested,
     IReadOnlyList<string> Paths);
 
+/// <summary>An extra copy of a track, and the copy that stays in its place.</summary>
+public sealed record MusicExtra(string Path, string Kept);
+
+/// <summary>One of the formats a folder has its tracks in, and what goes to Quarantine when it's the one kept.</summary>
+public sealed record MusicFormatChoice(
+    string Format,
+    int Tracks,
+    long Bytes,
+    IReadOnlyList<MusicExtra> Extra,
+    long ExtraBytes);
+
 /// <summary>Something Music cleanup found, and what it would do about it.</summary>
 public sealed class MusicIssue
 {
@@ -129,6 +140,9 @@ public sealed class MusicIssue
 
     /// <summary>For an album found more than once: each copy.</summary>
     public IReadOnlyList<MusicCopy> Copies { get; init; } = [];
+
+    /// <summary>For tracks there in two formats: each format that could be kept, the best first.</summary>
+    public IReadOnlyList<MusicFormatChoice> Formats { get; init; } = [];
 
     public bool CanTidy => Moves.Count > 0;
     public bool CanQuarantine => Kind is MusicIssueKind.Junk or MusicIssueKind.Broken && Paths.Count > 0;
