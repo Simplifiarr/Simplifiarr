@@ -2797,3 +2797,43 @@ tr.is-left-out > td {
         color: var(--app-accent);
     }
 }
+
+/* Going straight to a title or a number (Posters). */
+
+.title-jump {
+    position: relative;
+    flex: 1 1 13rem;
+    max-width: 20rem;
+}
+
+.title-jump-list {
+    left: 0;
+    right: auto;
+    min-width: 100%;
+    width: max-content;
+    max-width: min(24rem, 88vw);
+    max-height: min(22rem, 60vh);
+    overflow-y: auto;
+}
+
+.title-jump-list > .btn {
+    flex: none;
+    white-space: normal;
+}
+
+.title-jump-list > .btn.active {
+    background: var(--app-menu-hover);
+}
+
+.number-jump {
+    width: 4.25rem;
+    text-align: center;
+}
+
+/* A row of its own on a phone, so Previous and Next stay side by side. */
+@media (max-width: 575.98px) {
+    .title-jump {
+        flex-basis: 100%;
+        max-width: none;
+    }
+}

@@ -1,0 +1,171 @@
+@using Simplifiarr.Core.Services
+
+@*
+    A box to type part of a title into and go straight to it. Up, Down and
+    Enter work as well as the mouse; Enter alone takes the first match.
+*@
+
+<div class="title-jump">
+    <input class="form-control"
+           type="text"
+           role="combobox"
+           autocomplete="off"
+           aria-label="@Placeholder"
+           aria-expanded="@_isOpen"
+           aria-controls="title-jump-list"
+           aria-activedescendant="@(_isOpen && _matches.Count > 0 ? $"title-jump-{_active}" : null)"
+           placeholder="@Placeholder"
+           disabled="@Disabled"
+           @bind="_text"
+           @bind:event="oninput"
+           @bind:after="SearchSoonAsync"
+           @onkeydown="OnKeyAsync"
+           @onblur="() => _isOpen = false" />
+
+    @if (_isOpen)
+    {
+        @* Pressing the mouse here would take the focus from the box, which closes the list before the click lands. *@
+        <div class="more-menu-list title-jump-list" id="title-jump-list" role="listbox" @onmousedown:preventDefault="true" @onmousedown="() => { }">
+            @if (_matches.Count == 0)
+            {
+                <span class="cell-note px-3 py-2">@(_problem ?? "Nothing matches that.")</span>
+            }
+
+            @for (var index = 0; index < _matches.Count; index++)
+            {
+                var match = _matches[index];
+
+                <button type="button"
+                        tabindex="-1"
+                        role="option"
+                        id="title-jump-@index"
+                        aria-selected="@(index == _active)"
+                        class="btn @(index == _active ? "active" : null)"
+                        @key="match.Id"
+                        @onclick="() => PickAsync(match)">
+                    @match.Name
+                    @if (match.Year is not null)
+                    {
+                        <span class="cell-note ms-1">@match.Year</span>
+                    }
+                </button>
+            }
+        </div>
+    }
+</div>
+
+@code
+{
+    [Parameter, EditorRequired]
+    public Func<string, Task<IReadOnlyList<JellyfinPosterItem>>> Find { get; set; } = null!;
+
+    [Parameter]
+    public EventCallback<JellyfinPosterItem> OnPick { get; set; }
+
+    [Parameter]
+    public string Placeholder { get; set; } = "Go to a title";
+
+    [Parameter]
+    public bool Disabled { get; set; }
+
+    private string _text = string.Empty;
+    private string _searched = string.Empty;
+    private IReadOnlyList<JellyfinPosterItem> _matches = [];
+    private string? _problem;
+    private bool _isOpen;
+    private int _active;
+
+    // Once typing pauses, so each letter isn't a search of its own.
+    private async Task SearchSoonAsync()
+    {
+        var text = _text;
+
+        await Task.Delay(200);
+
+        if (text == _text && text.Trim() != _searched)
+        {
+            await SearchAsync();
+        }
+    }
+
+    private async Task SearchAsync()
+    {
+        var text = _text.Trim();
+
+        _searched = text;
+
+        if (text.Length == 0)
+        {
+            _matches = [];
+            _isOpen = false;
+
+            return;
+        }
+
+        IReadOnlyList<JellyfinPosterItem> found = [];
+        string? problem = null;
+
+        try
+        {
+            found = await Find(text);
+        }
+        catch (InvalidOperationException exception)
+        {
+            problem = exception.Message;
+        }
+
+        // More was typed, or one was picked, while this was being looked up.
+        if (_text.Trim() != text)
+        {
+            return;
+        }
+
+        _matches = found;
+        _problem = problem;
+        _active = 0;
+        _isOpen = true;
+    }
+
+    private async Task OnKeyAsync(KeyboardEventArgs args)
+    {
+        switch (args.Key)
+        {
+            case "ArrowDown" when _matches.Count > 0:
+                _active = _isOpen ? (_active + 1) % _matches.Count : _active;
+                _isOpen = true;
+                break;
+
+            case "ArrowUp" when _matches.Count > 0:
+                _active = _isOpen ? (_active + _matches.Count - 1) % _matches.Count : _active;
+                _isOpen = true;
+                break;
+
+            case "Escape":
+                _isOpen = false;
+                break;
+
+            case "Enter":
+                if (_text.Trim() != _searched)
+                {
+                    await SearchAsync();
+                }
+
+                if (_text.Trim() == _searched && _active < _matches.Count)
+                {
+                    await PickAsync(_matches[_active]);
+                }
+
+                break;
+        }
+    }
+
+    private async Task PickAsync(JellyfinPosterItem item)
+    {
+        _text = string.Empty;
+        _searched = string.Empty;
+        _matches = [];
+        _isOpen = false;
+
+        await OnPick.InvokeAsync(item);
+    }
+}

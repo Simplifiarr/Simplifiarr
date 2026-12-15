@@ -168,15 +168,33 @@ else
 
     <PageHeader Title="@OpenTitle"
                 Subtitle="@($"{(_open.Year is null ? "" : $"{_open.Year} · ")}Choose a {label}. Clicking one sets it in Jellyfin straight away.")">
+        <TitleJump Find="FindTitlesAsync"
+                   OnPick="GoToTitleAsync"
+                   Placeholder="@($"Go to a {OneOf(_kind)}...")"
+                   Disabled="@(_isSetting || _isLoadingItems || _isJumping)" />
         @if (Position() is { } position)
         {
-            <button type="button" class="btn btn-secondary" disabled="@(_isSetting || _isLoadingItems || position.Index == 0)"
+            <button type="button" class="btn btn-secondary" disabled="@(_isSetting || _isLoadingItems || _isJumping || position.Index == 0)"
                     title="@(_series is null ? "The one before in the list" : "The season before")" @onclick="() => StepAsync(-1)">
                 <i class="bi bi-chevron-left" aria-hidden="true"></i>
                 Previous
             </button>
-            <span class="cell-note align-self-center">@(position.Index + 1) of @position.Count</span>
-            <button type="button" class="btn btn-secondary" disabled="@(_isSetting || _isLoadingItems || position.Index + 1 >= position.Count)"
+            <span class="cell-note d-inline-flex align-items-center gap-2">
+                @* A new key puts the real number back when what was typed isn't one. *@
+                <input class="form-control number-jump"
+                       type="text"
+                       inputmode="numeric"
+                       autocomplete="off"
+                       aria-label="Go to a number in the list"
+                       title="Type a number to go to it"
+                       value="@(position.Index + 1)"
+                       disabled="@(_isSetting || _isLoadingItems || _isJumping)"
+                       onfocus="this.select()"
+                       @key="_numberKey"
+                       @onchange="e => GoToNumberAsync(e.Value?.ToString())" />
+                of @position.Count
+            </span>
+            <button type="button" class="btn btn-secondary" disabled="@(_isSetting || _isLoadingItems || _isJumping || position.Index + 1 >= position.Count)"
                     title="@(_series is null ? "The next one in the list" : "The next season")" @onclick="() => StepAsync(1)">
                 Next
                 <i class="bi bi-chevron-right" aria-hidden="true"></i>
@@ -649,7 +667,7 @@ else
         await LoadItemsAsync(reset: true);
     }
 
-    private async Task LoadItemsAsync(bool reset)
+    private async Task LoadItemsAsync(bool reset, int limit = PageSize)
     {
         if (_isLoadingItems)
         {
@@ -668,7 +686,7 @@ else
         try
         {
             var page =
-                await Jellyfin.FindPosterItemsAsync(_kind, _search, _items.Count, PageSize);
+                await Jellyfin.FindPosterItemsAsync(_kind, _search, _items.Count, limit);
 
             _items = [.. _items, .. page.Items];
             _total = page.Total;
@@ -844,25 +862,55 @@ else
         return index < 0 ? null : (index, _series is null ? Math.Max(_total, _items.Count) : _showSeasons.Count);
     }
 
-    private async Task StepAsync(int step)
+    // While going to a number or a title, so a click on Next doesn't go somewhere else too.
+    private bool _isJumping;
+    private int _numberKey;
+
+    private static string OneOf(string kind) =>
+        kind switch { "Series" => "show", "BoxSet" => "collection", _ => "movie" };
+
+    private Task StepAsync(int step) =>
+        Position() is { } position ? GoToAsync(position.Index + step) : Task.CompletedTask;
+
+    private async Task GoToNumberAsync(string? typed)
     {
-        if (_isSetting || Position() is not { } position)
+        _numberKey++;
+
+        if (int.TryParse(typed?.Trim(), out var number) && Position() is { } position)
+        {
+            // Past either end means the first or the last.
+            await GoToAsync(Math.Clamp(number, 1, position.Count) - 1);
+        }
+    }
+
+    private async Task GoToAsync(int target)
+    {
+        if (_isSetting || _isJumping || Position() is not { } position || target == position.Index || target < 0)
         {
             return;
         }
 
-        var target = position.Index + step;
+        _isJumping = true;
 
-        // Past the pages loaded so far: load the next one.
-        if (_series is null && target >= _items.Count && _items.Count < _total)
+        try
         {
-            await LoadItemsAsync(reset: false);
+            // Past the pages loaded so far: load up to it, in whole pages.
+            if (_series is null && target >= _items.Count && _items.Count < _total)
+            {
+                await LoadItemsAsync(reset: false, ((target - _items.Count) / PageSize + 1) * PageSize);
+            }
+        }
+        finally
+        {
+            _isJumping = false;
         }
 
         var list = Neighbours;
 
-        if (target < 0 || target >= list.Count)
+        if (target >= list.Count)
         {
+            ShowListProblem();
+
             return;
         }
 
@@ -871,6 +919,59 @@ else
 
         await ScrollToTopAsync();
         await OpenAsync(next, series);
+    }
+
+    private async Task<IReadOnlyList<JellyfinPosterItem>> FindTitlesAsync(string text) =>
+        (await Jellyfin.FindPosterItemsAsync(_kind, text, 0, 12)).Items;
+
+    private async Task GoToTitleAsync(JellyfinPosterItem item)
+    {
+        if (_isSetting || _isJumping)
+        {
+            return;
+        }
+
+        _isJumping = true;
+
+        try
+        {
+            bool Listed() => _items.Any(listed => listed.Id == item.Id);
+
+            // Previous and Next carry on from it, so the list has to reach it.
+            if (!Listed() && _items.Count < _total)
+            {
+                await LoadItemsAsync(reset: false, _total - _items.Count);
+            }
+
+            // The list was narrowed by a search this title isn't in.
+            if (!Listed() && !string.IsNullOrWhiteSpace(_search))
+            {
+                _search = string.Empty;
+
+                await LoadItemsAsync(reset: true);
+
+                if (!Listed() && _items.Count < _total)
+                {
+                    await LoadItemsAsync(reset: false, _total - _items.Count);
+                }
+            }
+        }
+        finally
+        {
+            _isJumping = false;
+        }
+
+        await ScrollToTopAsync();
+        await OpenAsync(_items.FirstOrDefault(listed => listed.Id == item.Id) ?? item);
+    }
+
+    private void ShowListProblem()
+    {
+        if (_error is not null)
+        {
+            _message = _error;
+            _messageIsProblem = true;
+        }
     }
 
     private async Task BackAsync()
