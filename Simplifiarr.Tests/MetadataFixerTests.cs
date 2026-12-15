@@ -588,6 +588,28 @@ public class MetadataFixerServiceTests : TempFolderTest
     }
 
     [TestMethod]
+    public async Task Details_typed_in_are_saved_but_not_for_a_film_whose_file_is_gone()
+    {
+        var item = (await _fixer.ItemToEditAsync(MetadataKind.Movies, "9"))!;
+        var change = new MetadataChange(MetadataFields.Title, ["Lantern Bay"], ["Lantern Bay Again"], MetadataEdit.ByHand);
+
+        Assert.IsNull(MetadataFixerService.NotOnDisk(MetadataKind.Movies, item));
+        Assert.IsTrue((await _fixer.EditAsync(MetadataKind.Movies, item, [change])).Saved);
+        Assert.AreEqual("Lantern Bay Again", _web.Items["9"]["Name"]!.GetValue<string>());
+
+        // Its drive was emptied: Jellyfin still lists it.
+        File.Delete(_video);
+        _web.Requests.Clear();
+
+        var result = await _fixer.EditAsync(MetadataKind.Movies, item, [change with { New = ["Pier"] }]);
+
+        Assert.IsFalse(result.Saved);
+        StringAssert.Contains(result.Message, _video);
+        Assert.IsEmpty(_web.Requests, "Nothing is looked up or written.");
+        Assert.AreEqual("Lantern Bay Again", _web.Items["9"]["Name"]!.GetValue<string>());
+    }
+
+    [TestMethod]
     public async Task A_title_can_be_pointed_at_the_right_film_by_hand()
     {
         _web.Tmdb["movie/77?append_to_response=credits,release_dates,external_ids&language=en-US"] =

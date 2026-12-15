@@ -11,6 +11,9 @@
 *@
 
 <section class="section">
+    @* With its file gone nothing can be saved: the form below says so. *@
+    @if (_canSave)
+    {
     <div class="panel p-3 mb-3">
         <h2 class="section-title">Is it the wrong @Noun?</h2>
         <p class="cell-note">Find the right one on @_matcher, then paste its page's address here. You see what would change before anything is saved.</p>
@@ -84,6 +87,7 @@
             </div>
         }
     </div>
+    }
 
     @* A new key reads the details again after the ones found were used. *@
     <MetadataEditForm @key="_saves" Kind="Kind" ItemId="@ItemId" OnSaved="EditedAsync" OnClose="OnClose" />
@@ -107,6 +111,7 @@
 
     private readonly HashSet<string> _unticked = [];
     private string _matcher = "TMDB";
+    private bool _canSave;
     private string? _chosenId;
     private MetadataReview? _found;
     private string? _message;
@@ -147,6 +152,15 @@
         var matchers = Fixer.Sources(Kind).Where(source => source.IsMatcher).ToList();
 
         _matcher = (matchers.FirstOrDefault(source => source.NotReady(settings) is null) ?? matchers.FirstOrDefault())?.Name ?? "TMDB";
+
+        try
+        {
+            _canSave = await Fixer.ItemToEditAsync(Kind, ItemId) is { } item && MetadataFixerService.NotOnDisk(Kind, item) is null;
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or HttpRequestException or IOException or TaskCanceledException)
+        {
+            // The form below reads it too, and says what went wrong.
+        }
     }
 
     private string Label(MetadataItem item, string field) =>

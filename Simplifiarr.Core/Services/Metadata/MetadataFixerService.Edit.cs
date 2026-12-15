@@ -68,6 +68,13 @@ public partial class MetadataFixerService
             return new MetadataEditResult(false, "Nothing was changed.", null);
         }
 
+        // Its details are saved beside it, so there's nowhere to save them.
+        // Said before its id is remembered or it's looked up again.
+        if (NotOnDisk(kind, item) is { } missing)
+        {
+            return new MetadataEditResult(false, $"Nothing was saved. {missing}", null);
+        }
+
         // A film's or show's id typed in is the one it's looked up by from now on.
         if (kind is MetadataKind.Tv or MetadataKind.Movies &&
             item.Level != MetadataLevel.Episode &&
@@ -116,6 +123,25 @@ public partial class MetadataFixerService
         }
 
         return new MetadataEditResult(saved, message, again);
+    }
+
+    /// <summary>
+    /// Why a film, show or episode can't be changed when its file (a show's
+    /// folder) isn't where Jellyfin says: moved or deleted since, or on a
+    /// drive that isn't plugged in. Null when it's there.
+    /// </summary>
+    public static string? NotOnDisk(MetadataKind kind, MetadataItem item)
+    {
+        if (kind is not (MetadataKind.Tv or MetadataKind.Movies) || item.Path.Length == 0 ||
+            (item.Level == MetadataLevel.Series ? Directory.Exists(item.Path) : File.Exists(item.Path)))
+        {
+            return null;
+        }
+
+        var what = item.Level == MetadataLevel.Series ? "folder" : "file";
+
+        return $"Jellyfin lists its {what} at {item.Path}, but it isn't there. It was moved or deleted, or its drive isn't connected. " +
+               "Details are saved beside it, so they can't be changed until Jellyfin has the right place: check the library's folders in Jellyfin, then scan it.";
     }
 
     /// <summary>Nothing safe to offer for it: not found, or a match that needs a look.</summary>
