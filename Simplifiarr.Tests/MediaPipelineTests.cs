@@ -407,6 +407,30 @@ public class MediaPromotionServiceTests : TempFolderTest
     }
 
     [TestMethod]
+    public async Task A_downloaded_compilation_goes_to_one_album_folder()
+    {
+        void Put(string relative, string artist, int track, string album)
+        {
+            var path = Path.Combine(_profile.MusicDownloadPath, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllBytes(path, MusicFileTests.Flac($"TITLE=Song {artist}", $"ARTIST={artist}", $"ALBUM={album}", $"TRACKNUMBER={track}", "DATE=2020"));
+        }
+
+        Put(@"Low Tide\Night Shift\a.flac", "Low Tide", 3, "Night Shift");
+        Put(@"Night Pier\Night Shift\b.flac", "Night Pier", 10, "Night Shift");
+        Put("c.flac", "Low Tide", 1, "Lantern Bay");
+        Put("d.flac", "Night Pier", 2, "Lantern Bay");
+
+        var found = await _service.ScanAsync(MediaType.Music);
+
+        Assert.HasCount(4, found);
+        CollectionAssert.AreEquivalent(
+            new[] { @"Various Artists\Night Shift", @"Various Artists\Lantern Bay" },
+            found.Select(candidate => Path.GetRelativePath(_profile.MusicLibraryPath, candidate.Plan!.TargetDirectory)).Distinct().ToList());
+        Assert.IsTrue(found.All(candidate => Path.GetDirectoryName(candidate.Plan!.TargetFilePath) == candidate.Plan.TargetDirectory));
+    }
+
+    [TestMethod]
     public async Task What_is_already_in_a_library_is_catalogued_as_the_right_type()
     {
         WriteFile(@"audiobooks\Some Audiobook\Some Audiobook.m4b", "a");

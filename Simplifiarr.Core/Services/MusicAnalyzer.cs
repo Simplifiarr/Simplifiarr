@@ -159,7 +159,7 @@ public static partial class MusicAnalyzer
             AddSameTracksTwice(issues, album.Key, list);
         }
 
-        AddDuplicateAlbums(issues, albums);
+        AddDuplicateAlbums(issues, albums, layout);
         AddJunk(issues, tracks, otherFiles, emptyFolders);
         AddBroken(issues, tracks);
 
@@ -173,10 +173,9 @@ public static partial class MusicAnalyzer
         var depth = Depth(root, folder);
         var named = tracks.Where(track => track.Tags.Album is not null).ToList();
 
-        var byAlbum =
-            named
-                .GroupBy(track => Key(AlbumArtistOf(track) + "|" + track.Tags.Album))
-                .ToList();
+        // By the album's name: tracks by different artists, or some without
+        // an album artist, are still one album.
+        var byAlbum = named.GroupBy(MusicAlbumGroups.AlbumKey).ToList();
 
         // Tracks straight in the library folder.
         if (depth == 0)
@@ -226,8 +225,8 @@ public static partial class MusicAnalyzer
 
         var sample = byAlbum[0].First();
         var albumName = sample.Tags.Album!;
-        var artistName = AlbumArtistOf(sample);
-        var year = named.Select(track => track.Tags.Year).OfType<string>().GroupBy(value => value).OrderByDescending(group => group.Count()).FirstOrDefault()?.Key;
+        var artistName = MusicAlbumGroups.ArtistOf(named);
+        var year = MusicAlbumGroups.YearOf(named);
         var folderName = Path.GetFileName(folder);
         var parent = Path.GetDirectoryName(folder) ?? root;
         var parentName = Path.GetFileName(parent);
@@ -337,19 +336,33 @@ public static partial class MusicAnalyzer
             });
     }
 
-    // Where each track goes by its own tags: Artist\Album (Year)\file.
+    /// <summary>
+    /// Where tracks go by their tags: Artist\Album (Year)\file. Each album
+    /// goes to one folder, whatever its tracks' own artists and years are.
+    /// </summary>
     public static List<MusicMove> MovesByTags(string root, IEnumerable<MusicTrack> tracks, MusicLayout layout) =>
-        tracks
-            .Where(track => track.Tags.Album is not null)
-            .Select(track => new MusicMove(
-                track.Path,
-                Path.Combine(
-                    root,
-                    layout.ArtistFolder(AlbumArtistOf(track) ?? "Unknown Artist"),
-                    layout.AlbumFolder(track.Tags.Album!, track.Tags.Year, AlbumArtistOf(track)),
-                    Path.GetFileName(track.Path))))
+        MusicAlbumGroups.Split(tracks)
+            .SelectMany(album =>
+            {
+                var folder = AlbumHome(root, album, layout);
+                var discs = album.Select(track => track.OnDisc).Distinct().Count() > 1;
+
+                return album.Select(track => new MusicMove(
+                    track.Path,
+                    Path.Combine(discs ? Path.Combine(folder, layout.DiscFolder(track.OnDisc)) : folder, Path.GetFileName(track.Path))));
+            })
             .Where(move => !string.Equals(move.From, move.To, StringComparison.OrdinalIgnoreCase))
             .ToList();
+
+    private static string AlbumHome(string root, IReadOnlyCollection<MusicTrack> album, MusicLayout layout)
+    {
+        var artist = MusicAlbumGroups.ArtistOf(album);
+
+        return Path.Combine(
+            root,
+            layout.ArtistFolder(artist ?? "Unknown Artist"),
+            layout.AlbumFolder(album.First().Tags.Album!, MusicAlbumGroups.YearOf(album), artist));
+    }
 
     // ------------------------------------------------------------------ Tags
 
@@ -495,7 +508,7 @@ public static partial class MusicAnalyzer
     }
 
     // One album in two folders.
-    private static void AddDuplicateAlbums(List<MusicIssue> issues, List<IGrouping<string, MusicTrack>> albums)
+    private static void AddDuplicateAlbums(List<MusicIssue> issues, List<IGrouping<string, MusicTrack>> albums, MusicLayout layout)
     {
         var byName =
             albums
@@ -504,8 +517,9 @@ public static partial class MusicAnalyzer
                 .Where(album => album.Name is not null)
                 // Only within one library: merging copies on two drives would
                 // copy files across, breaking their hardlinks to the downloads.
-                .GroupBy(album => (album.Name!, album.Tracks[0].LibraryRoot.ToLowerInvariant()))
-                .Where(group => group.Count() > 1);
+                .GroupBy(album => (Album: album.Name![..album.Name!.IndexOf('|')], Root: album.Tracks[0].LibraryRoot.ToLowerInvariant()))
+                .SelectMany(group => Together(group.ToList()))
+                .Where(group => group.Count > 1);
 
         foreach (var group in byName)
         {
@@ -530,7 +544,7 @@ public static partial class MusicAnalyzer
 
             if (parts.Count > 0)
             {
-                AddSplitAlbum(issues, group.Key.Item1, albumLabel, main, parts, mainTitles);
+                AddSplitAlbum(issues, main.Name!, albumLabel, main, parts, mainTitles, layout);
             }
 
             if (duplicates.Count == 0)
@@ -553,7 +567,7 @@ public static partial class MusicAnalyzer
                 new MusicIssue
                 {
                     Kind = MusicIssueKind.Duplicate,
-                    Key = "album|" + group.Key.Item1,
+                    Key = "album|" + main.Name,
                     Title = $"{albumLabel} is here {copies.Count} times",
                     Detail = "These copies have mostly the same tracks. Keep the best (lossless, then the most tracks) and send the others to Quarantine.",
                     Folder = main.Folder,
@@ -562,6 +576,76 @@ public static partial class MusicAnalyzer
                     Copies = copies
                 });
         }
+    }
+
+    /// <summary>
+    /// For tracks about to go into a library: the ones whose place has to
+    /// change for their album to be in one folder. Loose tracks came without
+    /// folders, so their album is found by name alone; the others keep the
+    /// folders they came in unless an album is spread over several artists'.
+    /// </summary>
+    public static List<MusicMove> AlbumsTogether(string root, IReadOnlyList<MusicTrack> tracks, IReadOnlySet<MusicTrack> loose)
+    {
+        var moves = new List<MusicMove>();
+
+        void Gather(IReadOnlyList<MusicTrack> album, string folderName)
+        {
+            var home = Path.Combine(root, SafeName(MusicAlbumGroups.ArtistOf(album) ?? "Unknown Artist"), folderName);
+
+            foreach (var track in album)
+            {
+                var to = Path.Combine(home, Path.GetRelativePath(AlbumFolder(track.Folder), track.Path));
+
+                // Two tracks of one file name: the second stays where it was going.
+                if (!string.Equals(to, track.Path, StringComparison.OrdinalIgnoreCase) && !moves.Any(move => string.Equals(move.To, to, StringComparison.OrdinalIgnoreCase)))
+                {
+                    moves.Add(new MusicMove(track.Path, to));
+                }
+            }
+        }
+
+        foreach (var album in MusicAlbumGroups.Split(loose).Where(album => MusicAlbumGroups.ArtistOf(album) is not null))
+        {
+            Gather(album, SafeName(album[0].Tags.Album!));
+        }
+
+        var spread =
+            tracks
+                .Where(track => !loose.Contains(track))
+                .GroupBy(track => AlbumFolder(track.Folder), StringComparer.OrdinalIgnoreCase)
+                .Select(folder => (Folder: folder.Key, Tracks: folder.ToList(), Name: MainAlbumKey(folder.ToList())))
+                .Where(folder => folder.Name is not null)
+                .GroupBy(folder => folder.Name![..folder.Name!.IndexOf('|')])
+                .SelectMany(group => Together(group.ToList()))
+                .Where(album => album.Select(folder => folder.Name).Distinct().Count() > 1);
+
+        foreach (var album in spread)
+        {
+            Gather(album.SelectMany(folder => folder.Tracks).ToList(), Path.GetFileName(album.MaxBy(folder => folder.Tracks.Count).Folder));
+        }
+
+        return moves;
+    }
+
+    // Folders of one album name that are one album: under one artist, or
+    // under several when their tracks fit together as one.
+    private static List<List<(string Folder, List<MusicTrack> Tracks, string? Name)>> Together(List<(string Folder, List<MusicTrack> Tracks, string? Name)> folders)
+    {
+        var albums = folders.GroupBy(folder => folder.Name).Select(group => group.ToList()).ToList();
+
+        for (var index = 0; index < albums.Count; index++)
+        {
+            for (var other = albums.Count - 1; other > index; other--)
+            {
+                if (MusicAlbumGroups.SameAlbum(albums[index].SelectMany(folder => folder.Tracks).ToList(), albums[other].SelectMany(folder => folder.Tracks).ToList()))
+                {
+                    albums[index].AddRange(albums[other]);
+                    albums.RemoveAt(other);
+                }
+            }
+        }
+
+        return albums;
     }
 
     // One album whose tracks are spread over several folders: they move
@@ -574,11 +658,27 @@ public static partial class MusicAnalyzer
         string albumLabel,
         (string Folder, List<MusicTrack> Tracks, string? Name) main,
         List<(string Folder, List<MusicTrack> Tracks, string? Name)> parts,
-        HashSet<string> mainTitles)
+        HashSet<string> mainTitles,
+        MusicLayout layout)
     {
         var mainDiscs = main.Tracks.Select(track => track.Tags.Disc ?? 1).ToHashSet();
         var moves = new List<MusicMove>();
         var extra = new List<string>();
+        var home = main.Folder;
+
+        // Spread over several artists' folders: it goes under the one artist
+        // the whole album is by, so its main folder may move too.
+        if (parts.Any(part => part.Name != main.Name))
+        {
+            var all = parts.SelectMany(part => part.Tracks).Concat(main.Tracks).ToList();
+            var artist = MusicAlbumGroups.ArtistOf(all);
+
+            if (artist is not null && !IsArtistFolder(Path.GetFileName(Path.GetDirectoryName(main.Folder) ?? string.Empty), artist, layout))
+            {
+                home = AlbumHome(main.Tracks[0].LibraryRoot, all.Where(track => track.Tags.Album is not null).ToList(), layout);
+                moves.AddRange(main.Tracks.Select(track => new MusicMove(track.Path, Path.Combine(home, Path.GetRelativePath(main.Folder, track.Path)))));
+            }
+        }
 
         foreach (var part in parts)
         {
@@ -591,7 +691,7 @@ public static partial class MusicAnalyzer
                 }
 
                 var disc = track.Tags.Disc ?? 1;
-                var into = mainDiscs.Contains(disc) ? main.Folder : Path.Combine(main.Folder, $"CD{disc}");
+                var into = mainDiscs.Contains(disc) ? home : Path.Combine(home, $"CD{disc}");
 
                 moves.Add(new MusicMove(track.Path, Path.Combine(into, Path.GetFileName(track.Path))));
             }
@@ -611,8 +711,8 @@ public static partial class MusicAnalyzer
                 Key = "split|" + albumKey,
                 Title = $"{albumLabel} is split across {parts.Count + 1} folders",
                 Detail =
-                    $"{string.Join("; ", new[] { main }.Concat(parts).Select(Describe))}. They're different tracks of one album, so tidying moves them into \"{Path.GetFileName(main.Folder)}\"" +
-                    (extra.Count > 0 ? $"; {extra.Count} track(s) in both go to Quarantine." : "."),
+                    $"{string.Join("; ", new[] { main }.Concat(parts).Select(Describe))}. They're different tracks of one album, so tidying moves them into \"{RelativeTo(main.Tracks[0].LibraryRoot, home)}\"" +
+                    (extra.Count > 0 ? $"; {extra.Count} track(s) in both go to Quarantine" : null) + ". Pictures go along; a second cover goes to Quarantine.",
                 Folder = main.Folder,
                 Paths = extra,
                 Bytes = parts.Sum(part => part.Tracks.Sum(track => track.SizeBytes)),
@@ -736,6 +836,9 @@ public static partial class MusicAnalyzer
         return DiscFolder().IsMatch(name) && int.TryParse(new string(name.Where(char.IsDigit).ToArray()), out var disc) && disc > 0 ? disc : null;
     }
 
+    // "Disc One" is disc 1.
+    private static readonly string[] DiscWords = ["", "one", "two", "three", "four", "five", "six"];
+
     /// <summary>
     /// An album folder named for one of its discs, beside the others:
     /// "Grey Tide (Deluxe) Disc 2", "Grey Tide [CD2]", "Grey Tide - Disc 2"
@@ -745,7 +848,9 @@ public static partial class MusicAnalyzer
     {
         var match = DiscSuffix().Match(Path.GetFileName(Path.TrimEndingDirectorySeparator(folder)));
 
-        return match.Success && int.TryParse(match.Groups["disc"].Value, out var disc) && disc > 0 && match.Groups["album"].Value.Trim(' ', '-', '_', '.') is { Length: > 0 } album
+        var word = Array.IndexOf(DiscWords, match.Groups["disc"].Value.ToLowerInvariant());
+
+        return match.Success && (word > 0 ? word : int.TryParse(match.Groups["disc"].Value, out var number) ? number : 0) is > 0 and var disc && match.Groups["album"].Value.Trim(' ', '-', '_', '.') is { Length: > 0 } album
             ? (album, disc)
             : null;
     }
@@ -783,17 +888,18 @@ public static partial class MusicAnalyzer
     private static string? AlbumArtistOf(MusicTrack track) =>
         track.Tags.AlbumArtist ?? track.Tags.Artist;
 
+    // "album|artist" of the album the folder is mostly; null when it isn't mostly one.
     private static string? MainAlbumKey(List<MusicTrack> tracks)
     {
         var top =
             tracks
                 .Where(track => track.Tags.Album is not null)
-                .GroupBy(track => Key(track.Tags.Album!) + "|" + Key(AlbumArtistOf(track) ?? string.Empty))
+                .GroupBy(track => Key(track.Tags.Album!))
                 .OrderByDescending(group => group.Count())
                 .FirstOrDefault();
 
         // Only a folder that is mostly one album counts as a copy of it.
-        return top is not null && top.Count() * 2 > tracks.Count ? top.Key : null;
+        return top is not null && top.Count() * 2 > tracks.Count ? $"{top.Key}|{Key(MusicAlbumGroups.ArtistOf(top.ToList()) ?? string.Empty)}" : null;
     }
 
     private static string AlbumLabel(string folder, List<MusicTrack> tracks)
@@ -885,6 +991,6 @@ public static partial class MusicAnalyzer
     [GeneratedRegex(@"^(?:cd|disc|disk|digital media|vinyl)\s*\d+$", RegexOptions.IgnoreCase)]
     private static partial Regex DiscFolder();
 
-    [GeneratedRegex(@"^(?<album>.*?[^\s\(\[\-_.])[\s\-_.]*[\(\[]?\s*(?:cd|disc|disk)\s*(?<disc>\d{1,2})\s*(?:of\s*\d{1,2}\s*)?[\)\]]?$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^(?<album>.*?[^\s\(\[\-_.])[\s\-_.]*[\(\[]?\s*(?:cd|disc|disk)\s*(?<disc>\d{1,2}|one|two|three|four|five|six)\s*(?:of\s*\d{1,2}\s*)?[\)\]]?$", RegexOptions.IgnoreCase)]
     private static partial Regex DiscSuffix();
 }

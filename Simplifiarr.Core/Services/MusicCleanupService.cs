@@ -633,6 +633,8 @@ public sealed class MusicCleanupService : IMusicCleanupService
         }
     }
 
+    private static readonly HashSet<string> PictureExtensions = new([".jpg", ".jpeg", ".png", ".webp", ".gif"], StringComparer.OrdinalIgnoreCase);
+
     private async Task<string> TidyAsync(MusicIssue issue, MusicTidyBatch? batch)
     {
         var moves = issue.Moves.ToList();
@@ -695,6 +697,48 @@ public sealed class MusicCleanupService : IMusicCleanupService
             }
         }
 
+        // A split album's pictures go with it, or its old folders stay behind
+        // with only a cover in them.
+        var pictures = new List<string>();
+
+        if (issue.Key.StartsWith("split|", StringComparison.Ordinal) && done.Count > 0)
+        {
+            var to = MusicAnalyzer.AlbumFolder(Path.GetDirectoryName(done[0].To)!);
+
+            foreach (var folder in done.Select(move => Path.GetDirectoryName(move.From)!).Distinct(StringComparer.OrdinalIgnoreCase).ToList())
+            {
+                // Not while it holds music or other folders: an artist folder's picture is the artist's.
+                if (!Directory.Exists(folder) || string.Equals(folder, to, StringComparison.OrdinalIgnoreCase) ||
+                    Directory.EnumerateDirectories(folder).Any() ||
+                    Directory.EnumerateFiles(folder).Any(file => MusicFormats.IsAudio(Path.GetExtension(file)) && !issue.Paths.Contains(file, StringComparer.OrdinalIgnoreCase)))
+                {
+                    continue;
+                }
+
+                foreach (var picture in Directory.EnumerateFiles(folder).Where(file => PictureExtensions.Contains(Path.GetExtension(file))).ToList())
+                {
+                    var place = Path.Combine(to, Path.GetFileName(picture));
+
+                    if (File.Exists(place))
+                    {
+                        pictures.Add(picture);
+                        continue;
+                    }
+
+                    try
+                    {
+                        File.Move(picture, place);
+                        moved++;
+                        batch?.Moves.Add(new MusicMove(picture, place));
+                    }
+                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                    {
+                        skipped.Add($"{Path.GetFileName(picture)} ({exception.Message})");
+                    }
+                }
+            }
+        }
+
         // What was sent to Jellyfin for them goes with them, or the next scan
         // reads their old tags and wants them moved back.
         _tagTarget.Moved(done);
@@ -710,7 +754,7 @@ public sealed class MusicCleanupService : IMusicCleanupService
 
         if (issue.Key.StartsWith("split|", StringComparison.Ordinal))
         {
-            foreach (var path in issue.Paths)
+            foreach (var path in issue.Paths.Concat(pictures))
             {
                 // Already moved or removed (by the step above, or by hand):
                 // there's nothing left to send, and nothing failed.

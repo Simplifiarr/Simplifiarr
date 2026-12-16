@@ -205,6 +205,11 @@ public class MediaPromotionService
             }
         }
 
+        if (definition is MusicDefinition)
+        {
+            results = KeepAlbumsTogether(results, profiles);
+        }
+
         var sortedResults =
             results
                 .OrderBy(candidate => candidate.Title)
@@ -406,6 +411,81 @@ public class MediaPromotionService
             CanPromote = canLink,
             Reason = reason
         };
+    }
+
+    /// <summary>
+    /// Gives each album one folder in the library. A loose file is placed by
+    /// its own artist, and some downloaders make a folder per track artist,
+    /// so a compilation would land in a folder for each artist on it.
+    /// </summary>
+    private static List<MediaPromotionCandidate> KeepAlbumsTogether(List<MediaPromotionCandidate> candidates, List<DriveProfile> profiles)
+    {
+        if (candidates.Count == 0)
+        {
+            return candidates;
+        }
+
+        var tags = MusicTagCache.Read(
+            AppPaths.DataFile("download-music-tags.json"),
+            candidates.Select(candidate => new FileInfo(candidate.SourcePath)).Where(file => file.Exists).ToList());
+
+        var kept = candidates.ToList();
+
+        foreach (var library in candidates.GroupBy(candidate => candidate.DriveProfileName, StringComparer.OrdinalIgnoreCase))
+        {
+            if (profiles.FirstOrDefault(profile => SimplifiarrSettings.DriveOf(profile) == library.Key) is not { MusicLibraryPath: { Length: > 0 } root } profile)
+            {
+                continue;
+            }
+
+            // As they'd lie in the library.
+            var byTarget = new Dictionary<string, MediaPromotionCandidate>(StringComparer.OrdinalIgnoreCase);
+            var tracks = new List<MusicTrack>();
+            var loose = new HashSet<MusicTrack>();
+
+            foreach (var candidate in library)
+            {
+                var target = candidate.Plan!.TargetFilePath;
+
+                if (!tags.TryGetValue(Path.GetFullPath(candidate.SourcePath), out var read) || read.Album is null || !byTarget.TryAdd(target, candidate))
+                {
+                    continue;
+                }
+
+                var track = new MusicTrack
+                {
+                    Path = target,
+                    Folder = Path.GetDirectoryName(target)!,
+                    Extension = Path.GetExtension(target),
+                    LibraryRoot = root,
+                    Tags = read
+                };
+
+                tracks.Add(track);
+
+                if (FolderBelow(profile.MusicDownloadPath, candidate.SourcePath) is null)
+                {
+                    loose.Add(track);
+                }
+            }
+
+            foreach (var (from, to) in MusicAnalyzer.AlbumsTogether(root, tracks, loose))
+            {
+                var candidate = byTarget[from];
+
+                // The library has it there already.
+                if (File.Exists(to))
+                {
+                    kept.Remove(candidate);
+                    continue;
+                }
+
+                candidate.Plan!.TargetFilePath = to;
+                candidate.Plan.TargetDirectory = Path.GetDirectoryName(to)!;
+            }
+        }
+
+        return kept;
     }
 
     /// <summary>
