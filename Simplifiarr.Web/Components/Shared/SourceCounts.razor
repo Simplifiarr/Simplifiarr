@@ -4,7 +4,7 @@
    "MusicBrainz: 205 answered · 13 refused   AcoustID: 25 heard · 180 remembered". *@
 @if (Counts.Count > 0)
 {
-    <span class="source-counts cell-note d-block" aria-live="polite">
+    <span class="source-counts cell-note" aria-live="polite">
         @foreach (var count in Counts)
         {
             <span class="source-count" title="@Explain(count.Source)">

@@ -237,7 +237,7 @@ else if (_settings is not null)
                     {
                         <text> · @state.Decided already decided</text>
                     }
-                    <span class="cell-note">· checked @finished.ToLocalTime().ToString("h:mm tt")</span>
+                    @(" ")<span class="cell-note">· checked @finished.ToLocalTime().ToString("h:mm tt")</span>
                 </span>
                 @if (state.MusicBrainzLeft > 0)
                 {
@@ -705,7 +705,7 @@ else if (_settings is not null)
                                 <a href="@release.Release.Url" target="_blank" rel="noreferrer noopener">@release.FoundAs</a>
                                 @if (tagged > 0)
                                 {
-                                    <span class="cell-note">· @tagged tagged by your rules</span>
+                                    @(" ")<span class="cell-note">· @tagged tagged by your rules</span>
                                 }
                             </div>
                         }
@@ -716,7 +716,7 @@ else if (_settings is not null)
                                 <a href="@release.Release.Url" target="_blank" rel="noreferrer noopener">@release.FoundAs</a>
                                 @if (release.Release.PrimaryType is { } type)
                                 {
-                                    <span class="cell-note">· @type.ToLowerInvariant()</span>
+                                    @(" ")<span class="cell-note">· @type.ToLowerInvariant()</span>
                                 }
                             </div>
                             <ul class="metadata-split-tracks">

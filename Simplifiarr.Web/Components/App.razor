@@ -122,6 +122,47 @@
                     setNavOpen(false);
                 }
             });
+
+            // A "More" menu lines up with the right edge of its button. When
+            // the button is near the left of the page (as on a phone), that
+            // would push the menu off the screen, so slide it back into view.
+            // This runs as the menu is added, before it is first painted.
+            function keepMenusOnScreen() {
+                document.querySelectorAll(".more-menu > .more-menu-list").forEach(function (menu) {
+                    menu.style.right = "";
+
+                    var gap = 8;
+                    var page = document.querySelector(".app-main");
+                    var left = (page ? page.getBoundingClientRect().left : 0) + gap;
+                    var right = document.documentElement.clientWidth - gap;
+                    var box = menu.getBoundingClientRect();
+                    var shift = 0;
+
+                    if (box.left < left) {
+                        shift = left - box.left;
+                    } else if (box.right > right) {
+                        shift = right - box.right;
+                    }
+
+                    if (shift !== 0) {
+                        menu.style.right = -shift + "px";
+                    }
+                });
+            }
+
+            new MutationObserver(function (changes) {
+                var opened = changes.some(function (change) {
+                    return Array.prototype.some.call(change.addedNodes, function (node) {
+                        return node.classList && node.classList.contains("more-menu-list");
+                    });
+                });
+
+                if (opened) {
+                    keepMenusOnScreen();
+                }
+            }).observe(document.documentElement, { childList: true, subtree: true });
+
+            window.addEventListener("resize", keepMenusOnScreen);
         })();
     </script>
     <link rel="stylesheet" href="@Assets["lib/bootstrap/dist/css/bootstrap.min.css"]" />
