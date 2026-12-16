@@ -1,0 +1,234 @@
+@using Simplifiarr.Core.Models
+@using Simplifiarr.Core.Services
+@using Simplifiarr.Core.Services.Metadata
+@using Simplifiarr.Core.Utilities
+@implements IDisposable
+@inject IMetadataFixerService Fixer
+
+@* Fixes sent to Jellyfin before Settings said to put them in the files. *@
+
+@if (Fixer.SavedMusicProgress is { Running: true } running)
+{
+    <div class="alert alert-info" role="status">
+        <i class="bi bi-hourglass-split" aria-hidden="true"></i>
+        @(running.Total == 0 ? "Looking at the files..." : $"Writing saved fixes into the files: {running.Done:N0} of {running.Total:N0} tracks")
+        <button type="button" class="btn btn-link btn-sm p-0 ms-1 align-baseline" @onclick="Fixer.StopSavedMusicFixes">Stop</button>
+        <div class="cell-note">You can leave this page; it carries on. Stop finishes the album it's on.</div>
+    </div>
+}
+else
+{
+    @if (Fixer.SavedMusicProgress is { } last && _started)
+    {
+        <div class="alert @(last.Problems.Count == 0 ? "alert-info" : "alert-warning")" role="status">
+            Wrote saved fixes into @last.Written.ToString("N0") file(s). Undo any album under Handled.
+            @foreach (var problem in last.Problems.Take(10))
+            {
+                <div class="cell-note">@problem</div>
+            }
+            @if (last.Problems.Count > 10)
+            {
+                <div class="cell-note">and @(last.Problems.Count - 10) more (see History).</div>
+            }
+        </div>
+    }
+
+    @if (_folders.Count > 0)
+    {
+        <div class="group-card">
+            <button type="button" class="group-card-header metadata-rules-toggle" aria-expanded="@_open" @onclick="() => _open = !_open">
+                <span class="group-card-title">
+                    <i class="bi bi-chevron-@(_open ? "down" : "right")" aria-hidden="true"></i>
+                    Earlier fixes that aren't in the files
+                </span>
+                <span class="group-card-meta">@Writable.Sum(folder => folder.Writable).ToString("N0") tracks to write@(Blocked > 0 ? $" · {Blocked:N0} can't be changed now" : null)</span>
+            </button>
+
+            @if (_open)
+            {
+                <div class="metadata-rules-body">
+                    <p class="cell-note">
+                        These were sent to Jellyfin only. Writing them puts the same tags in the files, so every player sees them.
+                        A changed file no longer matches its torrent, so it can't be seeded again or rebuilt from it. Seeding tracks are skipped.
+                    </p>
+
+                    @if (Writable.Count > 0)
+                    {
+                        <div class="cell-actions flex-wrap align-items-center mb-2">
+                            @if (_confirm)
+                            {
+                                <span>Change @PickedTracks.ToString("N0") file(s)?</span>
+                                <button type="button" class="btn btn-primary btn-sm" @onclick="Write">Yes, write them</button>
+                                <button type="button" class="btn btn-secondary btn-sm" @onclick="() => _confirm = false">Cancel</button>
+                            }
+                            else
+                            {
+                                <button type="button" class="btn btn-primary btn-sm" disabled="@(_picked.Count == 0)" @onclick="() => _confirm = true">Write into the files (@PickedTracks.ToString("N0"))...</button>
+                                <button type="button" class="btn btn-link btn-sm" @onclick="TickAll">@(_picked.Count == Writable.Count ? "Untick all" : "Tick all")</button>
+                            }
+                        </div>
+                    }
+
+                    @foreach (var folder in _folders.Take(_shown))
+                    {
+                        <div class="border-top py-2" @key="folder.Folder">
+                            <label class="form-check mb-0">
+                                <input class="form-check-input" type="checkbox" disabled="@(folder.Writable == 0)" checked="@_picked.Contains(folder.Folder)" @onchange="e => Tick(folder, e.Value is true)" />
+                                <span>@folder.Name</span>
+                                <span class="cell-note">· @Counts(folder)</span>
+                            </label>
+                            <button type="button" class="btn btn-link btn-sm" aria-expanded="@(_changes.ContainsKey(folder.Folder))" @onclick="() => ShowAsync(folder)">What changes</button>
+                            @if (_changes.TryGetValue(folder.Folder, out var lines))
+                            {
+                                <ul class="cell-note mb-0 text-break">
+                                    @foreach (var line in lines)
+                                    {
+                                        <li>@line</li>
+                                    }
+                                </ul>
+                            }
+                        </div>
+                    }
+
+                    @if (_folders.Count > _shown)
+                    {
+                        <button type="button" class="btn btn-secondary btn-sm" @onclick="() => _shown += 50">Show more (@(_folders.Count - _shown) left)</button>
+                    }
+                </div>
+            }
+        </div>
+    }
+}
+
+@code
+{
+    private IReadOnlyList<SavedMusicFolder> _folders = [];
+    private readonly HashSet<string> _picked = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, List<string>> _changes = new(StringComparer.OrdinalIgnoreCase);
+    private bool _open;
+    private bool _confirm;
+    private bool _started;
+    private bool _wasRunning;
+    private int _shown = 50;
+
+    private List<SavedMusicFolder> Writable => _folders.Where(folder => folder.Writable > 0).ToList();
+
+    private int Blocked => _folders.Sum(folder => folder.Tracks.Count - folder.Writable);
+
+    private int PickedTracks => _folders.Where(folder => _picked.Contains(folder.Folder)).Sum(folder => folder.Writable);
+
+    protected override void OnInitialized()
+    {
+        Fixer.Changed += OnChanged;
+        _started = _wasRunning = Fixer.SavedMusicProgress is { Running: true };
+    }
+
+    // Asking about every file takes a moment: the page is shown first.
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            await LoadAsync();
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        _folders = await Fixer.SavedMusicFixesAsync();
+        _picked.Clear();
+        _picked.UnionWith(Writable.Select(folder => folder.Folder));
+        _changes.Clear();
+        _confirm = false;
+        StateHasChanged();
+    }
+
+    private void OnChanged() =>
+        _ = InvokeAsync(async () =>
+        {
+            var running = Fixer.SavedMusicProgress is { Running: true };
+            var finished = _wasRunning && !running;
+            _wasRunning = running;
+
+            if (finished)
+            {
+                await LoadAsync();
+            }
+
+            StateHasChanged();
+        });
+
+    private void Write()
+    {
+        _confirm = false;
+        _started = true;
+
+        var picked = _picked.ToList();
+
+        // Not waited for: it carries on if the page is left.
+        _ = Task.Run(() => Fixer.WriteSavedMusicFixesAsync(picked));
+    }
+
+    private void Tick(SavedMusicFolder folder, bool on)
+    {
+        _confirm = false;
+
+        if (on) { _picked.Add(folder.Folder); } else { _picked.Remove(folder.Folder); }
+    }
+
+    private void TickAll()
+    {
+        if (_picked.Count == Writable.Count) { _picked.Clear(); } else { _picked.UnionWith(Writable.Select(folder => folder.Folder)); }
+    }
+
+    private static string Counts(SavedMusicFolder folder)
+    {
+        var blocked = folder.Tracks.Count - folder.Writable;
+        var reason = folder.Tracks.FirstOrDefault(track => track.CantWrite is not null)?.CantWrite;
+
+        return (folder.Writable > 0 ? $"{folder.Writable} track(s)" : string.Empty) +
+               (folder.Writable > 0 && blocked > 0 ? " · " : string.Empty) +
+               (blocked > 0 ? $"{blocked} skipped: {reason}" : string.Empty);
+    }
+
+    private async Task ShowAsync(SavedMusicFolder folder)
+    {
+        if (!_changes.Remove(folder.Folder))
+        {
+            _changes[folder.Folder] = await Task.Run(() => folder.Tracks.Select(Line).ToList());
+        }
+    }
+
+    /// <summary>"01 Pier.mp3: title pier → Pier; year (none) → 2019".</summary>
+    private static string Line(SavedMusicTrack track)
+    {
+        var own = MusicTagReader.Read(track.Path);
+        var changes = new List<string>();
+
+        void Add(MusicTagParts part, string label, object? old, object? now)
+        {
+            if (track.Parts.HasFlag(part) && !Equals(old, now))
+            {
+                changes.Add($"{label} {old ?? "(none)"} → {now ?? "(none)"}");
+            }
+        }
+
+        Add(MusicTagParts.Title, "title", own.Title, track.Tags.Title);
+        Add(MusicTagParts.Artist, "artist", own.Artist, track.Tags.Artist);
+        Add(MusicTagParts.AlbumArtist, "album artist", own.AlbumArtist, track.Tags.AlbumArtist);
+        Add(MusicTagParts.Album, "album", own.Album, track.Tags.Album);
+        Add(MusicTagParts.Track, "track", own.Track, track.Tags.Track);
+        Add(MusicTagParts.Disc, "disc", own.Disc, track.Tags.Disc);
+        Add(MusicTagParts.Year, "year", own.Year, track.Tags.Year);
+        Add(MusicTagParts.Genre, "genre", own.Genre, track.Tags.Genre);
+
+        if (track.Parts.HasFlag(MusicTagParts.Ids))
+        {
+            changes.Add("MusicBrainz IDs");
+        }
+
+        return $"{Path.GetFileName(track.Path)}: {string.Join("; ", changes)}";
+    }
+
+    public void Dispose() =>
+        Fixer.Changed -= OnChanged;
+}

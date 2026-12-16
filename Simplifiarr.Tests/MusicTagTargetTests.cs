@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Simplifiarr.Core.Models;
 using Simplifiarr.Core.Services;
+using Simplifiarr.Core.Utilities;
 
 namespace Simplifiarr.Tests;
 
@@ -219,6 +220,43 @@ public class MusicTagTargetTests : TempFolderTest
         await target.SendPendingAsync();
 
         Assert.AreEqual("Pier", jellyfin.Items["track"]["Name"]!.GetValue<string>());
+    }
+
+    [TestMethod]
+    public async Task SwitchingToFilesKeepsWhatJellyfinWasSentAndUnlocksIt()
+    {
+        if (FfprobeLocator.FindFfmpeg() is not { } ffmpeg)
+        {
+            Assert.Inconclusive("ffmpeg isn't installed here.");
+            return;
+        }
+
+        var (target, jellyfin, settings, track) = Make();
+
+        using (var make = System.Diagnostics.Process.Start(ffmpeg, ["-v", "error", "-y", "-f", "lavfi", "-i", "sine=duration=1", "-metadata", "title=pier", "-metadata", "artist=low tide", track]))
+        {
+            await make.WaitForExitAsync();
+        }
+
+        var tags = target.Read(track).Copy();
+        tags.Title = "Pier";
+        await target.WriteAsync([(track, tags, MusicTagParts.Title)], SeedingCheck.From(null));
+
+        Assert.IsTrue(jellyfin.Items["track"]["LockData"]!.GetValue<bool>());
+
+        // Another fix, of something else, once fixes go into the files.
+        settings.Settings.MusicTagsInFiles = true;
+        tags = target.Read(track).Copy();
+        tags.Artist = "Low Tide";
+
+        Assert.IsEmpty(await target.WriteAsync([(track, tags, MusicTagParts.Artist)], SeedingCheck.From(null)));
+
+        var file = MusicTagReader.Read(track);
+        Assert.AreEqual("Pier", file.Title, "The earlier fix isn't lost.");
+        Assert.AreEqual("Low Tide", file.Artist);
+        Assert.IsFalse(jellyfin.Items["track"]["LockData"]!.GetValue<bool>(), "Jellyfin follows the file again.");
+        Assert.IsFalse(jellyfin.Items["album"]["LockData"]!.GetValue<bool>());
+        Assert.IsEmpty(target.Saved());
     }
 
     [TestMethod]

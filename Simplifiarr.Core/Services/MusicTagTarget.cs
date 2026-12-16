@@ -106,22 +106,61 @@ public sealed class MusicTagTarget
 
         if (!await ToJellyfinAsync())
         {
-            foreach (var (path, tags, parts) in tracks)
+            var saved = Load();
+            var written = new Dictionary<string, (MusicTags Tags, MusicTagParts Parts)>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var (path, tags, asked) in tracks)
             {
-                if (await MusicTagWriter.WriteAsync(path, tags, seeding, parts) is { } problem)
+                var (wanted, parts) = (tags, asked);
+
+                // What only Jellyfin was sent before goes into the file too,
+                // or it would be lost with this change.
+                if (saved.TryGetValue(path, out var before) && Same(before, path))
+                {
+                    var file = MusicTagReader.Read(path);
+
+                    wanted = file.Copy();
+                    Take(wanted, before.Tags, before.Parts);
+                    Take(wanted, tags, asked);
+                    parts |= before.Parts;
+
+                    // Undoing what never reached the file: it's right as it is.
+                    if (file.Problem is null && (Differs(file, wanted) & parts) == MusicTagParts.None)
+                    {
+                        written[path] = (wanted, parts);
+                        continue;
+                    }
+                }
+
+                if (await MusicTagWriter.WriteAsync(path, wanted, seeding, parts) is { } problem)
                 {
                     problems[path] = problem;
                 }
+                else
+                {
+                    written[path] = (wanted, parts);
+                }
             }
 
-            // The file has its own tags now: anything sent to Jellyfin before gives way.
+            // The file has its own tags now: anything sent to Jellyfin before
+            // gives way, and Jellyfin is unlocked so it follows the file.
             Change(entries =>
             {
-                foreach (var (path, _, _) in tracks.Where(track => !problems.ContainsKey(track.Path)))
+                foreach (var (path, (tags, parts)) in written)
                 {
-                    entries.Remove(path);
+                    if (entries.Remove(path, out var entry))
+                    {
+                        entries[path + "\0unlock"] = new Entry { Parts = entry.Parts | parts, Tags = tags, Pending = true };
+                    }
+                    else if (entries.TryGetValue(path + "\0unlock", out var unlock))
+                    {
+                        Take(unlock.Tags, tags, parts);
+                        unlock.Parts |= parts;
+                    }
                 }
             });
+
+            await SendPendingAsync();
 
             return problems;
         }
@@ -310,14 +349,22 @@ public sealed class MusicTagTarget
     /// <summary>Sends what Jellyfin didn't have yet; quiet about what still isn't there.</summary>
     public async Task SendPendingAsync()
     {
-        if (_jellyfin is null || !await ToJellyfinAsync() || !Load().Values.Any(entry => entry.Pending))
+        if (_jellyfin is null)
+        {
+            return;
+        }
+
+        // With fixes in the files, Jellyfin is only unlocked.
+        var unlocksOnly = !await ToJellyfinAsync();
+
+        if (!Load().Any(pair => Waiting(pair, unlocksOnly)))
         {
             return;
         }
 
         try
         {
-            await SendPendingAsync(null);
+            await SendPendingAsync(null, unlocksOnly);
         }
         catch (Exception exception) when (exception is InvalidOperationException or HttpRequestException or TaskCanceledException)
         {
@@ -329,10 +376,10 @@ public sealed class MusicTagTarget
     /// Sends every waiting track to Jellyfin. <paramref name="asked"/>:
     /// the tracks someone is waiting on, whose problems are returned.
     /// </summary>
-    private async Task<Dictionary<string, string>> SendPendingAsync(IReadOnlySet<string>? asked)
+    private async Task<Dictionary<string, string>> SendPendingAsync(IReadOnlySet<string>? asked, bool unlocksOnly = false)
     {
         var problems = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var pending = Load().Where(pair => pair.Value.Pending).ToList();
+        var pending = Load().Where(pair => Waiting(pair, unlocksOnly)).ToList();
         var done = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var albumsDone = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var tracksByAlbum = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
@@ -394,7 +441,7 @@ public sealed class MusicTagTarget
             var path = key[..^"\0unlock".Length];
 
             if (await AlbumOfAsync(path) is { } album &&
-                !entriesNow.Keys.Any(other => PathContainment.IsPathUnderRoot(other, album.Path)) &&
+                !entriesNow.Keys.Any(other => PathContainment.IsPathUnderRoot(other.Split('\0')[0], album.Path) && File.Exists(other.Split('\0')[0])) &&
                 await _jellyfin!.GetItemJsonAsync(album.Id) is { } albumJson)
             {
                 await _jellyfin.UpdateItemAsync(album.Id, Unlocked(albumJson));
@@ -408,6 +455,19 @@ public sealed class MusicTagTarget
 
         return problems;
     }
+
+    private static bool Waiting(KeyValuePair<string, Entry> pair, bool unlocksOnly) =>
+        pair.Value.Pending && (!unlocksOnly || pair.Key.EndsWith("\0unlock", StringComparison.Ordinal));
+
+    /// <summary>
+    /// What was sent to Jellyfin and isn't in the files. Not a file that's
+    /// gone, or that has changed since: its own tags count again.
+    /// </summary>
+    public List<(string Path, MusicTags Tags, MusicTagParts Parts)> Saved() =>
+        Load()
+            .Where(pair => !pair.Key.Contains('\0') && Same(pair.Value, pair.Key))
+            .Select(pair => (pair.Key, pair.Value.Tags, pair.Value.Parts))
+            .ToList();
 
     private const MusicTagParts AlbumParts =
         MusicTagParts.Album | MusicTagParts.AlbumArtist | MusicTagParts.Year | MusicTagParts.Genre | MusicTagParts.Ids;

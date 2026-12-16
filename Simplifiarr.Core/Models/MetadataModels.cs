@@ -516,6 +516,9 @@ public sealed class MetadataUndo
     /// <summary>Tracks whose tags were written, with the tags they had.</summary>
     public List<MetadataUndoTags> Tags { get; set; } = [];
 
+    /// <summary>Earlier fixes written into the files, many at once: these don't push other changes off the undo list.</summary>
+    public bool SavedFixes { get; set; }
+
     /// <summary>A Calibre book's library and id, and its fields as they were (by field key).</summary>
     public string? CalibreLibrary { get; set; }
 

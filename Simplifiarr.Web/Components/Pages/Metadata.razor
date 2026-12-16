@@ -84,7 +84,7 @@ else if (_settings is not null)
                 <i class="bi bi-chevron-@(_rulesOpen ? "down" : "right")" aria-hidden="true"></i>
                 Rules for @Lower(_kind)
             </span>
-            <span class="group-card-meta">@(rules.Overwrite ? "Replaces values that differ" : "Fills empty fields only") · @Fields.Count(field => rules.IsOn(field.Key)) of @Fields.Count fields@(rules.CheckNightly ? $" · every night at {_settings.MetadataRules.NightlyTime}" : null)</span>
+            <span class="group-card-meta">@(rules.Overwrite ? "Replaces values that differ" : "Fills empty fields only")@(_kind != MetadataKind.Music ? null : _settings.MusicTagsInFiles ? ", in the files" : ", in Jellyfin only (not the files)") · @Fields.Count(field => rules.IsOn(field.Key)) of @Fields.Count fields@(rules.CheckNightly ? $" · every night at {_settings.MetadataRules.NightlyTime}" : null)</span>
         </button>
 
         @if (_rulesOpen)
@@ -102,7 +102,16 @@ else if (_settings is not null)
                 </label>
                 @if (_kind == MetadataKind.Music)
                 {
-                    <div class="cell-note">Tags are written into the tracks themselves. Seeding tracks are never changed: the torrent would break. MusicBrainz IDs can't be written to M4A files. Albums are looked up on Deezer and Apple first; MusicBrainz is asked last, for its IDs (by barcode when it can) or an album neither has whole.</div>
+                    <div class="cell-note">
+                        @if (_settings.MusicTagsInFiles)
+                        {
+                            <text>Tags are written into the tracks themselves. Seeding tracks are never changed: the torrent would break. MusicBrainz IDs can't be written to M4A files.</text>
+                        }
+                        else
+                        {
+                            <text>Fixes go to Jellyfin only: the files keep their own tags. To write them into the files, change Music fixes in <a href="settings">Settings</a>.</text>
+                        }
+                        Albums are looked up on Deezer and Apple first; MusicBrainz is asked last, for its IDs (by barcode when it can) or an album neither has whole.</div>
                 }
                 else if (_kind == MetadataKind.Books)
                 {
@@ -199,6 +208,11 @@ else if (_settings is not null)
         </div>
         }
     </div>
+
+    @if (_kind == MetadataKind.Music)
+    {
+        <SavedMusicFixes />
+    }
 
     <div class="toolbar">
         <div class="toolbar-summary">

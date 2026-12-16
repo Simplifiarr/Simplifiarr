@@ -509,6 +509,65 @@ public class MetadataMusicServiceTests : TempFolderTest
     }
 
     [TestMethod]
+    public async Task Fixes_only_jellyfin_had_are_written_into_the_files_except_seeding_ones_and_can_be_undone()
+    {
+        var album = Path.Combine(Folder, "music", "Low Tide", "Harbour Lights");
+        var pier = await MakeTrack(album, "01 pier.mp3", "pier", 1);
+        var gulls = await MakeTrack(album, "02 gulls.mp3", "gulls", 2);
+
+        var settings = new JellyfinSettings();
+        var data = Path.Combine(Folder, "data");
+        var http = new HttpClient(new FakeMetadataWeb());
+        var jellyfin = new JellyfinClient(http, settings);
+        var torrents = new FakeTorrentClient();
+
+        // Seeding from the library itself: no hardlink gives it away.
+        torrents.Torrents.Add(new TorrentRecord { TorrentHash = "aaa", Name = "gulls", ContentPath = gulls, Progress = 1, Status = TorrentStatus.Seeding });
+
+        var target = new MusicTagTarget(settings, jellyfin, data);
+
+        foreach (var (path, title) in new[] { (pier, "Pier"), (gulls, "Gulls") })
+        {
+            var tags = target.Read(path).Copy();
+            tags.Title = title;
+            tags.AlbumArtist = "Low Tide";
+            await target.WriteAsync([(path, tags, MusicTagParts.Title | MusicTagParts.AlbumArtist)], SeedingCheck.From(null));
+        }
+
+        Assert.AreEqual("pier", MusicTagReader.Read(pier).Title, "Only Jellyfin was sent it.");
+
+        var fixer = new MetadataFixerService(jellyfin, settings, new HistoryService(settings), http, [new MusicBrainzSource()], data, torrents: torrents);
+
+        Assert.IsEmpty(await fixer.SavedMusicFixesAsync(), "Not while fixes belong in Jellyfin.");
+
+        settings.Settings.MusicTagsInFiles = true;
+
+        var folder = (await fixer.SavedMusicFixesAsync()).Single();
+
+        Assert.AreEqual("Low Tide - Harbour Lights", folder.Name);
+        Assert.AreEqual(1, folder.Writable);
+        Assert.AreEqual("pier", MusicTagReader.Read(pier).Title, "Listing changes nothing.");
+
+        await fixer.WriteSavedMusicFixesAsync([folder.Folder]);
+
+        Assert.AreEqual(1, fixer.SavedMusicProgress!.Written, string.Join(" ", fixer.SavedMusicProgress.Problems));
+        Assert.IsFalse(fixer.SavedMusicProgress.Running);
+
+        var written = MusicTagReader.Read(pier);
+        Assert.AreEqual("Pier", written.Title);
+        Assert.AreEqual("Low Tide", written.AlbumArtist);
+        Assert.AreEqual("gulls", MusicTagReader.Read(gulls).Title, "Seeding: left alone.");
+        Assert.AreEqual("Gulls", target.Read(gulls).Title, "Its fix is still kept.");
+        Assert.AreEqual(0, (await fixer.SavedMusicFixesAsync()).Single().Writable);
+
+        var (done, message) = await fixer.UndoAsync(fixer.Undos(MetadataKind.Music).Single().Id);
+
+        Assert.IsTrue(done, message);
+        Assert.AreEqual("pier", MusicTagReader.Read(pier).Title);
+        Assert.IsNull(MusicTagReader.Read(pier).AlbumArtist);
+    }
+
+    [TestMethod]
     public async Task When_MusicBrainz_does_not_answer_the_check_stops_instead_of_calling_everything_not_found()
     {
         var library = Path.Combine(Folder, "music");

@@ -157,6 +157,21 @@ public interface IMetadataFixerService
     /// away, so it can be tagged like the rest of its show.
     /// </summary>
     Task<MetadataReview> NotAFilmAsync(MetadataReview review);
+
+    /// <summary>
+    /// Music fixes sent to Jellyfin that aren't in the files, by folder.
+    /// None while Settings says fixes go to Jellyfin only.
+    /// </summary>
+    Task<IReadOnlyList<SavedMusicFolder>> SavedMusicFixesAsync();
+
+    /// <summary>Writes these folders' saved fixes into the files, each folder with its own undo.</summary>
+    Task WriteSavedMusicFixesAsync(IReadOnlyCollection<string> folders);
+
+    /// <summary>Stops after the folder being written.</summary>
+    void StopSavedMusicFixes();
+
+    /// <summary>How the last write of saved fixes is going or went; null before the first.</summary>
+    SavedMusicProgress? SavedMusicProgress { get; }
 }
 
 public partial class MetadataFixerService : IMetadataFixerService
@@ -1789,7 +1804,7 @@ public partial class MetadataFixerService : IMetadataFixerService
                 undos.Add(undo);
 
                 // The oldest of this tab's go, with any pictures kept for them.
-                var sameTab = undos.Where(entry => entry.Kind == undo.Kind).OrderBy(entry => entry.AppliedUtc).ToList();
+                var sameTab = undos.Where(entry => entry.Kind == undo.Kind && !entry.SavedFixes).OrderBy(entry => entry.AppliedUtc).ToList();
 
                 foreach (var old in sameTab.Take(Math.Max(0, sameTab.Count - UndosKept)))
                 {
