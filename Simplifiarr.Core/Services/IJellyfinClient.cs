@@ -151,6 +151,9 @@ public interface IJellyfinClient
     /// <summary>The file paths of every episode this user has watched.</summary>
     Task<IReadOnlyList<string>> GetWatchedEpisodePathsAsync(string userId);
 
+    /// <summary>Every episode this user has marked a favorite.</summary>
+    Task<IReadOnlyList<JellyfinFavoriteEpisode>> GetFavoriteEpisodesAsync(string userId);
+
     /// <summary>    /// Every film, episode, track, audiobook and book in Jellyfin's
     /// libraries that has a file path.
     /// </summary>
@@ -359,3 +362,6 @@ public sealed record JellyfinWatchItem(
     bool Started,
     DateTime? LastWatchedUtc,
     bool Favorite = false);
+
+/// <summary>An episode someone marked a favorite. Season and number are 0 when Jellyfin has none.</summary>
+public sealed record JellyfinFavoriteEpisode(string Path, int Season, int Number);

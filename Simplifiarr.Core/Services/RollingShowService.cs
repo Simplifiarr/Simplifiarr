@@ -13,18 +13,22 @@ public sealed class RollingShowState
     public string WebhookKey { get; set; } = string.Empty;
 }
 
-/// <summary>What a rule would do, or did.</summary>
+/// <summary>
+/// What a rule would do, or did. Favorites counts the episodes it would
+/// have deleted if nobody had marked them a favorite.
+/// </summary>
 public sealed record RollingPreview(
     List<RollingDeletion> Deletions,
     int EpisodesWithFiles,
-    string? Problem);
+    string? Problem,
+    int Favorites = 0);
 
 /// <summary>
 /// Rolling Shows: per-show rules that delete older episodes as new ones
 /// arrive. Sonarr stops looking for each episode before its file goes, so
 /// it isn't downloaded again. An episode still seeding loses its library
 /// copy at once; its torrent is tagged and removed once it has seeded
-/// enough.
+/// enough. An episode anyone marked a favorite in Jellyfin always stays.
 /// </summary>
 public interface IRollingShowService
 {
@@ -161,10 +165,15 @@ public class RollingShowService : IRollingShowService
 
             var watched = await WatchedPathsAsync(rule);
 
+            var due = RollingShowPlanner.Plan(rule, episodes, episode => watched.Contains(episode.FilePath), UtcNow());
+            var favorites = due.Count == 0 ? [] : await FavoritesAsync(rule);
+            var deletions = due.Where(deletion => !RollingShowPlanner.IsFavorite(rule, deletion.Episode, favorites)).ToList();
+
             return new RollingPreview(
-                RollingShowPlanner.Plan(rule, episodes, episode => watched.Contains(episode.FilePath), UtcNow()),
+                deletions,
                 episodes.Count(episode => episode.Season > 0),
-                null);
+                null,
+                due.Count - deletions.Count);
         }
         catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or InvalidOperationException or System.Text.Json.JsonException)
         {
@@ -463,6 +472,38 @@ public class RollingShowService : IRollingShowService
         }
 
         return RollingShowPlanner.WatchedPaths(rule, perUser);
+    }
+
+    /// <summary>
+    /// Every user's favorite episodes. Throws when Jellyfin can't say, so
+    /// nothing is deleted until it can.
+    /// </summary>
+    private async Task<List<JellyfinFavoriteEpisode>> FavoritesAsync(RollingShowRule rule)
+    {
+        var settings = await _settings.GetSettingsAsync();
+
+        // No Jellyfin, no favorites: a rule on a Sonarr show works without it.
+        if (!rule.IsJellyfinOnly &&
+            (string.IsNullOrWhiteSpace(settings.JellyfinUrl) || string.IsNullOrWhiteSpace(settings.JellyfinApiKey)))
+        {
+            return [];
+        }
+
+        var users = await _jellyfin.GetUsersAsync();
+
+        if (users.Count == 0)
+        {
+            throw new InvalidOperationException("Jellyfin didn't list any users, so favorites couldn't be checked.");
+        }
+
+        var favorites = new List<JellyfinFavoriteEpisode>();
+
+        foreach (var (id, _) in users)
+        {
+            favorites.AddRange(await _jellyfin.GetFavoriteEpisodesAsync(id));
+        }
+
+        return favorites;
     }
 
     private Task<List<string>> DownloadRootsAsync() =>

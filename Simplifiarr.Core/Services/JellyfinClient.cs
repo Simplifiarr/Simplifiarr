@@ -265,6 +265,28 @@ public class JellyfinClient : IJellyfinClient
             .ToList();
     }
 
+    public async Task<IReadOnlyList<JellyfinFavoriteEpisode>> GetFavoriteEpisodesAsync(string userId)
+    {
+        using var document =
+            await SendAsync(
+                HttpMethod.Get,
+                $"/Users/{Uri.EscapeDataString(userId)}/Items?Recursive=true&IncludeItemTypes=Episode&IsFavorite=true&Fields=Path");
+
+        // An answer without a list isn't "no favorites": something would be deleted on it.
+        if (document is null || !document.RootElement.TryGetProperty("Items", out var items))
+        {
+            throw new InvalidOperationException("Jellyfin didn't list the favorite episodes.");
+        }
+
+        return items.EnumerateArray()
+            .Select(item => new JellyfinFavoriteEpisode(Text(item, "Path"), Whole(item, "ParentIndexNumber"), Whole(item, "IndexNumber")))
+            .Where(episode => episode.Path.Length > 0)
+            .ToList();
+
+        static int Whole(JsonElement item, string name) =>
+            item.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number) ? number : 0;
+    }
+
     private static DateTime? Date(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) &&
         value.ValueKind == JsonValueKind.String &&

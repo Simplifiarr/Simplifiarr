@@ -151,7 +151,12 @@
                         </ul>
                     </details>
                 }
+                @if (!_previewing && _preview is { Favorites: > 0 } kept)
+                {
+                    <div class="cell-note">@kept.Favorites more would go, but @(kept.Favorites == 1 ? "stays as a favorite" : "stay as favorites").</div>
+                }
             </div>
+            <div class="cell-note mt-1">An episode anyone has marked a favorite in Jellyfin is never deleted. Marking only the show or a season doesn't count.</div>
 
             <div class="cell-actions mt-3 flex-wrap align-items-center">
                 <button type="button" class="btn btn-primary" disabled="@(_busy || !CanSave)" @onclick="() => SaveAsync(turnOn: true)">

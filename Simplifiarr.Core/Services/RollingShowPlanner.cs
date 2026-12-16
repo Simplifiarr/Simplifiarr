@@ -233,6 +233,38 @@ public static class RollingShowPlanner
         return watched;
     }
 
+    /// <summary>
+    /// Whether someone marked this episode a favorite. Jellyfin may see the
+    /// library under another path (in a container, say), or not have noticed
+    /// yet that Sonarr replaced the file, so the show's folder with the same
+    /// file name or episode number counts too.
+    /// </summary>
+    public static bool IsFavorite(
+        RollingShowRule rule,
+        ShowEpisode episode,
+        IEnumerable<JellyfinFavoriteEpisode> favorites)
+    {
+        var folder = Parts(rule.SeriesPath).LastOrDefault();
+        var file = Parts(episode.FilePath).LastOrDefault();
+
+        return favorites.Any(favorite =>
+        {
+            if (string.Equals(favorite.Path, episode.FilePath, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            var parts = Parts(favorite.Path);
+
+            return folder is not null &&
+                   parts.Contains(folder, StringComparer.OrdinalIgnoreCase) &&
+                   (string.Equals(parts[^1], file, StringComparison.OrdinalIgnoreCase) ||
+                    (favorite.Number > 0 && favorite.Number == episode.Number && favorite.Season == episode.Season));
+        });
+
+        static string[] Parts(string path) => path.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
+    }
+
     public static string JoinNames(IReadOnlyList<string> names) =>
         names.Count switch
         {

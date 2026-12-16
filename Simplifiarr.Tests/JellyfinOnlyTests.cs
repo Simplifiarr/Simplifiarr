@@ -275,4 +275,63 @@ public class JellyfinOnlyTests : TempFolderTest
 
         Assert.IsEmpty((await MovieService().PreviewAsync(rule)).Plan.Deletions);
     }
+
+    [TestMethod]
+    public async Task An_episode_anyone_marked_a_favorite_stays_and_nothing_goes_when_jellyfin_cannot_say()
+    {
+        var show = Path.Combine(Folder, "TV", "Low Tide");
+        var sonarr = new FakeSonarrShows();
+
+        for (var number = 1; number <= 4; number++)
+        {
+            sonarr.Episodes.Add(new ShowEpisode(number, number, 1, number, $"Episode {number}", DateTime.UtcNow.AddDays(number - 100), FileAt("TV", "Low Tide", "Season 1", $"E{number}.mkv"), 9, true));
+        }
+
+        var (jellyfin, stub) = Stub.Of<IJellyfinClient>();
+        stub.Answers[nameof(IJellyfinClient.GetUsersAsync)] = _ => Task.FromResult<IReadOnlyList<(string Id, string Name)>>([("sam", "Sam"), ("alex", "Alex")]);
+
+        var settings = new DriveSettings(new SimplifiarrSettings { JellyfinUrl = "http://jellyfin.example.org", JellyfinApiKey = "test" });
+        var service =
+            new RollingShowService(sonarr, jellyfin, settings, new FakeTorrentClient(), new HistoryService(settings))
+            {
+                DeleteFile = (path, _) => { File.Delete(path); return Task.FromResult<string?>(string.Empty); }
+            };
+
+        var rule = new RollingShowRule { SeriesId = 1, SeriesTitle = "Low Tide", SeriesPath = show, KeepLatest = 1 };
+        service.Save(rule);
+
+        stub.Answers[nameof(IJellyfinClient.GetFavoriteEpisodesAsync)] = _ => Task.FromException<IReadOnlyList<JellyfinFavoriteEpisode>>(new HttpRequestException("down"));
+
+        StringAssert.Contains(await service.RunRuleAsync(rule.Id), "down");
+        Assert.HasCount(4, await sonarr.GetEpisodesWithFilesAsync(1));
+        Assert.IsEmpty(sonarr.Unmonitored);
+
+        // Alex, not Sam, and Jellyfin sees the library under another path.
+        stub.Answers[nameof(IJellyfinClient.GetFavoriteEpisodesAsync)] = args =>
+            Task.FromResult<IReadOnlyList<JellyfinFavoriteEpisode>>(args[0] is "alex" ? [new("/media/tv/Low Tide/Season 1/E2.mkv", 1, 2)] : []);
+
+        Assert.AreEqual(1, (await service.PreviewAsync(rule)).Favorites);
+
+        await service.RunRuleAsync(rule.Id);
+
+        CollectionAssert.AreEqual(new[] { 2, 4 }, (await sonarr.GetEpisodesWithFilesAsync(1)).Select(episode => episode.Number).ToArray());
+        CollectionAssert.AreEquivalent(new[] { 1, 3 }, sonarr.Unmonitored, "Sonarr keeps looking after the favorite.");
+    }
+
+    [TestMethod]
+    public void A_favorite_is_matched_by_path_file_name_or_number_within_its_own_show()
+    {
+        var rule = new RollingShowRule { SeriesPath = @"D:\TV\Low Tide" };
+        var episode = new ShowEpisode(1, 1, 1, 2, "Two", null, @"D:\TV\Low Tide\Season 1\E2.mkv", 9, true);
+
+        bool Matches(string path, int season = 0, int number = 0) =>
+            RollingShowPlanner.IsFavorite(rule, episode, [new JellyfinFavoriteEpisode(path, season, number)]);
+
+        Assert.IsTrue(Matches(@"d:\tv\low tide\season 1\e2.mkv"));
+        Assert.IsTrue(Matches("/tv/Low Tide/Season 1/E2.mkv"));
+        Assert.IsTrue(Matches("/tv/Low Tide/Season 1/Old name.mkv", 1, 2), "Sonarr has just replaced the file.");
+        Assert.IsFalse(Matches("/tv/Low Tide/Season 1/Old name.mkv"));
+        Assert.IsFalse(Matches("/tv/Low Tide/Season 2/Other.mkv", 2, 2));
+        Assert.IsFalse(Matches("/tv/Pier/Season 1/E2.mkv", 1, 2), "Another show's.");
+    }
 }
