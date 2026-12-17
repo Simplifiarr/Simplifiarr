@@ -106,6 +106,22 @@ public sealed class MetadataDecisions
         }
     }
 
+    /// <summary>Forgets every decision about a kind. Returns how many there were.</summary>
+    public int ForgetAll(MetadataKind kind)
+    {
+        lock (_sync)
+        {
+            var removed = Load().RemoveAll(decision => decision.Kind == kind);
+
+            if (removed > 0)
+            {
+                JsonFileStore.Save(_file, _all!, indented: true);
+            }
+
+            return removed;
+        }
+    }
+
     /// <summary>
     /// What's left to offer of a review: changes decided about are dropped,
     /// and a whole item decided about is dropped altogether (null). A

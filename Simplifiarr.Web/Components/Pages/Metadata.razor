@@ -265,9 +265,45 @@ else if (_settings is not null)
                     <i class="bi bi-search" aria-hidden="true"></i>
                     Check @Lower(_kind)
                 </button>
+                @if (_kind == MetadataKind.Music)
+                {
+                    <button type="button" class="btn btn-secondary btn-sm" disabled="@(_applying || _confirmReset)" @onclick="() => { _confirmReset = true; _resetUnlock = false; }">
+                        <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i>
+                        Reset history...
+                    </button>
+                }
             }
         </div>
     </div>
+
+    @if (_confirmReset && !state.Running && _kind == MetadataKind.Music)
+    {
+        var leftAsIs = Fixer.Locked(_kind).Count;
+
+        <div class="alert alert-warning" role="alertdialog" aria-label="Reset music history">
+            <div><strong>Start music over?</strong></div>
+            <p class="mb-2">
+                Everything you've applied, left unticked or answered for music is forgotten, and the list below is cleared. The next check looks every
+                album up as if it were new, even ones with MusicBrainz IDs in their files. An album keeps the release it has unless a better fit is found.
+            </p>
+            <p class="mb-2">Your music files aren't changed, and earlier changes can still be undone under Handled. The reset itself can't be undone.</p>
+            @if (rules.CheckNightly && _settings.MetadataRules.ApplyExactNightly)
+            {
+                <p class="mb-2">The nightly check is set to apply exact matches by itself, so it will do that for the whole library at @_settings.MetadataRules.NightlyTime.</p>
+            }
+            @if (leftAsIs > 0)
+            {
+                <label class="form-check mb-2">
+                    <input class="form-check-input" type="checkbox" @bind="_resetUnlock" />
+                    <span>Also check the @Count(leftAsIs, "album") I chose to leave as is</span>
+                </label>
+            }
+            <div class="d-flex flex-wrap gap-2">
+                <button type="button" class="btn btn-danger btn-sm" @onclick="ResetMusic">Yes, reset</button>
+                <button type="button" class="btn btn-secondary btn-sm" @onclick="() => _confirmReset = false">Cancel</button>
+            </div>
+        </div>
+    }
 
     @if (state.Error is not null)
     {
@@ -785,6 +821,7 @@ else if (_settings is not null)
     {
         _kind = Tabs.FirstOrDefault(tab => tab.Key == Tab).Key is null ? MetadataKind.Movies : Tabs.First(tab => tab.Key == Tab).Kind;
         _confirm = null;
+        _confirmReset = false;
         _message = null;
         _filter = "review";
         _shownCount = PageSize;
@@ -816,6 +853,7 @@ else if (_settings is not null)
     {
         _message = null;
         _confirm = null;
+        _confirmReset = false;
         _picked.Clear();
         _seen.Clear();
         _unticked.Clear();
@@ -825,6 +863,30 @@ else if (_settings is not null)
     }
 
     private void Stop() => _scan?.Cancel();
+
+    // Asking before the music history is reset, and whether albums left as is are looked at again too.
+    private bool _confirmReset;
+    private bool _resetUnlock;
+
+    private void ResetMusic()
+    {
+        _confirmReset = false;
+        _confirm = null;
+        _problems = [];
+        _messageOk = Fixer.ResetMusicHistory(_resetUnlock);
+
+        if (_messageOk)
+        {
+            _picked.Clear();
+            _seen.Clear();
+            _unticked.Clear();
+            _filter = "review";
+        }
+
+        _message = _messageOk
+            ? "Music history reset. Press Check music to look the whole library up again."
+            : "A check is running. Stop it first, then reset.";
+    }
 
     // To review: sure matches first, then the ones to check, then the rest (films, questions).
     private IEnumerable<MetadataReview> Shown(MetadataScanState state) =>

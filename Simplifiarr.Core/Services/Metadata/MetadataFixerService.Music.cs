@@ -123,7 +123,7 @@ public partial class MetadataFixerService
 
                     // With MusicBrainz the only source, a busy MusicBrainz is waited out rather than
                     // left for later: leaving it out would leave nothing to ask.
-                    var lookup = await MusicReviewAsync(musicBrainz, backups, _listener, byFolder[entry.Id], rules, seeding, toJellyfin, null, skip, token, _trackAnswers.GetValueOrDefault(entry.Id), patient: backups.Count == 0);
+                    var lookup = await MusicReviewAsync(musicBrainz, backups, _listener, byFolder[entry.Id], rules, seeding, toJellyfin, null, skip, token, _trackAnswers.GetValueOrDefault(entry.Id), patient: backups.Count == 0, fresh: _freshStart.For(entry.Id));
 
                     if (lookup.MusicBrainzLater)
                     {
@@ -273,7 +273,10 @@ public partial class MetadataFixerService
                         continue;
                     }
 
-                    var lookup = await MusicReviewAsync(musicBrainz, MusicBackupsFor(rules), _listener, album, rules, seeding, toJellyfin, null, false, token, _trackAnswers.GetValueOrDefault(folder), patient: true);
+                    var lookup = await MusicReviewAsync(musicBrainz, MusicBackupsFor(rules), _listener, album, rules, seeding, toJellyfin, null, false, token, _trackAnswers.GetValueOrDefault(folder), patient: true, fresh: _freshStart.For(folder));
+
+                    // Stopped (or the history reset) while it was answering: not put on the list.
+                    token.ThrowIfCancellationRequested();
 
                     if (lookup.MusicBrainzLater)
                     {
@@ -366,6 +369,9 @@ public partial class MetadataFixerService
     /// them has whole, and not at all when <paramref name="skipMusicBrainz"/>
     /// (it hasn't been answering). An id the tracks already have, or one
     /// picked by hand, is looked up on MusicBrainz straight away.
+    /// <paramref name="fresh"/> (the history was reset): the album is
+    /// searched for even when its tracks have an id, and that release is
+    /// only used when nothing found fits better.
     /// </summary>
     private static async Task<MusicLookup> MusicReviewAsync(
         IMusicBrainzClient musicBrainz,
@@ -379,7 +385,8 @@ public partial class MetadataFixerService
         bool skipMusicBrainz,
         CancellationToken cancellationToken,
         MusicTrackAnswers? answers = null,
-        bool patient = false)
+        bool patient = false,
+        bool fresh = false)
     {
         // Fixes that go to Jellyfin leave the files alone, seeding or not.
         var unwritable =
@@ -429,14 +436,26 @@ public partial class MetadataFixerService
         var ids = writable.Select(track => track.Tags.MbAlbumId).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         var known = chosenId ?? (ids.Count == 1 ? ids[0] : null);
 
+        // Looked up as if new: the release the tracks' id names, to compare with what's found.
+        MusicMatch? had = null;
+
         if (!skipMusicBrainz && known is not null)
         {
             askedMusicBrainz = true;
 
             if (await musicBrainz.GetReleaseAsync(known, answer) is { } release)
             {
-                match = MusicBrainzMatcher.Match(album.Tracks, release, chosen: true);
-                byId = true;
+                var named = MusicBrainzMatcher.Match(album.Tracks, release, chosen: true);
+
+                if (fresh && chosenId is null)
+                {
+                    had = named;
+                }
+                else
+                {
+                    match = named;
+                    byId = true;
+                }
             }
             else if (chosenId is not null)
             {
@@ -504,6 +523,23 @@ public partial class MetadataFixerService
         if (match is not { FitsWholeFolder: true } && other is not null && (match is null || other.FitsWholeFolder))
         {
             match = other;
+        }
+
+        // The release it had stays unless what was found fits better: on a tie,
+        // another edition would only swap its ids. Another site's album has
+        // no ids, so it only takes over from one that doesn't fit the folder.
+        if (had is not null)
+        {
+            var better =
+                match is not null &&
+                (match.Release.Source == MusicAlbumSources.MusicBrainz || !had.FitsWholeFolder) &&
+                Better(match, had) == match;
+
+            if (!better)
+            {
+                match = had;
+                byId = true;
+            }
         }
 
         // Where names couldn't settle it (not found, part of the folder, a
@@ -836,7 +872,7 @@ public partial class MetadataFixerService
         var seeding = await SeedingCheck.CreateAsync(_torrents);
         var toJellyfin = await _tagTarget.ToJellyfinAsync();
         // Someone is waiting on this one: MusicBrainz's pauses are waited out.
-        var (review, outcome, _, _) = await MusicReviewAsync(musicBrainz, MusicBackupsFor(rules), _listener, album, rules, seeding, toJellyfin, chosenId, false, CancellationToken.None, _trackAnswers.GetValueOrDefault(folder), patient: true);
+        var (review, outcome, _, _) = await MusicReviewAsync(musicBrainz, MusicBackupsFor(rules), _listener, album, rules, seeding, toJellyfin, chosenId, false, CancellationToken.None, _trackAnswers.GetValueOrDefault(folder), patient: true, fresh: _freshStart.For(folder));
 
         if (outcome == MusicOutcome.Unanswered)
         {

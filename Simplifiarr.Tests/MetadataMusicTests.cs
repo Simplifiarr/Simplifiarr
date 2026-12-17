@@ -971,6 +971,120 @@ public class MetadataMusicServiceTests : TempFolderTest
         CollectionAssert.AreEqual(new[] { $"release:{ReleaseId}" }, review.Changes.Single(change => change.Field == MetadataFields.Ids).New.ToList());
         Assert.IsFalse(review.Changes.Any(change => change.Field == MetadataFields.Title), "The album has a name already; filling blanks leaves it.");
     }
+
+    private static MbRelease Edition(string id, params string[] titles) =>
+        new(id, "Harbour Lights", "Low Tide", "2019", null, null,
+            [new MbMedium(1, "CD", [.. titles.Select((title, index) => new MbTrack(index + 1, title, "Low Tide"))])]);
+
+    private async Task<(JellyfinSettings Settings, string Album)> MakeAlbum()
+    {
+        var library = Path.Combine(Folder, "music");
+        var album = Path.Combine(library, "Low Tide", "Harbour Lights");
+        await MakeTrack(album, "01 Pier.flac", "Pier", 1);
+        await MakeTrack(album, "02 Gulls.flac", "Gulls", 2);
+
+        var settings = new JellyfinSettings();
+        settings.Settings.DriveProfiles = [new DriveProfile { Name = "M", Enabled = true, MusicLibraryPath = library }];
+        settings.Settings.MusicTagsInFiles = true;
+        settings.Settings.MetadataRules.For(MetadataKind.Music).Overwrite = true;
+
+        return (settings, album);
+    }
+
+    private static string? IdIn(string album) => MusicTagReader.Read(Path.Combine(album, "01 Pier.flac")).MbAlbumId;
+
+    private static List<MetadataApply> Everything(MetadataFixerService fixer) =>
+        fixer.State(MetadataKind.Music).Reviews.Select(review => new MetadataApply(review, review.Changes.Select(change => change.Field).ToList())).ToList();
+
+    [TestMethod]
+    public async Task Resetting_the_music_history_finds_a_better_release_than_the_id_in_the_files()
+    {
+        const string better = "0f0f0f0f-1111-2222-3333-555555555555";
+        var (settings, album) = await MakeAlbum();
+
+        // An earlier match: a release with two tracks the folder hasn't got.
+        var wrong = Edition(ReleaseId, "Pier", "Gulls", "Night Pier", "Lantern Bay");
+        var first = Fixer(settings, new FakeMusicBrainz(wrong));
+        await first.ScanAsync(MetadataKind.Music);
+        var applied = await first.ApplyAsync(MetadataKind.Music, Everything(first));
+
+        Assert.IsEmpty(applied.Problems);
+        Assert.AreEqual(ReleaseId, IdIn(album));
+
+        var fixer = Fixer(settings, new FakeMusicBrainz(Edition(better, "Pier", "Gulls"), wrong));
+        await fixer.ScanAsync(MetadataKind.Music);
+
+        Assert.IsEmpty(fixer.State(MetadataKind.Music).Reviews, "Before: the id in the files is gone by.");
+
+        Assert.IsTrue(fixer.ResetMusicHistory());
+        Assert.IsEmpty(fixer.Decisions(MetadataKind.Music));
+        Assert.IsNull(fixer.State(MetadataKind.Music).FinishedUtc);
+        Assert.HasCount(1, fixer.Undos(MetadataKind.Music), "Earlier changes can still be undone.");
+        Assert.AreEqual(ReleaseId, IdIn(album), "The files aren't touched.");
+
+        // After a restart too.
+        fixer = Fixer(settings, new FakeMusicBrainz(Edition(better, "Pier", "Gulls"), wrong));
+        Assert.IsNull(fixer.State(MetadataKind.Music).FinishedUtc, "The last check isn't brought back.");
+        await fixer.ScanAsync(MetadataKind.Music);
+
+        var ids = fixer.State(MetadataKind.Music).Reviews.Single().Changes.Single(change => change.Field == MetadataFields.Ids);
+        CollectionAssert.AreEqual(new[] { $"release:{better}" }, ids.New.ToList());
+
+        Assert.IsEmpty((await fixer.ApplyAsync(MetadataKind.Music, Everything(fixer))).Problems);
+        Assert.AreEqual(better, IdIn(album));
+    }
+
+    [TestMethod]
+    public async Task After_a_reset_an_album_keeps_its_release_on_a_tie_and_one_picked_by_hand_is_kept()
+    {
+        const string other = "0f0f0f0f-1111-2222-3333-666666666666";
+        var (settings, album) = await MakeAlbum();
+        var had = Edition(ReleaseId, "Pier", "Gulls");
+        var first = Fixer(settings, new FakeMusicBrainz(had));
+        await first.ScanAsync(MetadataKind.Music);
+        await first.ApplyAsync(MetadataKind.Music, Everything(first));
+
+        var fixer = Fixer(settings, new FakeMusicBrainz(Edition(other, "Pier", "Gulls"), had));
+        fixer.ResetMusicHistory();
+        await fixer.ScanAsync(MetadataKind.Music);
+
+        Assert.IsEmpty(fixer.State(MetadataKind.Music).Reviews, "Another edition that fits just as well doesn't swap its ids.");
+
+        // Picked by hand although it fits worse: later checks go by it.
+        var bigger = Edition(other, "Pier", "Gulls", "Night Pier", "Lantern Bay");
+        fixer = Fixer(settings, new FakeMusicBrainz(had, bigger));
+        await fixer.RecheckAsync(MetadataKind.Music, album, other);
+        Assert.IsEmpty((await fixer.ApplyAsync(MetadataKind.Music, Everything(fixer))).Problems);
+        await fixer.ScanAsync(MetadataKind.Music);
+
+        Assert.AreEqual(other, IdIn(album));
+        Assert.IsEmpty(fixer.State(MetadataKind.Music).Reviews);
+    }
+
+    [TestMethod]
+    public async Task A_reset_offers_what_was_declined_and_only_unlocks_albums_when_asked()
+    {
+        var (settings, album) = await MakeAlbum();
+        var fixer = Fixer(settings, new FakeMusicBrainz(Edition(ReleaseId, "Pier", "Gulls")));
+        await fixer.ScanAsync(MetadataKind.Music);
+
+        var review = fixer.State(MetadataKind.Music).Reviews.Single();
+        await fixer.ApplyAsync(MetadataKind.Music, [new MetadataApply(review, [MetadataFields.AlbumArtist])]);
+        await fixer.ScanAsync(MetadataKind.Music);
+        Assert.IsEmpty(fixer.State(MetadataKind.Music).Reviews, "The rest was left unticked.");
+
+        fixer.Lock(MetadataKind.Movies, Path.Combine(Folder, "movies"));
+        fixer.Lock(MetadataKind.Music, album);
+        fixer.ResetMusicHistory();
+        await fixer.ScanAsync(MetadataKind.Music);
+        Assert.IsEmpty(fixer.State(MetadataKind.Music).Reviews, "Left as it is.");
+
+        fixer.ResetMusicHistory(unlock: true);
+        await fixer.ScanAsync(MetadataKind.Music);
+
+        Assert.IsTrue(fixer.State(MetadataKind.Music).Reviews.Single().Changes.Any(change => change.Field == MetadataFields.Ids));
+        Assert.HasCount(1, fixer.Locked(MetadataKind.Movies), "Only music is reset.");
+    }
 }
 
 [TestClass]

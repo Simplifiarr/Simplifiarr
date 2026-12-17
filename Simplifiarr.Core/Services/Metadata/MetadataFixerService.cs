@@ -90,6 +90,15 @@ public interface IMetadataFixerService
     void Forget(MetadataKind kind, string decisionId);
 
     /// <summary>
+    /// Starts the Music tab over: forgets every decision, answer and the
+    /// last check, so the next check offers everything again and looks each
+    /// album up as if it were new. Files, what can be undone and (unless
+    /// <paramref name="unlock"/>) the albums left as they are stay. False
+    /// while a check is running.
+    /// </summary>
+    bool ResetMusicHistory(bool unlock = false);
+
+    /// <summary>
     /// Says whether an album's track, lined up with the release by its
     /// number only, is the release's track there; the album is then
     /// looked at again with that answer.
@@ -201,6 +210,7 @@ public partial class MetadataFixerService : IMetadataFixerService
     private readonly SemaphoreSlim _storeLock = new(1, 1);
     private readonly object _undoSync = new();
     private readonly MetadataDecisions _decisions;
+    private readonly MusicFreshStart _freshStart;
 
     // Read from disk once, then kept: the page asks for it on every update.
     private List<MetadataUndo>? _undos;
@@ -240,6 +250,7 @@ public partial class MetadataFixerService : IMetadataFixerService
         _undoFolder = Path.Combine(folder, "metadata-undo");
         _resultsFolder = folder;
         _decisions = new MetadataDecisions(folder);
+        _freshStart = new MusicFreshStart(folder);
 
         LoadResults();
     }
@@ -953,6 +964,12 @@ public partial class MetadataFixerService : IMetadataFixerService
 
     public async Task<MetadataReview> RecheckAsync(MetadataKind kind, string itemId, string? chosenId, bool edited = false)
     {
+        // Matched or edited by hand: that's what it goes by from now on.
+        if (kind == MetadataKind.Music && (edited || chosenId is not null))
+        {
+            _freshStart.Settle(itemId);
+        }
+
         try
         {
             var review = await RecheckOneAsync(kind, itemId, chosenId);
@@ -1290,6 +1307,11 @@ public partial class MetadataFixerService : IMetadataFixerService
             if (itemProblems.Count == 0)
             {
                 fixedCount++;
+
+                if (kind == MetadataKind.Music)
+                {
+                    _freshStart.Settle(review.Item.Path);
+                }
 
                 // Remembered: offered again, it didn't stick. What was left
                 // unticked was said no to.
@@ -1712,6 +1734,53 @@ public partial class MetadataFixerService : IMetadataFixerService
         {
             Changed?.Invoke();
         }
+    }
+
+    public bool ResetMusicHistory(bool unlock = false)
+    {
+        var state = State(MetadataKind.Music);
+
+        lock (state)
+        {
+            if (state.Running)
+            {
+                return false;
+            }
+
+            StopMusicCatchUp();
+
+            state.Reviews = [];
+            state.FinishedUtc = null;
+            state.Error = null;
+            state.CatchUpNote = null;
+            state.Complete = 0;
+            state.Seeding = 0;
+            state.Decided = 0;
+        }
+
+        var forgotten = _decisions.ForgetAll(MetadataKind.Music);
+        _trackAnswers.Clear();
+        _freshStart.Begin();
+
+        if (unlock)
+        {
+            var all = LoadLocked();
+
+            if (all.Remove(MetadataKind.Music.ToString()))
+            {
+                JsonFileStore.Save(_lockedFile, all, indented: true);
+            }
+        }
+
+        lock (_resultsSync)
+        {
+            FileRemoval.Delete(ResultsFile(MetadataKind.Music));
+        }
+
+        AppLog.Info($"Music metadata history reset: {forgotten:N0} decision(s) forgotten.");
+        Changed?.Invoke();
+
+        return true;
     }
 
     /// <summary>The reviews still worth offering; the rest are counted as decided.</summary>
