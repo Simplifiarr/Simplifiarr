@@ -157,6 +157,12 @@ public sealed class MusicTagTarget
                         Take(unlock.Tags, tags, parts);
                         unlock.Parts |= parts;
                     }
+                    else if (_jellyfin is not null)
+                    {
+                        // Nothing was sent for it, but Jellyfin may still have it (or
+                        // its album) locked from before: only unlocked, if so.
+                        entries[path + "\0unlock"] = new Entry { Pending = true };
+                    }
                 }
             });
 
@@ -230,24 +236,34 @@ public sealed class MusicTagTarget
     /// <summary>
     /// Files that were moved keep what was sent for them. Sent again, as
     /// Jellyfin sees a moved file as a new track once it has scanned it.
+    /// A moved track with nothing sent for it follows its file: once
+    /// Jellyfin has it, it and its album are unlocked if they were locked,
+    /// or Jellyfin shows it by its file name.
     /// </summary>
     public void Moved(IEnumerable<(string From, string To)> moves)
     {
-        var list = moves.ToList();
+        var list = moves.Where(move => MusicFormats.IsAudio(Path.GetExtension(move.To))).ToList();
 
-        if (list.Count == 0 || !File.Exists(_file))
+        if (list.Count == 0)
         {
             return;
         }
 
-        var entries = Load();
-
-        if (!list.Any(move => entries.ContainsKey(move.From) || entries.ContainsKey(move.From + "\0unlock")))
+        Change(entries =>
         {
-            return;
-        }
+            Follow(entries, list);
 
-        Change(entries => Follow(entries, list));
+            if (_jellyfin is not null)
+            {
+                foreach (var (_, to) in list)
+                {
+                    if (!entries.ContainsKey(to))
+                    {
+                        entries.TryAdd(to + "\0unlock", new Entry { Pending = true });
+                    }
+                }
+            }
+        });
     }
 
     private static int Follow(Dictionary<string, Entry> entries, IEnumerable<(string From, string To)> moves)
@@ -384,10 +400,21 @@ public sealed class MusicTagTarget
         var albumsDone = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var tracksByAlbum = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
 
+        var gone = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var unlockedTracks = 0;
+        var sent = 0;
+
         foreach (var (key, entry) in pending)
         {
             var unlock = key.EndsWith("\0unlock", StringComparison.Ordinal);
             var path = unlock ? key[..^"\0unlock".Length] : key;
+
+            // Moved again or removed: there's nothing left to unlock.
+            if (unlock && !File.Exists(path))
+            {
+                gone.Add(key);
+                continue;
+            }
 
             var album = await AlbumOfAsync(path);
             var trackId = album is null ? null : (await TracksAsync(album.Value.Id, tracksByAlbum)).GetValueOrDefault(path);
@@ -404,9 +431,22 @@ public sealed class MusicTagTarget
                 continue;
             }
 
-            var updated = ForTrack(json, entry.Tags, entry.Parts);
+            if (unlock && entry.Parts == MusicTagParts.None)
+            {
+                // Only unlocked, and only if it is locked: nothing else changes.
+                if (IsLocked(json))
+                {
+                    await _jellyfin.UpdateItemAsync(trackId, Unlocked(json));
+                    unlockedTracks++;
+                }
+            }
+            else
+            {
+                var updated = ForTrack(json, entry.Tags, entry.Parts);
 
-            await _jellyfin.UpdateItemAsync(trackId, unlock ? Unlocked(updated) : updated);
+                await _jellyfin.UpdateItemAsync(trackId, unlock ? Unlocked(updated) : updated);
+                sent++;
+            }
 
             // The album's own name, artist, year, genres and ids: from its first track that changes them.
             if ((entry.Parts & AlbumParts) != MusicTagParts.None && albumsDone.Add(album!.Value.Id) &&
@@ -418,9 +458,14 @@ public sealed class MusicTagTarget
             done.Add(key);
         }
 
+        if (done.Count == 0 && gone.Count == 0)
+        {
+            return problems;
+        }
+
         Change(entries =>
         {
-            foreach (var key in done)
+            foreach (var key in done.Concat(gone))
             {
                 if (key.EndsWith("\0unlock", StringComparison.Ordinal))
                 {
@@ -433,28 +478,51 @@ public sealed class MusicTagTarget
             }
         });
 
-        // An album none of whose tracks has a fix any more follows its files again.
+        // An album none of whose tracks has a fix any more follows its files
+        // again: unlocked, and looked at again now. A locked album keeps
+        // Jellyfin from reading its tracks, even new ones, so they'd show by
+        // their file names.
         var entriesNow = Load();
+        var albumsLooked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var unlockedAlbums = 0;
 
         foreach (var key in done.Where(key => key.EndsWith("\0unlock", StringComparison.Ordinal)))
         {
             var path = key[..^"\0unlock".Length];
 
-            if (await AlbumOfAsync(path) is { } album &&
+            if (await AlbumOfAsync(path) is { } album && albumsLooked.Add(album.Id) &&
                 !entriesNow.Keys.Any(other => PathContainment.IsPathUnderRoot(other.Split('\0')[0], album.Path) && File.Exists(other.Split('\0')[0])) &&
-                await _jellyfin!.GetItemJsonAsync(album.Id) is { } albumJson)
+                await _jellyfin!.GetItemJsonAsync(album.Id) is { } albumJson && IsLocked(albumJson))
             {
                 await _jellyfin.UpdateItemAsync(album.Id, Unlocked(albumJson));
+                unlockedAlbums++;
+
+                try
+                {
+                    await _jellyfin.RefreshItemAsync(album.Id);
+                }
+                catch (Exception exception) when (exception is InvalidOperationException or HttpRequestException or TaskCanceledException)
+                {
+                    AppLog.Info($"Jellyfin wasn't asked to look at an unlocked album again ({exception.Message}); its next scan does.");
+                }
             }
         }
 
-        if (done.Count > 0)
+        if (sent > 0)
         {
-            AppLog.Info($"Music fixes: {done.Count} track(s) sent to Jellyfin.");
+            AppLog.Info($"Music fixes: {sent} track(s) sent to Jellyfin.");
+        }
+
+        if (unlockedTracks > 0 || unlockedAlbums > 0)
+        {
+            AppLog.Info($"Music: {unlockedTracks} track(s) and {unlockedAlbums} album(s) unlocked in Jellyfin, so it reads them from their files again.");
         }
 
         return problems;
     }
+
+    private static bool IsLocked(string itemJson) =>
+        JsonNode.Parse(itemJson)?["LockData"] is JsonValue value && value.TryGetValue<bool>(out var locked) && locked;
 
     private static bool Waiting(KeyValuePair<string, Entry> pair, bool unlocksOnly) =>
         pair.Value.Pending && (!unlocksOnly || pair.Key.EndsWith("\0unlock", StringComparison.Ordinal));

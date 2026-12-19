@@ -24,10 +24,19 @@ public class MusicTagTargetTests : TempFolderTest
 
         public int Posts { get; private set; }
 
+        public List<string> Refreshed { get; } = [];
+
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var path = request.RequestUri!.AbsolutePath;
             var query = request.RequestUri.Query;
+
+            if (request.Method == HttpMethod.Post && path.EndsWith("/Refresh", StringComparison.Ordinal))
+            {
+                Refreshed.Add(path.Split('/')[^2]);
+
+                return new HttpResponseMessage(HttpStatusCode.NoContent);
+            }
 
             string json =
                 request.Method == HttpMethod.Post
@@ -268,6 +277,81 @@ public class MusicTagTargetTests : TempFolderTest
         await target.WriteAsync([(track, Fixed(target.Read(track)), Parts)], SeedingCheck.From(null));
 
         Assert.AreEqual(0, jellyfin.Posts, "Jellyfin reads the file itself.");
+    }
+
+    [TestMethod]
+    public async Task A_track_moved_into_a_locked_album_gets_it_unlocked_once_Jellyfin_has_it()
+    {
+        var (target, jellyfin, settings, track) = Make();
+        settings.Settings.MusicTagsInFiles = true;
+        jellyfin.Items["album"]["LockData"] = true;
+
+        var moved = Path.Combine(Folder, "Low Tide", "Harbour Lights", "CD 01", "01 Pier.flac");
+        Directory.CreateDirectory(Path.GetDirectoryName(moved)!);
+        File.Move(track, moved);
+        target.Moved([(track, moved)]);
+
+        // Not scanned yet: it waits.
+        jellyfin.HasTrack = false;
+        await target.SendPendingAsync();
+        Assert.IsTrue(jellyfin.Items["album"]["LockData"]!.GetValue<bool>());
+
+        jellyfin.HasTrack = true;
+        jellyfin.Items["track"]["Path"] = moved;
+        await target.SendPendingAsync();
+
+        Assert.IsFalse(jellyfin.Items["album"]["LockData"]!.GetValue<bool>(), "A locked album keeps Jellyfin from reading the track: it would show by its file name.");
+        CollectionAssert.AreEqual(new[] { "album" }, jellyfin.Refreshed, "Looked at again now, not at some later scan.");
+
+        var posts = jellyfin.Posts;
+        await target.SendPendingAsync();
+        Assert.AreEqual(posts, jellyfin.Posts, "Done once.");
+    }
+
+    [TestMethod]
+    public async Task Writing_into_the_files_unlocks_a_track_and_album_left_locked_before()
+    {
+        if (FfprobeLocator.FindFfmpeg() is not { } ffmpeg)
+        {
+            Assert.Inconclusive("ffmpeg isn't installed here.");
+            return;
+        }
+
+        var (target, jellyfin, settings, track) = Make();
+
+        using (var make = System.Diagnostics.Process.Start(ffmpeg, ["-v", "error", "-y", "-f", "lavfi", "-i", "sine=duration=1", "-metadata", "title=pier", "-metadata", "artist=low tide", track]))
+        {
+            await make.WaitForExitAsync();
+        }
+
+        settings.Settings.MusicTagsInFiles = true;
+        jellyfin.Items["album"]["LockData"] = true;
+        jellyfin.Items["track"]["LockData"] = true;
+
+        Assert.IsEmpty(await target.WriteAsync([(track, Fixed(target.Read(track)), Parts)], SeedingCheck.From(null)));
+
+        Assert.AreEqual("Pier", MusicTagReader.Read(track).Title);
+        Assert.IsFalse(jellyfin.Items["track"]["LockData"]!.GetValue<bool>(), "Or Jellyfin never shows what's in the file.");
+        Assert.IsFalse(jellyfin.Items["album"]["LockData"]!.GetValue<bool>());
+        Assert.AreEqual("pier", jellyfin.Items["track"]["Name"]!.GetValue<string>(), "Only unlocked: Jellyfin reads the name from the file itself.");
+    }
+
+    [TestMethod]
+    public async Task A_moved_track_that_is_gone_again_is_forgotten()
+    {
+        var (target, jellyfin, settings, track) = Make();
+        settings.Settings.MusicTagsInFiles = true;
+
+        var moved = Path.Combine(Folder, "Low Tide", "Harbour Lights", "CD 01", "01 Pier.flac");
+        Directory.CreateDirectory(Path.GetDirectoryName(moved)!);
+        File.Move(track, moved);
+        target.Moved([(track, moved), (track + ".jpg", moved + ".jpg")]);
+        File.Delete(moved);
+
+        await target.SendPendingAsync();
+
+        Assert.AreEqual(0, jellyfin.Posts);
+        Assert.AreEqual("{}", File.ReadAllText(Path.Combine(Folder, MusicTagTarget.FileName)).Trim());
     }
 
     [TestMethod]

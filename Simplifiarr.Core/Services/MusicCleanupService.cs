@@ -631,6 +631,25 @@ public sealed class MusicCleanupService : IMusicCleanupService
         {
             AppLog.Warn($"Music: couldn't tell Jellyfin about {moves.Count:N0} moved file(s) ({exception.Message}); it sees them at its next library scan.");
         }
+
+        // Once Jellyfin has the moved tracks, a locked album of theirs is
+        // unlocked so it reads them, and fixes kept for them are sent again.
+        _ = SendPendingLaterAsync();
+    }
+
+    private async Task SendPendingLaterAsync()
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromMinutes(1));
+            await _tagTarget.SendPendingAsync();
+            await Task.Delay(TimeSpan.FromMinutes(4));
+            await _tagTarget.SendPendingAsync();
+        }
+        catch (Exception exception)
+        {
+            AppLog.Info($"Music fixes waiting for Jellyfin weren't sent: {exception.Message}");
+        }
     }
 
     private static readonly HashSet<string> PictureExtensions = new([".jpg", ".jpeg", ".png", ".webp", ".gif"], StringComparer.OrdinalIgnoreCase);
