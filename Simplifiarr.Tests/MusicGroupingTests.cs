@@ -28,6 +28,39 @@ public class MusicGroupingTests
     }
 
     [TestMethod]
+    public void A_guests_track_stays_with_its_album()
+    {
+        var byAlbum = new MusicDefinition().Groupings.Single(grouping => grouping.Name == "Album");
+
+        var pier = Track("Pier", "Low Tide", "Harbour Lights", 1);
+        var guest = Track("Gulls", "Low Tide feat. Ada Moss", "Harbour Lights", 2);
+        var tagged = Track("Night Shift", "Ada Moss", "Harbour Lights", 3);
+        tagged.AlbumArtist = "Low Tide";
+        var duo = Track("Lantern Bay", "Low Tide & Ada Moss", "Harbour Lights", 4);
+
+        Assert.AreEqual(byAlbum.Key(pier), byAlbum.Key(guest), "A guest doesn't split the album.");
+        Assert.AreEqual(byAlbum.Key(pier), byAlbum.Key(tagged), "The album artist tag says whose album it is.");
+        Assert.AreEqual("Harbour Lights · Low Tide & Ada Moss", byAlbum.Key(duo), "Without a tag, a duo's name is left whole.");
+    }
+
+    [TestMethod]
+    public void A_tracks_album_artist_is_read_from_its_tags()
+    {
+        var file = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.flac");
+
+        try
+        {
+            File.WriteAllBytes(file, MusicFileTests.Flac("TITLE=Gulls", "ARTIST=Low Tide feat. Ada Moss", "ALBUMARTIST=Low Tide", "ALBUM=Harbour Lights"));
+
+            Assert.AreEqual("Low Tide", new MusicDefinition().ReadMetadata(file).AlbumArtist);
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
+
+    [TestMethod]
     public void OrdersAGroupByAlbumThenTrack()
     {
         var ordered = MediaTypeDefinition.InGroupOrder(

@@ -29,6 +29,9 @@ public class MediaFileMetadata
     /// </summary>
     public string? Album { get; set; }
 
+    /// <summary>The album's own artist (music only), when the file has one.</summary>
+    public string? AlbumArtist { get; set; }
+
     /// <summary>
     /// Track number for music; issue number for comics (which can be
     /// fractional, e.g. an annual numbered 0.5).
@@ -63,6 +66,9 @@ public class MediaPromotionCandidate
     public string? Narrator { get; set; }
 
     public string? Album { get; set; }
+
+    /// <summary>The album's own artist (music only), when the file has one.</summary>
+    public string? AlbumArtist { get; set; }
 
     public double? TrackNumber { get; set; }
 

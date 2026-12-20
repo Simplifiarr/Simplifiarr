@@ -512,9 +512,24 @@ public sealed class MusicDefinition : MediaTypeDefinition
 
     public override IReadOnlyList<MediaTypeGrouping> Groupings { get; } =
     [
-        new("Artist", candidate => OrUnknown(candidate.Author)),
-        new("Album", candidate => $"{OrUnknown(candidate.Album)} · {OrUnknown(candidate.Author)}")
+        new("Artist", candidate => OrUnknown(AlbumArtistOf(candidate))),
+        new("Album", candidate => $"{OrUnknown(candidate.Album)} · {OrUnknown(AlbumArtistOf(candidate))}")
     ];
+
+    /// <summary>
+    /// Whose album a track is: its album artist, or else its own artist
+    /// without its guests ("Low Tide feat. Ada Moss" is Low Tide's), so a
+    /// guest's track isn't grouped apart from the rest of the album.
+    /// </summary>
+    public static string? AlbumArtistOf(MediaPromotionCandidate candidate) =>
+        !string.IsNullOrWhiteSpace(candidate.AlbumArtist)
+            ? candidate.AlbumArtist
+            : candidate.Author is { } artist
+                ? Guests.Split(artist, 2)[0].Trim() is { Length: > 0 } lead ? lead : artist
+                : null;
+
+    private static readonly Regex Guests =
+        new(@"\s*[\(\[]?\b(?:feat|ft|featuring)\b\.?\s", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     public override MediaFileMetadata ReadMetadata(string filePath)
     {
@@ -534,6 +549,7 @@ public sealed class MusicDefinition : MediaTypeDefinition
                 Title = embedded.Title,
                 Author = embedded.Artist,
                 Album = embedded.Album,
+                AlbumArtist = embedded.AlbumArtist,
                 TrackNumber = embedded.TrackNumber,
                 FromEmbeddedTags = embedded.Source == MusicMetadataSource.Embedded
             };

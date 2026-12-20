@@ -395,6 +395,7 @@ public class MediaPromotionService
             Author = metadata.Author,
             Narrator = metadata.Narrator,
             Album = metadata.Album,
+            AlbumArtist = metadata.AlbumArtist,
             TrackNumber = metadata.TrackNumber,
             Year = metadata.Year,
             Format = format,

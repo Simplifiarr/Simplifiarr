@@ -70,6 +70,7 @@ public static class Id3v2MetadataReader
         frames.TryGetValue("TPE1", out var artist);
         frames.TryGetValue("TALB", out var album);
         frames.TryGetValue("TRCK", out var trackRaw);
+        frames.TryGetValue("TPE2", out var albumArtist);
 
         return new MusicMetadata
         {
@@ -82,6 +83,10 @@ public static class Id3v2MetadataReader
                 string.IsNullOrWhiteSpace(album)
                     ? null
                     : album.Trim(),
+            AlbumArtist =
+                string.IsNullOrWhiteSpace(albumArtist)
+                    ? null
+                    : albumArtist.Trim(),
             TrackNumber = ParseTrackNumber(trackRaw),
             Source = MusicMetadataSource.Embedded
         };

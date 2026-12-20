@@ -34,6 +34,11 @@ public static class FlacMetadataReader
         comments.TryGetValue("ALBUM", out var album);
         comments.TryGetValue("TRACKNUMBER", out var trackRaw);
 
+        if (!comments.TryGetValue("ALBUMARTIST", out var albumArtist))
+        {
+            comments.TryGetValue("ALBUM ARTIST", out albumArtist);
+        }
+
         return new MusicMetadata
         {
             Title = title.Trim(),
@@ -45,6 +50,10 @@ public static class FlacMetadataReader
                 string.IsNullOrWhiteSpace(album)
                     ? null
                     : album.Trim(),
+            AlbumArtist =
+                string.IsNullOrWhiteSpace(albumArtist)
+                    ? null
+                    : albumArtist.Trim(),
             TrackNumber = ParseTrackNumber(trackRaw),
             Source = MusicMetadataSource.Embedded
         };

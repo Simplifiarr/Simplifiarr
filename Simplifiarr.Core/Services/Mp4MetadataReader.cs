@@ -94,6 +94,9 @@ public static class Mp4MetadataReader
         var trackNumber =
             ReadTrackNumber(bytes!, ilst.Value.Start, ilst.Value.End);
 
+        var albumArtist =
+            ReadTagText(bytes!, ilst.Value.Start, ilst.Value.End, "aART");
+
         return new MusicMetadata
         {
             Title = title.Trim(),
@@ -105,6 +108,10 @@ public static class Mp4MetadataReader
                 string.IsNullOrWhiteSpace(album)
                     ? null
                     : album.Trim(),
+            AlbumArtist =
+                string.IsNullOrWhiteSpace(albumArtist)
+                    ? null
+                    : albumArtist.Trim(),
             TrackNumber = trackNumber,
             Source = MusicMetadataSource.Embedded
         };
