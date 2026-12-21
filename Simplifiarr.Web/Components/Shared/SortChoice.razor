@@ -1,0 +1,30 @@
+@using Simplifiarr.Core.Models
+
+@* The order a cover list is shown in: by artist or author, or one grid by name, date added or year. *@
+
+<label class="visually-hidden" for="@_id">Sort by</label>
+<select id="@_id" class="form-select form-select-sm w-auto" value="@(Value?.ToString() ?? "")" @onchange="ChangedAsync">
+    <option value="">By @(Kind == CoverKind.Album ? "artist" : "author")</option>
+    @foreach (var (sort, label) in PictureSorts.All)
+    {
+        <option value="@sort">@label</option>
+    }
+</select>
+
+@code
+{
+    private readonly string _id = $"sort-{Guid.NewGuid():N}";
+
+    [Parameter]
+    public CoverKind Kind { get; set; }
+
+    /// <summary>Null for by artist or author.</summary>
+    [Parameter]
+    public PictureSort? Value { get; set; }
+
+    [Parameter]
+    public EventCallback<PictureSort?> ValueChanged { get; set; }
+
+    private Task ChangedAsync(ChangeEventArgs change) =>
+        ValueChanged.InvokeAsync(Enum.TryParse<PictureSort>(change.Value as string, out var sort) ? sort : null);
+}

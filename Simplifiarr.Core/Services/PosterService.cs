@@ -53,15 +53,18 @@ public class PosterService : IPosterService
     private readonly HttpClient _httpClient;
     private readonly IJellyfinClient _jellyfin;
     private readonly ISettingsService _settings;
+    private readonly IPictureChanges? _changes;
 
     public PosterService(
         HttpClient httpClient,
         IJellyfinClient jellyfin,
-        ISettingsService settings)
+        ISettingsService settings,
+        IPictureChanges? changes = null)
     {
         _httpClient = httpClient;
         _jellyfin = jellyfin;
         _settings = settings;
+        _changes = changes;
     }
 
     public async Task<PosterOptions> GetOptionsAsync(
@@ -203,6 +206,7 @@ public class PosterService : IPosterService
                 await _jellyfin.GetPosterAsync(itemId, imageType: pictureType);
 
             await _jellyfin.SetPosterAsync(itemId, image, contentType, pictureType);
+            _changes?.Mark(itemId);
 
             return new PictureChange(itemId, pictureType, previous, false, 0);
         }
@@ -214,6 +218,7 @@ public class PosterService : IPosterService
         if (backdrop == BackdropChoice.Add || count == 0)
         {
             await _jellyfin.SetPosterAsync(itemId, image, contentType, pictureType);
+            _changes?.Mark(itemId);
 
             return new PictureChange(itemId, pictureType, null, true, count + 1);
         }
@@ -224,6 +229,7 @@ public class PosterService : IPosterService
             await _jellyfin.GetPosterAsync(itemId, imageType: pictureType);
 
         await _jellyfin.SetPosterAsync(itemId, image, contentType, pictureType);
+        _changes?.Mark(itemId);
         await _jellyfin.SwapImagesAsync(itemId, pictureType, count, 0);
         await _jellyfin.DeleteImageAsync(itemId, pictureType, count);
 
@@ -258,6 +264,10 @@ public class PosterService : IPosterService
         {
             await _jellyfin.DeleteImageAsync(change.ItemId, change.PictureType);
         }
+
+        // What was there is back. (Another picture of it changed earlier
+        // stays changed: only this one's undo is known.)
+        _changes?.Unmark(change.ItemId);
     }
 
     /// <summary>

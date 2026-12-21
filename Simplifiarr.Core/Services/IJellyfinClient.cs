@@ -197,13 +197,15 @@ public interface IJellyfinClient
 
     /// <summary>
     /// One page of Jellyfin's films ("Movie"), shows ("Series") or
-    /// collections ("BoxSet"), by name, optionally narrowed by a search.
+    /// collections ("BoxSet"), by name or in another order, optionally
+    /// narrowed by a search.
     /// </summary>
     Task<JellyfinPosterPage> FindPosterItemsAsync(
         string itemType,
         string? search,
         int start,
-        int limit);
+        int limit,
+        Models.PictureSort sort = Models.PictureSort.NameAscending);
 
     /// <summary>Null when Jellyfin has no such item.</summary>
     Task<JellyfinPosterItem?> GetPosterItemAsync(

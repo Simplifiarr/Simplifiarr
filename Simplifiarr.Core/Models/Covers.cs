@@ -55,6 +55,9 @@ public sealed record CoverItem(
 
     /// <summary>Jellyfin's tag for the cover it shows now; empty when there is none.</summary>
     public string CoverTag { get; init; } = string.Empty;
+
+    /// <summary>When Jellyfin added it, if it says.</summary>
+    public DateTime? Added { get; init; }
 }
 
 /// <summary>One cover that could be used.</summary>

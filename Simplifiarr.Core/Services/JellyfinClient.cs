@@ -423,11 +423,14 @@ public class JellyfinClient : IJellyfinClient
         string itemType,
         string? search,
         int start,
-        int limit)
+        int limit,
+        Models.PictureSort sort = Models.PictureSort.NameAscending)
     {
+        var (sortBy, sortOrder) = Models.PictureSorts.ForJellyfin(sort);
+
         var query =
             $"/Items?Recursive=true&IncludeItemTypes={Uri.EscapeDataString(itemType)}" +
-            "&CollapseBoxSetItems=false&SortBy=SortName&SortOrder=Ascending" +
+            $"&CollapseBoxSetItems=false&SortBy={sortBy}&SortOrder={sortOrder}" +
             $"&StartIndex={start}&Limit={limit}{PosterFields}";
 
         if (!string.IsNullOrWhiteSpace(search))
@@ -649,7 +652,7 @@ public class JellyfinClient : IJellyfinClient
             {
                 Models.CoverKind.Artist => "/Artists/AlbumArtists?Fields=Path,ProviderIds",
                 Models.CoverKind.Author => "/Persons?personTypes=Author&Fields=ProviderIds",
-                _ => $"/Items?Recursive=true&IncludeItemTypes={type}&Fields=Path,ProviderIds,People,ProductionYear"
+                _ => $"/Items?Recursive=true&IncludeItemTypes={type}&Fields=Path,ProviderIds,People,ProductionYear,DateCreated"
             };
 
         var items = new List<Models.CoverItem>();
@@ -1128,7 +1131,8 @@ public class JellyfinClient : IJellyfinClient
             MusicBrainzRelease = ProviderId(providerIds, "MusicBrainzAlbum"),
             Isbn = isbn,
             Asin = kind == Models.CoverKind.Audiobook ? asin : string.Empty,
-            CoverTag = coverTag
+            CoverTag = coverTag,
+            Added = Date(element, "DateCreated")
         };
     }
 

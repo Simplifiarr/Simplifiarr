@@ -102,6 +102,7 @@ public sealed partial class CoverService : ICoverService
     private readonly IJellyfinClient _jellyfin;
     private readonly IHistoryService _history;
     private readonly Func<Task<string>>? _hardcoverToken;
+    private readonly IPictureChanges? _changes;
     private readonly string _skippedPath;
     private readonly object _sync = new();
 
@@ -115,9 +116,11 @@ public sealed partial class CoverService : ICoverService
         IJellyfinClient jellyfin,
         IHistoryService history,
         string userAgent,
-        Func<Task<string>>? hardcoverToken = null)
+        Func<Task<string>>? hardcoverToken = null,
+        IPictureChanges? changes = null)
     {
         _hardcoverToken = hardcoverToken;
+        _changes = changes;
 
         _web = web;
         _web.Timeout = TimeSpan.FromSeconds(30);
@@ -1616,6 +1619,7 @@ public sealed partial class CoverService : ICoverService
             if (result.Done)
             {
                 _found.TryRemove(item.Id, out _);
+                _changes?.Mark(item.Id);
             }
 
             await _history.AddRecordAsync(new HistoryRecord

@@ -7,6 +7,8 @@
 @using Simplifiarr.Core.Services
 
 @inject ICoverService CoverService
+@inject IPictureChanges Changes
+@inject IHistoryService History
 @inject ISettingsService SettingsService
 @inject NavigationManager Navigation
 
@@ -319,6 +321,14 @@ else
                     <span>(@Creators().Count(NeedsPhoto))</span>
                 }
             </button>
+            <button type="button"
+                    class="btn btn-sm @(_view == View.Every ? "btn-primary" : "btn-secondary")"
+                    aria-pressed="@(_view == View.Every)"
+                    disabled="@_isAdding"
+                    @onclick="() => SetView(View.Every)">
+                <i class="bi bi-grid-3x3-gap" aria-hidden="true"></i>
+                Every @KindLabel(_kind, plural: false)
+            </button>
         </div>
 
         @if (_view is View.ByCreator or View.MissingPhoto)
@@ -423,6 +433,126 @@ else
                 </div>
             }
         }
+        else if (_view == View.Every)
+        {
+            @if (!_all.TryGetValue(_kind, out var everything))
+            {
+                <p class="cell-note" role="status">Asking Jellyfin...</p>
+            }
+            else
+            {
+                var matching =
+                    everything
+                        .Where(item => _everyShow switch
+                        {
+                            PictureShow.Missing => !item.HasCover,
+                            PictureShow.Unchanged => _coverPlaces is not null && !PictureChanges.Changed(Changes, item, _coverPlaces),
+                            _ => true
+                        })
+                        .Where(item => string.IsNullOrWhiteSpace(_filter) ||
+                                       item.Name.Contains(_filter.Trim(), StringComparison.CurrentCultureIgnoreCase) ||
+                                       item.Creator.Contains(_filter.Trim(), StringComparison.CurrentCultureIgnoreCase))
+                        .ToList();
+                var ordered = Sorted(matching);
+                var page = ordered.Take(_everyShown).ToList();
+
+                <div class="toolbar">
+                    <div class="toolbar-summary">
+                        <strong>@ordered.Count</strong> @KindLabel(_kind, plural: ordered.Count != 1)@(_everyShow switch
+                        {
+                            PictureShow.Missing => " without a cover",
+                            PictureShow.Unchanged => " not changed by Simplifiarr",
+                            _ => ""
+                        })
+                    </div>
+
+                    <div class="toolbar-actions">
+                        <label class="visually-hidden" for="covers-every-show">Show</label>
+                        <select id="covers-every-show" class="form-select form-select-sm w-auto"
+                                @bind="_everyShow" @bind:after="ShowChangedAsync">
+                            <option value="@PictureShow.Everything">Everything</option>
+                            <option value="@PictureShow.Missing">No cover</option>
+                            <option value="@PictureShow.Unchanged">Not changed by Simplifiarr</option>
+                        </select>
+
+                        <SortChoice Kind="_kind" @bind-Value="_coverSort" @bind-Value:after="() => _everyShown = PageSize" />
+
+                        <label class="visually-hidden" for="covers-every-filter">Filter by name or @CreatorWord(_kind)</label>
+                        <input id="covers-every-filter"
+                               type="search"
+                               class="form-control form-control-sm w-14rem"
+                               placeholder="@($"Filter by name or {CreatorWord(_kind)}")"
+                               @bind="_filter"
+                               @bind:event="oninput" />
+                    </div>
+                </div>
+
+                @if (_everyShow == PictureShow.Unchanged && _coverPlaces is null)
+                {
+                    <p class="cell-note" role="status">Reading the history...</p>
+                }
+                else if (ordered.Count == 0)
+                {
+                    <EmptyState Icon="funnel" Text="Nothing here matches." />
+                }
+
+                @foreach (var group in page.GroupBy(item => _coverSort is null ? GroupName(item) : string.Empty))
+                {
+                    @if (group.Key.Length > 0)
+                    {
+                        <h2 class="cover-group-heading">
+                            @group.Key
+                            <span class="cell-note">@group.Count()</span>
+                        </h2>
+                    }
+
+                    <div class="poster-grid cover-grid @(_kind == CoverKind.Book ? null : "shape-square")">
+                        @foreach (var item in group)
+                        {
+                            var result = _results.GetValueOrDefault(item.Id);
+
+                            <div class="cover-card" @key="item.Id">
+                                <button type="button" class="poster-card" title="Change the cover" disabled="@_isAdding" @onclick="() => OpenAsync(item, fresh: true)">
+                                    @if (item.HasCover)
+                                    {
+                                        <img loading="lazy" alt="" src="@Picture(item)" />
+                                    }
+                                    else
+                                    {
+                                        <span class="poster-missing"><i class="bi bi-image" aria-hidden="true"></i> No cover</span>
+                                    }
+                                </button>
+
+                                <span class="poster-card-title">@item.Name</span>
+
+                                <span class="cell-note">
+                                    @(_coverSort is null || item.Creator.Length == 0 ? null : item.Creator)
+                                    @if (item.Year is { } year)
+                                    {
+                                        @((_coverSort is null || item.Creator.Length == 0 ? "" : " · ") + year.ToString(System.Globalization.CultureInfo.InvariantCulture))
+                                    }
+                                </span>
+
+                                @if (result is not null)
+                                {
+                                    <span class="cell-note @(result.Done ? null : "text-warning")">
+                                        <i class="bi bi-@(result.Done ? "check-circle" : "exclamation-triangle")" aria-hidden="true"></i>
+                                        @result.Message
+                                    </span>
+                                }
+                            </div>
+                        }
+                    </div>
+                }
+
+                @if (ordered.Count > page.Count)
+                {
+                    <button type="button" class="btn btn-secondary mt-3" @onclick="() => _everyShown += PageSize">
+                        Show more (@(ordered.Count - page.Count) left)
+                    </button>
+                }
+            }
+        }
         else
         {
             @if (_confirming)
@@ -502,6 +632,8 @@ else
                             }
                         </select>
 
+                        <SortChoice Kind="_kind" @bind-Value="_coverSort" />
+
                         <label class="visually-hidden" for="covers-filter">Filter by name or @CreatorWord(_kind)</label>
                         <input id="covers-filter"
                                type="search"
@@ -517,12 +649,15 @@ else
                     <EmptyState Icon="funnel" Text="Nothing here matches." />
                 }
 
-                @foreach (var group in shown.GroupBy(item => GroupName(item)))
+                @foreach (var group in Sorted(shown).GroupBy(item => _coverSort is null ? GroupName(item) : string.Empty))
                 {
-                    <h2 class="cover-group-heading">
-                        @group.Key
-                        <span class="cell-note">@group.Count()</span>
-                    </h2>
+                    @if (group.Key.Length > 0)
+                    {
+                        <h2 class="cover-group-heading">
+                            @group.Key
+                            <span class="cell-note">@group.Count()</span>
+                        </h2>
+                    }
 
                     <div class="poster-grid cover-grid @(_kind == CoverKind.Book ? null : "shape-square")">
                     @foreach (var item in group)
@@ -664,7 +799,34 @@ else
         Missing,
 
         /// <summary>Artists or authors Jellyfin lists with no photo of their own.</summary>
-        MissingPhoto
+        MissingPhoto,
+
+        /// <summary>Every title on the tab, in one grid.</summary>
+        Every
+    }
+
+    private const int PageSize = 60;
+
+    /// <summary>Null keeps titles by artist or author; otherwise one grid in this order.</summary>
+    private PictureSort? _coverSort;
+
+    private PictureShow _everyShow = PictureShow.Everything;
+    private int _everyShown = PageSize;
+
+    /// <summary>Where the history says covers went, read when "Not changed" is first chosen.</summary>
+    private HashSet<string>? _coverPlaces;
+
+    private List<CoverItem> Sorted(List<CoverItem> items) =>
+        _coverSort is { } sort ? PictureSorts.Order(items, sort) : InOrder(items);
+
+    private async Task ShowChangedAsync()
+    {
+        _everyShown = PageSize;
+
+        if (_everyShow == PictureShow.Unchanged && _coverPlaces is null)
+        {
+            _coverPlaces = PictureChanges.CoverPlaces(await History.GetHistoryAsync());
+        }
     }
 
     private View _view = View.ByCreator;
@@ -856,6 +1018,7 @@ else
         _summary = null;
         _show = Show.All;
         _filter = string.Empty;
+        _everyShown = PageSize;
 
         Navigation.NavigateTo($"covers/{key}", replace: true);
 
@@ -877,6 +1040,7 @@ else
         _view = view;
         _filter = string.Empty;
         _show = Show.All;
+        _everyShown = PageSize;
         _confirming = false;
         _summary = null;
 

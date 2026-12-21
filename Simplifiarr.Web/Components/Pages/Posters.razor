@@ -6,6 +6,7 @@
 
 @inject IJellyfinClient Jellyfin
 @inject IPosterService PosterService
+@inject IPictureChanges PictureChanges
 @inject ISettingsService SettingsService
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
@@ -92,12 +93,29 @@
                     <i class="bi bi-search" aria-hidden="true"></i>
                     Search
                 </button>
+
+                <label class="visually-hidden" for="posters-show">Show</label>
+                <select id="posters-show" class="form-select w-auto" disabled="@_isLoadingItems"
+                        @bind="_show" @bind:after="() => LoadItemsAsync(reset: true)">
+                    <option value="@PictureShow.Everything">Everything</option>
+                    <option value="@PictureShow.Missing">Missing pictures</option>
+                    <option value="@PictureShow.Unchanged">Not changed by Simplifiarr</option>
+                </select>
+
+                <label class="visually-hidden" for="posters-sort">Sort by</label>
+                <select id="posters-sort" class="form-select w-auto" disabled="@_isLoadingItems"
+                        @bind="_sort" @bind:after="() => LoadItemsAsync(reset: true)">
+                    @foreach (var (sort, label) in PictureSorts.All)
+                    {
+                        <option value="@sort">@label</option>
+                    }
+                </select>
             </div>
 
             <div class="toolbar-summary">
                 @if (!_isLoadingItems)
                 {
-                    <text><strong>@_total</strong> @KindLabel(_kind).ToLowerInvariant()</text>
+                    <text><strong>@_total</strong> @KindLabel(_kind).ToLowerInvariant()@ShowWords</text>
                 }
             </div>
         </form>
@@ -112,7 +130,11 @@
         }
         else if (_items.Count == 0)
         {
-            <EmptyState Icon="image" Text="@(string.IsNullOrWhiteSpace(_search) ? "Jellyfin has nothing of this kind." : "Nothing matches that search.")" />
+            <EmptyState Icon="image"
+                        Text="@(!string.IsNullOrWhiteSpace(_search) ? "Nothing matches that search."
+                                : _show == PictureShow.Missing ? "Nothing of this kind is missing a picture."
+                                : _show == PictureShow.Unchanged ? "Simplifiarr has changed every one of these."
+                                : "Jellyfin has nothing of this kind.")" />
         }
         else
         {
@@ -534,6 +556,15 @@ else
     private string _search = string.Empty;
     private List<JellyfinPosterItem> _items = [];
     private int _total;
+    private PictureSort _sort = PictureSort.NameAscending;
+    private PictureShow _show = PictureShow.Everything;
+
+    /// <summary>
+    /// Everything that passes the Show filter, in order, when one is on:
+    /// Jellyfin can't filter by what Simplifiarr knows, so the whole kind
+    /// is read and the list shows it a page at a time.
+    /// </summary>
+    private List<JellyfinPosterItem>? _matching;
     private bool _isLoadingItems;
     private string? _error;
 
@@ -669,6 +700,41 @@ else
                     .ToList());
     }
 
+    /// <summary>Every item of this kind that passes the Show filter, in the chosen order.</summary>
+    private async Task<List<JellyfinPosterItem>> MatchingAsync()
+    {
+        const int Batch = 500;
+        var matching = new List<JellyfinPosterItem>();
+
+        for (var start = 0; ; start += Batch)
+        {
+            var page = await Jellyfin.FindPosterItemsAsync(_kind, _search, start, Batch, _sort);
+
+            matching.AddRange(page.Items.Where(Passes));
+
+            if (page.Items.Count < Batch || start + Batch >= page.Total)
+            {
+                return matching;
+            }
+        }
+    }
+
+    private bool Passes(JellyfinPosterItem item) =>
+        _show switch
+        {
+            PictureShow.Missing => !item.HasPoster || Gaps(item).Count > 0,
+            PictureShow.Unchanged => !PictureChanges.Has(item.Id),
+            _ => true
+        };
+
+    private string ShowWords =>
+        _show switch
+        {
+            PictureShow.Missing => " missing a picture",
+            PictureShow.Unchanged => " not changed by Simplifiarr",
+            _ => string.Empty
+        };
+
     /// <summary>The chosen pictures this item doesn't have (the poster is shown already).</summary>
     private List<PictureType> Gaps(JellyfinPosterItem item) =>
         PictureTypes.For(item.Type, _chosen)
@@ -708,11 +774,26 @@ else
 
         try
         {
-            var page =
-                await Jellyfin.FindPosterItemsAsync(_kind, _search, _items.Count, limit);
+            if (_show == PictureShow.Everything)
+            {
+                _matching = null;
 
-            _items = [.. _items, .. page.Items];
-            _total = page.Total;
+                var page =
+                    await Jellyfin.FindPosterItemsAsync(_kind, _search, _items.Count, limit, _sort);
+
+                _items = [.. _items, .. page.Items];
+                _total = page.Total;
+            }
+            else
+            {
+                if (reset || _matching is null)
+                {
+                    _matching = await MatchingAsync();
+                }
+
+                _items = [.. _items, .. _matching.Skip(_items.Count).Take(limit)];
+                _total = _matching.Count;
+            }
         }
         catch (InvalidOperationException exception)
         {
@@ -1008,10 +1089,11 @@ else
                 await LoadItemsAsync(reset: false, _total - _items.Count);
             }
 
-            // The list was narrowed by a search this title isn't in.
-            if (!Listed() && !string.IsNullOrWhiteSpace(_search))
+            // The list was narrowed by a search or a Show filter this title isn't in.
+            if (!Listed() && (!string.IsNullOrWhiteSpace(_search) || _show != PictureShow.Everything))
             {
                 _search = string.Empty;
+                _show = PictureShow.Everything;
 
                 await LoadItemsAsync(reset: true);
 

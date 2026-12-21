@@ -39,6 +39,7 @@ builder.Services.AddHttpClient<ISonarrClient, SonarrClient>();
 builder.Services.AddHttpClient<IProwlarrClient, ProwlarrClient>()
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddHttpClient<IJellyfinClient, JellyfinClient>();
+builder.Services.AddSingleton<IPictureChanges>(_ => new PictureChanges());
 builder.Services.AddHttpClient<IPosterService, PosterService>();
 
 builder.Services.AddSingleton<IFileScannerService, FileScannerService>();
@@ -160,7 +161,8 @@ builder.Services.AddSingleton<ICoverService>(services =>
         services.GetRequiredService<IJellyfinClient>(),
         services.GetRequiredService<IHistoryService>(),
         $"Simplifiarr/{services.GetRequiredService<IUpdateService>().CurrentVersion} ( https://github.com/{UpdateService.Repository} )",
-        async () => (await services.GetRequiredService<ISettingsService>().GetSettingsAsync()).HardcoverApiToken));
+        async () => (await services.GetRequiredService<ISettingsService>().GetSettingsAsync()).HardcoverApiToken,
+        services.GetRequiredService<IPictureChanges>()));
 
 builder.Services.AddSingleton<IMusicEditorService>(services =>
     new MusicEditorService(
