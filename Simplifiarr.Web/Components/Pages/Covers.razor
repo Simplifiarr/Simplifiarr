@@ -11,6 +11,7 @@
 @inject IHistoryService History
 @inject ISettingsService SettingsService
 @inject NavigationManager Navigation
+@inject IJSRuntime JS
 
 <PageTitle>Covers - Simplifiarr</PageTitle>
 
@@ -30,6 +31,23 @@
             Back
         </button>
     </PageHeader>
+
+    @if (Position() is { } position)
+    {
+        <div class="picture-steps">
+            <button type="button" class="btn btn-secondary" disabled="@(_isAdding || position == 0)"
+                    title="The one before in the list" @onclick="() => StepAsync(-1)">
+                <i class="bi bi-chevron-left" aria-hidden="true"></i>
+                Previous
+            </button>
+            <span class="cell-note">@(position + 1) of @_steps.Count</span>
+            <button type="button" class="btn btn-secondary" disabled="@(_isAdding || position + 1 >= _steps.Count)"
+                    title="The next one in the list" @onclick="() => StepAsync(1)">
+                Next
+                <i class="bi bi-chevron-right" aria-hidden="true"></i>
+            </button>
+        </div>
+    }
 
     @if (result is not null)
     {
@@ -62,11 +80,19 @@
     {
         <EmptyState Icon="image" Text="@($"Nothing was found online for this. Search the web for one, or use your own picture.")" />
 
-        <div class="d-flex justify-content-center mb-3">
+        <div class="d-flex flex-wrap justify-content-center gap-2 mb-3">
             <a class="btn btn-primary" href="@WebSearch(_open)" target="_blank" rel="noopener noreferrer">
                 <i class="bi bi-search" aria-hidden="true"></i>
-                Search DuckDuckGo for @(isArtist ? "a photo" : "a cover")
+                Search the web for @(isArtist ? "a photo" : "a cover")
             </a>
+            <label class="visually-hidden" for="covers-search-site">Search with</label>
+            <select id="covers-search-site" class="form-select w-auto" title="Remembered in this browser"
+                    value="@_searchSite" @onchange="e => SetSearchSiteAsync(e.Value?.ToString())">
+                @foreach (var site in PictureSearch.Sites)
+                {
+                    <option value="@site.Key">@site.Name</option>
+                }
+            </select>
         </div>
     }
     else
@@ -102,9 +128,19 @@
                 <p class="cell-note mb-2">
                     None of these right?
                     <a href="@WebSearch(_open)" target="_blank" rel="noopener noreferrer">
-                        <i class="bi bi-search" aria-hidden="true"></i> Search DuckDuckGo for @(isArtist ? "a photo" : "a cover")</a>,
+                        <i class="bi bi-search" aria-hidden="true"></i> Search the web for @(isArtist ? "a photo" : "a cover")</a>,
                     then save the picture or copy its address here.
                 </p>
+                <div class="mb-2">
+                    <label class="visually-hidden" for="covers-search-site">Search with</label>
+                    <select id="covers-search-site" class="form-select form-select-sm w-auto" title="Remembered in this browser"
+                            value="@_searchSite" @onchange="e => SetSearchSiteAsync(e.Value?.ToString())">
+                        @foreach (var site in PictureSearch.Sites)
+                        {
+                            <option value="@site.Key">@site.Name</option>
+                        }
+                    </select>
+                </div>
             }
 
             <label class="poster-drop @(_isAdding ? "disabled" : null)">
@@ -154,7 +190,7 @@ else if (_creator is not null && Creators().FirstOrDefault(creator => creator.Na
         <div class="cover-now mb-4">
             @if (chosen.Artist is { } artist)
             {
-                <button type="button" class="poster-card shape-square" title="@($"Change the {word}'s picture")" @onclick="() => OpenAsync(artist, fresh: true)">
+                <button type="button" class="poster-card shape-square" title="@($"Change the {word}'s picture")" @onclick="() => OpenAsync(artist, fresh: true, People(Creators()))">
                     @if (artist.HasCover)
                     {
                         <img alt="" src="@Picture(artist)" />
@@ -167,7 +203,7 @@ else if (_creator is not null && Creators().FirstOrDefault(creator => creator.Na
                 <div>
                     <div class="detail-label mt-0">@(_kind == CoverKind.Album ? "Artist picture" : "Author picture")</div>
                     <p class="cell-note mb-2">What Jellyfin shows on @chosen.Name's page.</p>
-                    <button type="button" class="btn btn-secondary btn-sm" @onclick="() => OpenAsync(artist, fresh: true)">
+                    <button type="button" class="btn btn-secondary btn-sm" @onclick="() => OpenAsync(artist, fresh: true, People(Creators()))">
                         <i class="bi bi-person-bounding-box" aria-hidden="true"></i>
                         @(artist.HasCover ? "Change picture" : "Add a picture")
                     </button>
@@ -186,7 +222,7 @@ else if (_creator is not null && Creators().FirstOrDefault(creator => creator.Na
             var result = _results.GetValueOrDefault(item.Id);
 
             <div class="cover-card" @key="item.Id">
-                <button type="button" class="poster-card" title="Change the cover" @onclick="() => OpenAsync(item, fresh: true)">
+                <button type="button" class="poster-card" title="Change the cover" @onclick="() => OpenAsync(item, fresh: true, chosen.Titles)">
                     @if (item.HasCover)
                     {
                         <img loading="lazy" alt="" src="@Picture(item)" />
@@ -239,7 +275,7 @@ else
                 the album's MusicBrainz id. <strong>Books</strong> come from Open Library, and from Hardcover when its token is set (Settings, Connections), by ISBN or by title and author.
                 <strong>Artist pictures</strong> come from Deezer and Wikipedia, and <strong>author pictures</strong> from Audible,
                 Open Library, Wikipedia and Hardcover. Jellyfin's own picture search is asked too, for books, artists and authors.
-                When none is right, the DuckDuckGo button searches the web for one, with the name filled in.
+                When none is right, "Search the web" looks for one on the search engine you pick beside it, with the name filled in.
             </p>
             <p class="mb-2">
                 <strong>Exact</strong> means found by an id the title already has. <strong>Close</strong> means the name and
@@ -397,7 +433,7 @@ else
                             <button type="button"
                                     class="poster-card"
                                     title="@(photos ? $"Add {creator.Name}'s photo" : null)"
-                                    @onclick="() => photos && creator.Artist is { } who ? OpenAsync(who, fresh: true) : OpenCreatorAsync(creator.Name)">
+                                    @onclick="() => photos && creator.Artist is { } who ? OpenAsync(who, fresh: true, People(shownCreators)) : OpenCreatorAsync(creator.Name)">
                                 @if (face is not null)
                                 {
                                     <img loading="lazy" alt="" src="@Picture(face)" />
@@ -512,7 +548,7 @@ else
                             var result = _results.GetValueOrDefault(item.Id);
 
                             <div class="cover-card" @key="item.Id">
-                                <button type="button" class="poster-card" title="Change the cover" disabled="@_isAdding" @onclick="() => OpenAsync(item, fresh: true)">
+                                <button type="button" class="poster-card" title="Change the cover" disabled="@_isAdding" @onclick="() => OpenAsync(item, fresh: true, ordered)">
                                     @if (item.HasCover)
                                     {
                                         <img loading="lazy" alt="" src="@Picture(item)" />
@@ -586,6 +622,7 @@ else
                 var looked = items.Count(item => _found.ContainsKey(item.Id));
                 var bigger = items.Count(item => _found.GetValueOrDefault(item.Id)?.StillLooking == true);
                 var shown = items.Where(item => Shows(item)).ToList();
+                var sorted = Sorted(shown);
 
                 <div class="toolbar">
                     <div class="toolbar-summary">
@@ -649,7 +686,7 @@ else
                     <EmptyState Icon="funnel" Text="Nothing here matches." />
                 }
 
-                @foreach (var group in Sorted(shown).GroupBy(item => _coverSort is null ? GroupName(item) : string.Empty))
+                @foreach (var group in sorted.GroupBy(item => _coverSort is null ? GroupName(item) : string.Empty))
                 {
                     @if (group.Key.Length > 0)
                     {
@@ -671,7 +708,7 @@ else
                                     class="poster-card"
                                     disabled="@(suggestion is null || _isAdding)"
                                     title="Other choices"
-                                    @onclick="() => OpenAsync(item, fresh: false)">
+                                    @onclick="() => OpenAsync(item, fresh: false, sorted)">
                                 @if (best is not null)
                                 {
                                     <img loading="lazy" alt="" referrerpolicy="no-referrer" src="@best.ThumbnailUrl" />
@@ -721,7 +758,7 @@ else
                                         var others = suggestion.Options.Count > 1;
                                         var outAction = best is not null ? "add" : retry ? "retry" : others ? "others" : null;
                                         RenderFragment retryButton = @<button type="button" class="btn @(outAction == "retry" ? "btn-secondary" : "btn-link") btn-sm" disabled="@_isAdding" title="@string.Join(" ", suggestion.Notes)" @onclick="() => LookAgain(item)">Try again</button>;
-                                        RenderFragment othersButton = @<button type="button" class="btn @(outAction == "others" ? "btn-secondary" : "btn-link") btn-sm" disabled="@_isAdding" @onclick="() => OpenAsync(item, fresh: false)">Others (@(suggestion.Options.Count - 1))</button>;
+                                        RenderFragment othersButton = @<button type="button" class="btn @(outAction == "others" ? "btn-secondary" : "btn-link") btn-sm" disabled="@_isAdding" @onclick="() => OpenAsync(item, fresh: false, sorted)">Others (@(suggestion.Options.Count - 1))</button>;
                                     }
                                     @if (best is not null)
                                     {
@@ -999,7 +1036,7 @@ else
         // The open title as Jellyfin has it now (its new cover, after adding one).
         if (_open is { } open)
         {
-            _open = _all.Values.SelectMany(list => list).Concat(_artists).Concat(_authors).FirstOrDefault(item => item.Id == open.Id) ?? open;
+            _open = Latest(open);
         }
     }
 
@@ -1119,8 +1156,11 @@ else
     /// that hasn't been done. <paramref name="fresh"/>: a new look at one
     /// picked to change, so what was done to it before isn't shown.
     /// </summary>
-    private async Task OpenAsync(CoverItem item, bool fresh)
+    private async Task OpenAsync(CoverItem item, bool fresh, IReadOnlyList<CoverItem> list)
     {
+        // Kept as it was when opened: adding a cover can take a title off the list behind it.
+        _steps = list;
+        _stepsFresh = fresh;
         _open = item;
         _link = string.Empty;
 
@@ -1156,6 +1196,103 @@ else
 
         // Kept even if another was opened meanwhile, for when it's opened again.
         _found[item.Id] = found;
+    }
+
+    // ---------------------------------------------------- Previous / Next
+
+    /// <summary>The list the open one was picked from, in the order it was shown.</summary>
+    private IReadOnlyList<CoverItem> _steps = [];
+    private bool _stepsFresh;
+
+    /// <summary>Where the open one is in that list; null when it isn't, or is the only one.</summary>
+    private int? Position()
+    {
+        if (_open is not { } open || _steps.Count < 2)
+        {
+            return null;
+        }
+
+        for (var index = 0; index < _steps.Count; index++)
+        {
+            if (_steps[index].Id == open.Id)
+            {
+                return index;
+            }
+        }
+
+        return null;
+    }
+
+    private async Task StepAsync(int step)
+    {
+        if (_isAdding || Position() is not { } position || position + step < 0 || position + step >= _steps.Count)
+        {
+            return;
+        }
+
+        var next = Latest(_steps[position + step]);
+
+        // Back from an artist's or author's picture goes to the one now shown.
+        if (_creator is not null && next.Kind is CoverKind.Artist or CoverKind.Author)
+        {
+            _creator = Creators().FirstOrDefault(creator => creator.Artist?.Id == next.Id)?.Name ?? _creator;
+        }
+
+        try
+        {
+            await JS.InvokeVoidAsync("scrollTo", 0, 0);
+        }
+        catch (JSException)
+        {
+            // Only where the page is; nothing to undo if it can't.
+        }
+
+        await OpenAsync(next, _stepsFresh, _steps);
+    }
+
+    /// <summary>This one as Jellyfin last listed it.</summary>
+    private CoverItem Latest(CoverItem item) =>
+        _all.Values.SelectMany(list => list).Concat(_artists).Concat(_authors).FirstOrDefault(entry => entry.Id == item.Id) ?? item;
+
+    /// <summary>The artists or authors Jellyfin lists on their own, so have a picture to change.</summary>
+    private static List<CoverItem> People(IEnumerable<Creator> creators) =>
+        creators.Select(creator => creator.Artist).OfType<CoverItem>().ToList();
+
+    // ---------------------------------------------------------- Web search
+
+    private string _searchSite = PictureSearch.Sites[0].Key;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        try
+        {
+            _searchSite = PictureSearch.Find(await JS.InvokeAsync<string?>("simplifiarrSearch.get")).Key;
+
+            StateHasChanged();
+        }
+        catch (Exception exception) when (exception is JSException or JSDisconnectedException)
+        {
+            // It stays on the first one.
+        }
+    }
+
+    private async Task SetSearchSiteAsync(string? key)
+    {
+        _searchSite = PictureSearch.Find(key).Key;
+
+        try
+        {
+            await JS.InvokeVoidAsync("simplifiarrSearch.set", _searchSite);
+        }
+        catch (JSException)
+        {
+            // A browser that keeps nothing: it still holds until the page is left.
+        }
     }
 
     /// <summary>Nothing found because a site didn't answer, rather than because there's nothing.</summary>
@@ -1341,8 +1478,8 @@ else
     private static string Picture(CoverItem item) =>
         $"poster-image/{item.Id}?type={PictureTypes.Poster}&v={Uri.EscapeDataString(item.CoverTag)}";
 
-    /// <summary>DuckDuckGo's picture search for this one, its name already filled in.</summary>
-    private static string WebSearch(CoverItem item)
+    /// <summary>A picture search on the web for this one, its name already filled in.</summary>
+    private string WebSearch(CoverItem item)
     {
         var words =
             item.Kind switch
@@ -1354,7 +1491,7 @@ else
                 _ => $"{item.Name} {item.Creator} audiobook cover"
             };
 
-        return $"https://duckduckgo.com/?q={Uri.EscapeDataString(System.Text.RegularExpressions.Regex.Replace(words, @"\s+", " ").Trim())}&iax=images&ia=images";
+        return PictureSearch.Url(_searchSite, words);
     }
 
     private static string Byline(CoverItem item)

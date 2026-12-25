@@ -24,6 +24,27 @@
                 dark: "bi-moon-stars"
             };
 
+            // Where Covers searches the web. A page can't ask which search
+            // engine the browser uses: until one is picked, it is the one
+            // that browser comes with.
+            window.simplifiarrSearch = {
+                storageKey: "simplifiarr-picture-search",
+
+                get: function () {
+                    var agent = navigator.userAgent;
+
+                    return localStorage.getItem(this.storageKey)
+                        || (navigator.brave ? "brave"
+                            : /DuckDuckGo|Ddg\//i.test(agent) ? "duckduckgo"
+                            : /Edg(e|A|iOS)?\//.test(agent) ? "bing"
+                            : "google");
+                },
+
+                set: function (key) {
+                    localStorage.setItem(this.storageKey, key);
+                }
+            };
+
             window.simplifiarrTheme = {
                 storageKey: "simplifiarr-theme-pref",
 
