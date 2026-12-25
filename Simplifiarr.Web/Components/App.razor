@@ -184,6 +184,106 @@
             }).observe(document.documentElement, { childList: true, subtree: true });
 
             window.addEventListener("resize", keepMenusOnScreen);
+
+            // "Drop a picture here" is a file box, which turns away a picture
+            // dragged from a web page: that comes as a link, not a file. Its
+            // address is put in the box for a web address below it instead.
+            // Files from the computer are left to the file box.
+            function dropBox(event) {
+                var box = event.target.closest && event.target.closest(".poster-drop");
+                var types = event.dataTransfer ? Array.from(event.dataTransfer.types) : [];
+
+                return box && !box.classList.contains("disabled") &&
+                    (types.includes("text/uri-list") || types.includes("text/html")) ? box : null;
+            }
+
+            // A search result's own address holds the full picture's; what is
+            // dragged is often only its thumbnail.
+            function original(address) {
+                try {
+                    var url = new URL(address);
+                    var found = url.searchParams.get("imgurl") || url.searchParams.get("mediaurl") ||
+                        (url.hostname === "external-content.duckduckgo.com" ? url.searchParams.get("u") : null);
+
+                    return found && /^https?:\/\//i.test(found) ? found : null;
+                } catch {
+                    return null;
+                }
+            }
+
+            function draggedPicture(data) {
+                var link = (data.getData("text/uri-list") || "").split(/\r?\n/)
+                    .find(function (line) { return line && line[0] !== "#"; }) || "";
+                var image = new DOMParser().parseFromString(data.getData("text/html") || "", "text/html").querySelector("img");
+                var source = image ? image.getAttribute("src") || "" : "";
+
+                if (source && !/^data:/i.test(source)) {
+                    try {
+                        source = new URL(source, link || undefined).href;
+                    } catch {
+                        source = "";
+                    }
+                }
+
+                return original(link) || original(source) || source || link;
+            }
+
+            async function usePicture(box, address) {
+                if (/^data:image\//i.test(address)) {
+                    // The picture itself, written out: the file box can have it.
+                    var blob = await (await fetch(address)).blob();
+                    var files = new DataTransfer();
+                    var input = box.querySelector("input[type=file]");
+
+                    files.items.add(new File([blob], "picture", { type: blob.type }));
+                    input.files = files.files;
+                    input.dispatchEvent(new Event("change", { bubbles: true }));
+
+                    return;
+                }
+
+                var form = box.parentElement.querySelector("form");
+                var field = form.querySelector("input");
+
+                field.value = address;
+                field.dispatchEvent(new Event("change", { bubbles: true }));
+                form.requestSubmit();
+            }
+
+            document.addEventListener("dragover", function (event) {
+                var box = dropBox(event);
+
+                if (box) {
+                    event.preventDefault();
+                    event.dataTransfer.dropEffect = "copy";
+                    box.classList.add("dropping");
+                }
+            }, true);
+
+            document.addEventListener("dragleave", function (event) {
+                var box = event.target.closest && event.target.closest(".poster-drop");
+
+                if (box) {
+                    box.classList.remove("dropping");
+                }
+            }, true);
+
+            document.addEventListener("drop", function (event) {
+                var box = dropBox(event);
+
+                if (!box) {
+                    return;
+                }
+
+                event.preventDefault();
+                box.classList.remove("dropping");
+
+                var address = draggedPicture(event.dataTransfer);
+
+                if (address) {
+                    usePicture(box, address);
+                }
+            }, true);
         })();
     </script>
     <link rel="stylesheet" href="@Assets["lib/bootstrap/dist/css/bootstrap.min.css"]" />

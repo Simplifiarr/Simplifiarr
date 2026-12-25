@@ -1656,6 +1656,7 @@ a.action-row-title .bi {
 }
 
 .poster-drop:hover,
+.poster-drop.dropping,
 .poster-drop:focus-within {
     border-color: var(--app-accent);
 }
