@@ -26,7 +26,11 @@ public static class RollingMoviePlanner
         }
 
         var matched = movies.Where(movie => Matches(rule, movie)).ToList();
-        var open = matched.Where(movie => !IsProtected(movie, keepTag)).ToList();
+        var unprotected = matched.Where(movie => !IsProtected(movie, keepTag)).ToList();
+
+        // Missing from the watch history: someone may have watched it, or made
+        // it a favorite, so no rule may touch it.
+        var open = unprotected.Where(movie => movie.WatchKnowledge != MovieWatchKnowledge.NotInHistory).ToList();
 
         var deletions = new List<MovieDeletion>();
 
@@ -46,7 +50,8 @@ public static class RollingMoviePlanner
         return new MoviePlan(
             deletions.OrderBy(deletion => deletion.Facts.Movie.Name, StringComparer.OrdinalIgnoreCase).ToList(),
             matched.Count,
-            matched.Count - open.Count);
+            matched.Count - unprotected.Count,
+            unprotected.Count - open.Count);
     }
 
     public static bool Matches(RollingMovieRule rule, RollingMovieFacts facts)
@@ -124,6 +129,7 @@ public static class RollingMoviePlanner
         }
 
         if (rule.UnwatchedMonths is > 0 and var months &&
+            facts.WatchKnowledge == MovieWatchKnowledge.Known &&
             !facts.AnyoneStarted &&
             facts.Movie.AddedUtc is { } arrived &&
             arrived <= nowUtc.AddMonths(-months))
@@ -184,7 +190,10 @@ public static class RollingMoviePlanner
                     new MovieDeletion(
                         movie,
                         $"{root.TrimEnd('\\')} is over its limit; " +
-                        (watched is { } when ? $"watched {Ago(when, nowUtc)}" : "never watched")));
+                        (watched is { } when ? $"watched {Ago(when, nowUtc)}"
+                            : movie.WatchKnowledge == MovieWatchKnowledge.Known ? "never watched"
+                            : movie.Movie.AddedUtc is { } arrived ? $"arrived {Ago(arrived, nowUtc)}"
+                            : "no arrival date")));
 
                 chosen.Add(movie.Movie.Key);
                 stillOver -= movie.Movie.SizeBytes;

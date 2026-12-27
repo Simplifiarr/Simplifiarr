@@ -192,6 +192,11 @@
                         <div class="cell-note">@plan.Protected more match but are protected (favorite, kept or tagged @Rolling.KeepTag).</div>
                     }
 
+                    @if (plan.NotInHistory > 0)
+                    {
+                        <div class="cell-note">@plan.NotInHistory more match but stay: Jellyfin's watch history doesn't have them, so nobody can say if they were watched or are a favorite. A Scan reads it again.</div>
+                    }
+
                     @if (plan.Deletions.Count > 0)
                     {
                         <details class="mt-2">
@@ -341,7 +346,7 @@ else
         <strong>Never deleted, whatever a rule says:</strong> movies anyone has marked a favorite in Jellyfin,
         movies you pressed Keep on in Storage, and movies tagged
         <input class="form-control form-control-sm d-inline-block mw-9rem" aria-label="Keep tag" value="@Rolling.KeepTag" @onchange="e => Rolling.KeepTag = e.Value?.ToString() ?? string.Empty" />
-        in Radarr.
+        in Radarr. Movies missing from Jellyfin's watch history stay too.
     </div>
 }
 

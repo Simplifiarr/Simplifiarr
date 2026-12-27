@@ -267,6 +267,9 @@ public class RollingMovieService : IRollingMovieService
     {
         var movies = await GetMoviesAsync(fresh);
 
+        var settings = await _settings.GetSettingsAsync();
+        var jellyfinIsSetUp = !string.IsNullOrWhiteSpace(settings.JellyfinUrl) && !string.IsNullOrWhiteSpace(settings.JellyfinApiKey);
+
         var records =
             _watch.Records
                 .Where(record => !record.IsSeries && record.Path.Length > 0)
@@ -301,11 +304,12 @@ public class RollingMovieService : IRollingMovieService
                     ? byFile.GetValueOrDefault(Folder(movie.JellyfinPath))
                     : records.GetValueOrDefault(folder);
 
-            // Not in the watch history yet: "nobody watched it" isn't known.
-            if (movie.IsJellyfinOnly && watch is null)
-            {
-                continue;
-            }
+            // Not in the watch history: "nobody watched it" isn't known, nor
+            // whether it's a favorite.
+            var knowledge =
+                watch is not null ? MovieWatchKnowledge.Known
+                : movie.IsJellyfinOnly || jellyfinIsSetUp ? MovieWatchKnowledge.NotInHistory
+                : MovieWatchKnowledge.NoJellyfin;
 
             facts.Add(
                 new RollingMovieFacts(
@@ -321,7 +325,8 @@ public class RollingMovieService : IRollingMovieService
                         ? SeedNames(movie.Targets, downloadRoots).Count > 0
                         : titles.GetValueOrDefault(folder)?.IsSeeding == true,
                     Path.GetPathRoot(movie.FolderPath) ?? string.Empty,
-                    watch?.SeerrMediaId ?? 0));
+                    watch?.SeerrMediaId ?? 0,
+                    knowledge));
         }
 
         return (facts, overLimit);
@@ -347,9 +352,14 @@ public class RollingMovieService : IRollingMovieService
             return $"Couldn't read Radarr: {exception.Message}";
         }
 
+        var leftAlone =
+            plan.NotInHistory > 0
+                ? $" {plan.NotInHistory} left alone: not in Jellyfin's watch history."
+                : string.Empty;
+
         if (plan.Deletions.Count == 0)
         {
-            return "Nothing to delete.";
+            return "Nothing to delete." + leftAlone;
         }
 
         var torrents = await _client.TryGetTorrentsAsync() ?? [];
@@ -450,7 +460,7 @@ public class RollingMovieService : IRollingMovieService
             message += " " + string.Join("; ", problems) + ".";
         }
 
-        return message;
+        return message + leftAlone;
     }
 
     private Task RecordAsync(RollingMovie movie, string folder, bool success, string message, string? quarantinePath = null) =>
