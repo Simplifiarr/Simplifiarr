@@ -64,13 +64,15 @@ public class JellyfinOnlyTests : TempFolderTest
 
     private Stub _sonarr = null!;
     private Stub _arr = null!;
+    private Stub _radarr = null!;
+    private bool _jellyfinIsSetUp;
 
     private string Library => Path.Combine(Folder, "Films");
 
     private string Downloads => Path.Combine(Folder, "Torrents");
 
     private DriveSettings Settings =>
-        new(new SimplifiarrSettings { DriveProfiles = [new DriveProfile { Name = "D", DownloadPath = Downloads, MovieLibraryPath = Library }] });
+        new(new SimplifiarrSettings { DriveProfiles = [new DriveProfile { Name = "D", DownloadPath = Downloads, MovieLibraryPath = Library }], JellyfinUrl = _jellyfinIsSetUp ? "http://jellyfin.example.org" : string.Empty, JellyfinApiKey = _jellyfinIsSetUp ? "test" : string.Empty });
 
     private string FileAt(params string[] parts)
     {
@@ -108,6 +110,7 @@ public class JellyfinOnlyTests : TempFolderTest
         radarrStub.Answers[nameof(IRadarrMovieClient.GetKnownMoviesAsync)] = _ => Task.FromResult<IReadOnlyList<ArrKnownTitle>>(_radarrMovies);
 
         _sonarr = sonarrStub;
+        _radarr = radarrStub;
 
         return (new JellyfinOnlyService(jellyfin, sonarr, radarr, Settings), jellyfin, sonarr, radarr);
     }
@@ -273,7 +276,34 @@ public class JellyfinOnlyTests : TempFolderTest
 
         var rule = new RollingMovieRule { JellyfinMovies = { ["low"] = "Low Tide" }, UnwatchedMonths = 6 };
 
-        Assert.IsEmpty((await MovieService().PreviewAsync(rule)).Plan.Deletions);
+        var plan = (await MovieService().PreviewAsync(rule)).Plan;
+
+        Assert.IsEmpty(plan.Deletions);
+        Assert.AreEqual(1, plan.NotInHistory);
+    }
+
+    [TestMethod]
+    public async Task A_radarr_movie_missing_from_the_watch_history_is_left_alone_too()
+    {
+        _jellyfinIsSetUp = true;
+
+        var file = FileAt("Films", "Harbour (2020)", "Harbour.mkv");
+        var folder = Path.GetDirectoryName(file)!;
+        var service = MovieService();
+
+        _radarr.Answers[nameof(IRadarrMovieClient.GetMoviesWithFilesAsync)] = _ =>
+            Task.FromResult<IReadOnlyList<RollingMovie>>([new RollingMovie(1, "Harbour", 2020, folder, 5, DateTime.UtcNow.AddYears(-1), [])]);
+
+        var rule = new RollingMovieRule { MovieIds = [1], UnwatchedMonths = 6, DaysAfterAdded = 30 };
+        service.Save(rule);
+
+        Assert.AreEqual("Nothing to delete. 1 left alone: not in Jellyfin's watch history.", await service.RunRuleAsync(rule.Id));
+        Assert.IsTrue(File.Exists(file));
+        Assert.DoesNotContain(nameof(IArrPathService.RemoveAsync), _arr.Calls);
+
+        // Once Jellyfin has it, the rule works as before.
+        _records.Add(new WatchRecord { Path = file });
+        Assert.HasCount(1, (await service.PreviewAsync(rule)).Plan.Deletions);
     }
 
     [TestMethod]

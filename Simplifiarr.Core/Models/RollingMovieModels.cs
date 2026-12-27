@@ -139,6 +139,18 @@ public sealed record RollingMovie(
         Files.Count > 0 ? Files : [Path.TrimEndingDirectorySeparator(FolderPath.Replace('/', '\\'))];
 }
 
+/// <summary>Whether Jellyfin could say who watched a movie and whose favorite it is.</summary>
+public enum MovieWatchKnowledge
+{
+    Known,
+
+    /// <summary>Jellyfin is set up but its watch history doesn't have this movie.</summary>
+    NotInHistory,
+
+    /// <summary>Jellyfin isn't set up, so there are no favorites and no watches to know of.</summary>
+    NoJellyfin
+}
+
 /// <summary>A movie with what is known about it from Jellyfin, Seerr and the disk.</summary>
 public sealed record RollingMovieFacts(
     RollingMovie Movie,
@@ -150,15 +162,21 @@ public sealed record RollingMovieFacts(
     bool Kept,
     bool Seeding,
     string DriveRoot,
-    int SeerrMediaId);
+    int SeerrMediaId,
+    MovieWatchKnowledge WatchKnowledge = MovieWatchKnowledge.Known);
 
 /// <summary>A movie a rule would delete, and why.</summary>
 public sealed record MovieDeletion(
     RollingMovieFacts Facts,
     string Reason);
 
-/// <summary>What a rule would delete right now.</summary>
+/// <summary>
+/// What a rule would delete right now. <paramref name="NotInHistory"/> counts
+/// the matching movies left alone because Jellyfin's watch history doesn't
+/// have them.
+/// </summary>
 public sealed record MoviePlan(
     List<MovieDeletion> Deletions,
     int Matched,
-    int Protected);
+    int Protected,
+    int NotInHistory = 0);

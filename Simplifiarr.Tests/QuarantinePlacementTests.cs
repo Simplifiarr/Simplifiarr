@@ -35,6 +35,28 @@ public class QuarantinePlacementTests : TempFolderTest
     }
 
     [TestMethod]
+    public async Task Deleting_from_Quarantine_says_so_records_it_and_takes_the_empty_folder()
+    {
+        var settings = new DriveSettings(new SimplifiarrSettings { QuarantinePath = Path.Combine(Folder, "Quarantine") });
+        var history = new HistoryService(settings);
+        var folder = Path.Combine(Folder, "Quarantine", "20261124", "abc");
+        var file = Path.Combine(folder, "Night Pier (2021).mkv");
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(file, "the film");
+
+        Assert.IsTrue(await new QuarantineManagementService(history).DeleteAsync(file));
+
+        Assert.IsFalse(File.Exists(file));
+        Assert.IsFalse(Directory.Exists(folder));
+
+        var record = (await history.GetHistoryAsync()).Single(entry => entry.QuarantinePath == file);
+
+        Assert.AreEqual(HistoryActionType.QuarantineDeleted, record.ActionType);
+        Assert.IsTrue(record.Success);
+        Assert.AreEqual(8, record.SizeBytes);
+    }
+
+    [TestMethod]
     public async Task Scans_never_read_a_drive_Quarantine_folder()
     {
         var library = Path.Combine(Folder, "Movies");

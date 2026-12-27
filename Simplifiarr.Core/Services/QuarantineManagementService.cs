@@ -25,6 +25,10 @@ public class QuarantineManagementService : IQuarantineManagementService
             var fileInfo =
                 new FileInfo(fullPath);
 
+            // Read now: once the file is gone, asking for its size throws.
+            var sizeBytes =
+                fileInfo.Length;
+
             var fileDirectory =
                 Path.GetDirectoryName(fullPath);
 
@@ -42,7 +46,7 @@ public class QuarantineManagementService : IQuarantineManagementService
                     ActionType = HistoryActionType.QuarantineDeleted,
                     FileName = fileInfo.Name,
                     QuarantinePath = fullPath,
-                    SizeBytes = fileInfo.Length,
+                    SizeBytes = sizeBytes,
                     Success = true,
                     Message = "Deleted from Quarantine for good."
                 });

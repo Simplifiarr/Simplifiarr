@@ -24,7 +24,8 @@ public class RollingMoviePlannerTests
         bool favorite = false,
         bool kept = false,
         bool seeding = false,
-        long size = 10 * GB) =>
+        long size = 10 * GB,
+        MovieWatchKnowledge knowledge = MovieWatchKnowledge.Known) =>
         new(
             new RollingMovie(id, name, 2020, $@"{folder}\{name} (2020)", size, Now.AddDays(-arrivedDaysAgo), tags ?? []),
             requestedBy,
@@ -35,7 +36,8 @@ public class RollingMoviePlannerTests
             kept,
             seeding,
             Path.GetPathRoot(folder)!,
-            0);
+            0,
+            knowledge);
 
     private static List<string> Deleted(RollingMovieRule rule, IReadOnlyList<RollingMovieFacts> movies, IReadOnlyDictionary<string, long>? full = null) =>
         RollingMoviePlanner.Plan(rule, movies, "keep", full ?? NotFull, Now).Deletions
@@ -147,6 +149,40 @@ public class RollingMoviePlannerTests
         CollectionAssert.AreEqual(new[] { "Plain" }, plan.Deletions.Select(deletion => deletion.Facts.Movie.Title).ToList());
         Assert.AreEqual(4, plan.Matched);
         Assert.AreEqual(3, plan.Protected);
+    }
+
+    [TestMethod]
+    public void A_movie_missing_from_the_watch_history_stays_whatever_the_rule_says()
+    {
+        var movies = new[]
+        {
+            Movie(1, "Missing", arrivedDaysAgo: 400, folder: "D:/Movies", knowledge: MovieWatchKnowledge.NotInHistory),
+            Movie(2, "Missing but kept", arrivedDaysAgo: 400, folder: "D:/Movies", kept: true, knowledge: MovieWatchKnowledge.NotInHistory)
+        };
+
+        var rule = new RollingMovieRule { MovieIds = [1, 2], UnwatchedMonths = 6, DaysAfterAdded = 30, WhenDriveFull = true };
+        var full = movies.Select(movie => movie.DriveRoot).Distinct().ToDictionary(root => root, _ => 500 * GB);
+
+        var plan = RollingMoviePlanner.Plan(rule, movies, "keep", full, Now);
+
+        Assert.IsEmpty(plan.Deletions);
+        Assert.AreEqual(2, plan.Matched);
+        Assert.AreEqual(1, plan.Protected);
+        Assert.AreEqual(1, plan.NotInHistory);
+    }
+
+    [TestMethod]
+    public void Without_jellyfin_nothing_is_called_unwatched_but_the_other_triggers_work()
+    {
+        var movies = new[] { Movie(1, "Harbour", arrivedDaysAgo: 400, folder: "D:/Movies", knowledge: MovieWatchKnowledge.NoJellyfin) };
+
+        Assert.IsEmpty(Deleted(new RollingMovieRule { MovieIds = [1], UnwatchedMonths = 6 }, movies));
+        CollectionAssert.AreEqual(new[] { "Harbour" }, Deleted(new RollingMovieRule { MovieIds = [1], DaysAfterAdded = 30 }, movies));
+
+        var full = new Dictionary<string, long> { [movies[0].DriveRoot] = GB };
+        var plan = RollingMoviePlanner.Plan(new RollingMovieRule { MovieIds = [1], WhenDriveFull = true }, movies, "keep", full, Now);
+
+        StringAssert.EndsWith(plan.Deletions.Single().Reason, "arrived 13 months ago");
     }
 
     [TestMethod]
