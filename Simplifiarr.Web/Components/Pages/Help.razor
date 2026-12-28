@@ -36,10 +36,9 @@
             <li>
                 <strong>Add your drives.</strong>
                 In <a href="settings">Settings</a>, add one entry per drive with whichever library
-                folders it has. Hardlinks only work within one drive, so the simplest setup is one
-                <em>downloads drive</em> where everything new arrives: pick it at the top of the Drives
-                tab, and Storage moves finished titles to the other drives as it fills. Or give each
-                drive its own downloads folder.
+                folders it has. Hardlinks only work within one drive, so give each drive its own downloads
+                folder. Or pick one <em>downloads drive</em> at the top of the Drives tab, where everything
+                new arrives, and Storage moves finished titles to the other drives as it fills.
             </li>
             <li>
                 <strong>Connect your apps (optional).</strong>
@@ -148,10 +147,11 @@
         <dl class="help-terms">
             <dt>Drives</dt>
             <dd>
-                <em>New downloads land on</em> picks the downloads drive: the one your torrent client
-                saves to and Radarr, Sonarr and Seerr add new titles to. It is kept clear, and the other
-                drives are overflow drives that only need libraries. The Setup page checks your apps
-                fit this, and changes what it can.
+                <em>New downloads land on</em> is either <em>Each drive has its own downloads</em>, where
+                Radarr and Sonarr have a download client for every drive and a title's tag picks it, or one
+                downloads drive: the one your torrent client saves to and Radarr, Sonarr and Seerr add new
+                titles to. That one is kept clear, and the other drives are overflow drives that only need
+                libraries. The Setup page checks your apps fit your choice, and changes what it can.
                 One entry per drive. <em>Downloads folder</em> is where finished torrents land;
                 the library folders are where your organised Movies, TV, Books, Audiobooks, Music and
                 Comics live. Leave out any you don't have. Movies, TV and books can simply share the main
@@ -279,7 +279,7 @@
     private static readonly HelpPage[] SafetyPages =
     [
         new("setup", "ui-checks", "Setup checklist (under Settings)",
-            "Checks that your torrent client, Radarr, Sonarr, Seerr and Jellyfin fit how Simplifiarr works: new torrents saved on the downloads drive, new titles added to a library there, each title already elsewhere downloading to its own drive (by its tag), imports hardlinked, and the folders Jellyfin reads still there. Fixes what it safely can with one click, and says how to change the rest yourself. When Storage moves a title, its tag moves with it."),
+            "Checks that your torrent client, Radarr, Sonarr, Seerr and Jellyfin fit how Simplifiarr works: downloads landing on the same drive as the library they go to (each drive with its own, or one downloads drive), each title downloading to its own drive (by its tag), imports hardlinked, and the folders Jellyfin reads still there. Fixes what it safely can with one click, and says how to change the rest yourself. When Storage moves a title, its tag moves with it."),
         new("quarantine", "box-seam", "Quarantine",
             "Everything Simplifiarr took out of a library, waiting for you to restore or delete it."),
         new("history", "clock-history", "History",

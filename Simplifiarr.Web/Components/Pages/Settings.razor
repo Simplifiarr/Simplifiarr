@@ -13,6 +13,7 @@
 @inject ITorrentClient TorrentClient
 @inject IScanCoordinator Scans
 @inject ISeerrClient SeerrClient
+@inject IDownloadsDriveCheck DownloadsDriveCheck
 @inject IHttpClientFactory HttpClientFactory
 
 <PageTitle>Settings - Simplifiarr</PageTitle>
@@ -109,7 +110,9 @@ else
                 {
                     <text>
                         Each drive gets its own downloads folder and libraries, since a hardlink can only be made
-                        between folders on one drive. Pick one drive here to have everything arrive there instead.
+                        between folders on one drive. Radarr and Sonarr need a download client for each drive; the
+                        <a href="setup">Setup</a> page checks that and changes what it can. Pick one drive here to have
+                        everything arrive there instead.
                     </text>
                 }
             </div>
@@ -1692,6 +1695,18 @@ else
         _statusMessage = "Changes discarded.";
     }
 
+    private async Task RecheckSetupAsync()
+    {
+        try
+        {
+            await DownloadsDriveCheck.CheckAsync();
+        }
+        catch (Exception exception)
+        {
+            AppLog.Warn("Couldn't check the other apps' setup after saving Settings.", exception);
+        }
+    }
+
     private async Task SaveAsync()
     {
         if (_settings is null || _isSaving)
@@ -1766,6 +1781,9 @@ else
             });
 
             _savedSnapshot = Snapshot(_settings);
+
+            // Home shows what the last check found, which these settings can change.
+            _ = RecheckSetupAsync();
 
             FfprobeLocator.Configure(_settings.FfprobePath);
 
