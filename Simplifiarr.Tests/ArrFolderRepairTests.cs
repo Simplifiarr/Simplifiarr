@@ -14,7 +14,7 @@ public class ArrFolderRepairTests
 
     private static readonly HashSet<string> Existing = new(StringComparer.OrdinalIgnoreCase)
     {
-        @"O:\Movies\The Gorge (2025)",
+        @"O:\Movies\The Breakwater (2025)",
         @"O:\Movies\Harbour (2019)",
         @"F:\Holiday\Night Shift 2021",
         @"O:\Movies\Twin (2020)",
@@ -31,9 +31,9 @@ public class ArrFolderRepairTests
     [TestMethod]
     public void A_moved_folder_is_found_by_its_name()
     {
-        var problem = Find(Movie(1, "The Gorge", 2025, @"C:\Media\Movies\The Gorge (2025)")).Single();
+        var problem = Find(Movie(1, "The Breakwater", 2025, @"C:\Media\Movies\The Breakwater (2025)")).Single();
 
-        Assert.AreEqual(@"O:\Movies\The Gorge (2025)", problem.FoundFolder);
+        Assert.AreEqual(@"O:\Movies\The Breakwater (2025)", problem.FoundFolder);
     }
 
     [TestMethod]
@@ -86,7 +86,7 @@ public class ArrFolderRepairTests
     public void A_monitored_title_with_nothing_on_disk_is_waiting_not_broken()
     {
         var waiting = new ArrItem("Sonarr", 3, "Static Dreams", @"E:\TV\Static Dreams (2017)", 2017, Monitored: true);
-        var moved = new ArrItem("Radarr", 4, "The Gorge", @"C:\Media\Movies\The Gorge (2025)", 2025, Monitored: true);
+        var moved = new ArrItem("Radarr", 4, "The Breakwater", @"C:\Media\Movies\The Breakwater (2025)", 2025, Monitored: true);
 
         var problem = Find(waiting, moved).Single();
 
@@ -115,11 +115,11 @@ public class ArrFolderRepairTests
     {
         var items = new[]
         {
-            Movie(1, "The Gorge", 2025, @"H:\Movies\The Gorge (2025)"),
+            Movie(1, "The Breakwater", 2025, @"H:\Movies\The Breakwater (2025)"),
             Movie(2, "Harbour", 2019, @"O:\Movies\Harbour (2019)")
         };
 
-        Assert.AreEqual(1, ArrPathService.FindStale(items, @"C:\Media\Movies\The Gorge (2025)", Existing.Contains)?.Id);
+        Assert.AreEqual(1, ArrPathService.FindStale(items, @"C:\Media\Movies\The Breakwater (2025)", Existing.Contains)?.Id);
 
         // Harbour's own folder is still there, so it isn't the one being moved.
         Assert.IsNull(ArrPathService.FindStale(items, @"E:\movies\Harbour (2019)", Existing.Contains));

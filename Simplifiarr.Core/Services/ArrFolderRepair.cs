@@ -111,7 +111,7 @@ public static class ArrFolderRepair
             .ToList();
     }
 
-    /// <summary>"The Gorge (2025)" and "The Gorge", 2025 give the same key.</summary>
+    /// <summary>"The Breakwater (2025)" and "The Breakwater", 2025 give the same key.</summary>
     private static string Key(string title, int? year)
     {
         var text = year is null ? title : $"{title} {year}";
