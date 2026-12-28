@@ -72,6 +72,9 @@ public class EachDriveDownloadsTests
         ]
     };
 
+    private bool _movesWithCategory = true;
+    private bool _ignoresCategoryFolders;
+
     private StackSetupService Setup() =>
         new(
             new HttpClient(_radarr),
@@ -81,7 +84,11 @@ public class EachDriveDownloadsTests
                 Layout =
                     new TorrentClientLayout(
                         @"C:\Torrents",
-                        new Dictionary<string, string> { ["movies"] = "", ["movies-d"] = "D:/Torrents", ["movies-e"] = "E:/Torrents" })
+                        new Dictionary<string, string> { ["movies"] = "", ["movies-d"] = "D:/Torrents", ["movies-e"] = "E:/Torrents", ["done"] = "", ["done-d"] = "D:/Done" })
+                    {
+                        MovesWithCategory = _movesWithCategory,
+                        IgnoresCategoryFolders = _ignoresCategoryFolders
+                    }
             },
             JellyfinOnlyTests.Stub.Of<IJellyfinClient>().Fake);
 
@@ -206,6 +213,50 @@ public class EachDriveDownloadsTests
 
         Assert.AreEqual(SetupStatus.CanFix, check.Status);
         StringAssert.Contains(check.Detail, @"D:\Movies, E:\Movies");
+    }
+
+    // "D drive" gives what it imported this category.
+    private void PostImportCategory(string category)
+    {
+        var clients = JsonNode.Parse(_radarr.Answers["/api/v3/downloadclient"])!.AsArray();
+
+        clients[1]!["fields"]!.AsArray().Add(new JsonObject { ["name"] = "movieImportedCategory", ["value"] = category });
+        _radarr.Answers["/api/v3/downloadclient"] = clients.ToJsonString();
+    }
+
+    [TestMethod]
+    public async Task A_post_import_category_that_moves_downloads_to_another_drive_is_pointed_out()
+    {
+        // No folder of its own, so it follows the default one, on C.
+        PostImportCategory("done");
+
+        var check = await CheckAsync("movies-imported");
+
+        Assert.AreEqual(SetupStatus.Manual, check.Status);
+        StringAssert.Contains(check.Detail, "\"D drive\"");
+        StringAssert.Contains(check.Detail, @"C:\Torrents");
+    }
+
+    [TestMethod]
+    [DataRow("done-d", true)]
+    [DataRow("done", false)]
+    public async Task A_post_import_category_that_moves_nothing_elsewhere_is_fine(string category, bool movesWithCategory)
+    {
+        _movesWithCategory = movesWithCategory;
+        PostImportCategory(category);
+
+        Assert.AreEqual(SetupStatus.Ok, (await CheckAsync("movies-imported")).Status);
+    }
+
+    [TestMethod]
+    public async Task A_client_that_ignores_category_folders_can_be_fixed()
+    {
+        _ignoresCategoryFolders = true;
+
+        var check = await CheckAsync("client-categories");
+
+        Assert.AreEqual(SetupStatus.CanFix, check.Status);
+        StringAssert.Contains(check.Detail, "\"movies-d\"");
     }
 
     [TestMethod]

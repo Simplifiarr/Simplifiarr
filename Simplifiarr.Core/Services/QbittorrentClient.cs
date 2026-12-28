@@ -73,7 +73,15 @@ public class QbittorrentClient : ITorrentClient
 
             return new TorrentClientLayout(
                 prefs.RootElement.TryGetProperty("save_path", out var save) ? save.GetString() ?? string.Empty : string.Empty,
-                folders);
+                folders)
+            {
+                // Torrents Radarr and Sonarr add go by these defaults.
+                IgnoresCategoryFolders = IsOff("auto_tmm_enabled") && IsOff("use_category_paths_in_manual_mode"),
+                MovesWithCategory = IsOn("auto_tmm_enabled") && IsOn("torrent_changed_tmm_enabled")
+            };
+
+            bool IsOn(string setting) => prefs.RootElement.TryGetProperty(setting, out var value) && value.ValueKind == JsonValueKind.True;
+            bool IsOff(string setting) => prefs.RootElement.TryGetProperty(setting, out var value) && value.ValueKind == JsonValueKind.False;
         }
         catch (Exception exception) when (IsConnectionProblem(exception) || exception is JsonException)
         {
@@ -120,6 +128,10 @@ public class QbittorrentClient : ITorrentClient
             ? $"The folder was changed, but \"When Default Save Path changed\" in qBittorrent's options is now \"Switch affected torrents to Manual Mode\" and couldn't be put back to \"Relocate affected torrents\": {notRestored}"
             : null;
     }
+
+    // Only new torrents follow this: the ones already there stay put.
+    public Task<string?> UseCategoryFoldersAsync() =>
+        SetPreferencesAsync(new() { ["use_category_paths_in_manual_mode"] = true });
 
     private const string RelocateSetting = "save_path_changed_tmm_enabled";
 

@@ -7,6 +7,12 @@ namespace Simplifiarr.Core.Models;
 /// </summary>
 public sealed record TorrentClientLayout(string DefaultSavePath, IReadOnlyDictionary<string, string> Categories)
 {
+    /// <summary>New torrents go to the default folder whatever their category, so its folder decides nothing.</summary>
+    public bool IgnoresCategoryFolders { get; init; }
+
+    /// <summary>A torrent given another category is moved to that category's folder.</summary>
+    public bool MovesWithCategory { get; init; }
+
     /// <summary>The folder a category's torrents are saved to.</summary>
     public string FolderOf(string? category) =>
         string.IsNullOrWhiteSpace(category) || !Categories.TryGetValue(category, out var path)

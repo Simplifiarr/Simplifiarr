@@ -22,6 +22,10 @@ public interface ITorrentClient
     Task<string?> SetDefaultSavePathAsync(string path) =>
         Task.FromResult<string?>($"{Name} can't be changed from Simplifiarr.");
 
+    /// <summary>Has new torrents saved in their category's folder. Null on success, otherwise why not.</summary>
+    Task<string?> UseCategoryFoldersAsync() =>
+        Task.FromResult<string?>($"{Name} can't be changed from Simplifiarr.");
+
     TorrentClientCapabilities Capabilities { get; }
 
     Task<List<TorrentRecord>> GetTorrentsAsync();

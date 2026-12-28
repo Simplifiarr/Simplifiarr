@@ -127,6 +127,17 @@ public sealed class StackSetupService : IStackSetupService
 
         checks.Add(TorrentClientCheck(settings, downloadsRoot, layout));
 
+        // Only matters when a category is meant for another drive.
+        if (layout is { IgnoresCategoryFolders: true } &&
+            layout.Categories.Keys.Where(category => !SameDrive(layout.FolderOf(category), layout.DefaultSavePath)).ToList() is { Count: > 0 } ignored)
+        {
+            checks.Add(new SetupCheck(
+                "client-categories", _client.Name, "New torrents go to their category's folder", SetupStatus.CanFix,
+                $"Every new torrent goes to {layout.DefaultSavePath}, even in {Quoted(ignored)}, which have a folder on another drive. " +
+                "Torrents already there stay where they are.",
+                "Use category folders"));
+        }
+
         foreach (var kind in new[] { StorageKinds.Movies, StorageKinds.Tv })
         {
             if (AppOf(settings, kind) is not { } app)
@@ -194,7 +205,8 @@ public sealed class StackSetupService : IStackSetupService
 
             return layout is null
                 ? new SetupCheck("client-save", _client.Name, PerDrive, SetupStatus.Manual, $"Couldn't read {_client.Name}'s settings. Check its address in Settings.")
-                : new SetupCheck("client-save", _client.Name, PerDrive, SetupStatus.Ok, "Each drive has its own downloads, so each category's folder decides the drive.");
+                : new SetupCheck("client-save", _client.Name, PerDrive, SetupStatus.Ok, 
+                    $"Each drive has its own downloads, so each category's folder decides the drive. Anything without one goes to {layout.DefaultSavePath}.");
         }
 
         const string Title = "New torrents are saved on the downloads drive";
@@ -214,9 +226,13 @@ public sealed class StackSetupService : IStackSetupService
             return new SetupCheck("client-save", _client.Name, Title, SetupStatus.Ok, $"Saves to {layout.DefaultSavePath}.");
         }
 
+        // These follow the default folder, wherever they were meant to go.
+        var followers = layout.Categories.Where(category => !Path.IsPathRooted(category.Value)).Select(category => category.Key).ToList();
+        var also = followers.Count == 0 ? string.Empty : $" New ones in {Quoted(followers)} go there too, as they have no folder of their own.";
+
         return DownloadsFolder(settings) is { } folder
             ? new SetupCheck("client-save", _client.Name, Title, SetupStatus.CanFix,
-                $"Saves to {layout.DefaultSavePath}. It should save to {folder}. Torrents already there stay where they are.", $"Save to {folder}")
+                $"Saves to {layout.DefaultSavePath}. It should save to {folder}. Torrents already there stay where they are.{also}", $"Save to {folder}")
             : new SetupCheck("client-save", _client.Name, Title, SetupStatus.Manual,
                 $"Saves to {layout.DefaultSavePath}. Set the downloads drive's downloads folder in Settings, then come back.");
     }
@@ -266,6 +282,8 @@ public sealed class StackSetupService : IStackSetupService
 
         var defaultDrive = DefaultDrive(downloadsRoot, clients, layout);
 
+        checks.Add(AfterImportCheck(app, clients, layout));
+
         if (EachDriveHasDownloads(settings))
         {
             checks.Add(EachDriveClientCheck(settings, app, roots, clients, layout));
@@ -310,6 +328,31 @@ public sealed class StackSetupService : IStackSetupService
         }
 
         return checks;
+    }
+
+    // Once a download is imported the app can give it another category, and
+    // the client then moves it to that one's folder: on another drive, that
+    // breaks the hardlink and takes the space twice.
+    private SetupCheck AfterImportCheck(ArrApp app, IReadOnlyList<DownloadClient> clients, TorrentClientLayout layout)
+    {
+        var id = $"{Key(app.Kind)}-imported";
+        const string Title = "Downloads stay on their drive after importing";
+
+        var moved =
+            !layout.MovesWithCategory
+                ? []
+                : clients
+                    .Where(client =>
+                        !string.IsNullOrWhiteSpace(client.ImportedCategory) &&
+                        !SameDrive(layout.FolderOf(client.Category), layout.FolderOf(client.ImportedCategory)))
+                    .ToList();
+
+        return moved.Count == 0
+            ? new SetupCheck(id, app.Name, Title, SetupStatus.Ok, $"{_client.Name} leaves them where they were downloaded.")
+            : new SetupCheck(id, app.Name, Title, SetupStatus.Manual,
+                string.Join(" ", moved.Select(client =>
+                    $"\"{client.Name}\" downloads to {layout.FolderOf(client.Category)}, but its Post-Import Category \"{client.ImportedCategory}\" is in {layout.FolderOf(client.ImportedCategory)}, so {_client.Name} moves each download there once it's imported.")) +
+                $" In {app.Name}, under Settings, Download Clients (with Show Advanced on), clear the Post-Import Category, or use one with a folder on the same drive. Move Seeds can bring back downloads that already moved.");
     }
 
     // With downloads on each drive: every drive the app has a library on
@@ -462,6 +505,19 @@ public sealed class StackSetupService : IStackSetupService
                 return DownloadsFolder(settings) is { } folder
                     ? await LogResult(await _client.SetDefaultSavePathAsync(folder), $"{_client.Name} now saves new torrents to {folder}.")
                     : "Set the downloads drive's downloads folder in Settings first.";
+            }
+
+            if (id == "client-categories")
+            {
+                var refused = await _client.UseCategoryFoldersAsync();
+
+                // An older version takes a setting it doesn't know without a word.
+                return await LogResult(
+                    refused ??
+                    (await _client.GetLayoutAsync() is { IgnoresCategoryFolders: true }
+                        ? $"{_client.Name} didn't take it. In its options, under Downloads, set Default Torrent Management Mode to Automatic."
+                        : null),
+                    $"{_client.Name} now saves new torrents in their category's folder.");
             }
 
             var parts = id.Split('-', 2);
@@ -854,7 +910,7 @@ public sealed class StackSetupService : IStackSetupService
         return ids;
     }
 
-    private sealed record DownloadClient(string Name, string Category, IReadOnlyList<int> Tags);
+    private sealed record DownloadClient(string Name, string Category, string ImportedCategory, IReadOnlyList<int> Tags);
 
     // Tag -> the drive its download client saves to.
     private static Dictionary<int, string> Routing(IEnumerable<DownloadClient> clients, TorrentClientLayout layout)
@@ -900,12 +956,18 @@ public sealed class StackSetupService : IStackSetupService
                 continue;
             }
 
-            var category =
+            clients.Add(
+                new DownloadClient(
+                    client["name"]?.GetValue<string>() ?? "?",
+                    FieldOf(app.CategoryField),
+                    // "tvImportedCategory" beside "tvCategory".
+                    FieldOf(app.CategoryField.Replace("Category", "ImportedCategory", StringComparison.Ordinal)),
+                    TagsOf(client)));
+
+            string FieldOf(string name) =>
                 (client["fields"] as JsonArray ?? [])
                     .OfType<JsonObject>()
-                    .FirstOrDefault(field => field["name"]?.GetValue<string>() == app.CategoryField)?["value"]?.GetValue<string>() ?? string.Empty;
-
-            clients.Add(new DownloadClient(client["name"]?.GetValue<string>() ?? "?", category, TagsOf(client)));
+                    .FirstOrDefault(field => field["name"]?.GetValue<string>() == name)?["value"]?.GetValue<string>() ?? string.Empty;
         }
 
         return clients;
@@ -1050,6 +1112,9 @@ public sealed class StackSetupService : IStackSetupService
     private static DriveProfile? DownloadsProfile(SimplifiarrSettings settings) =>
         settings.DriveProfiles.FirstOrDefault(profile =>
             profile.Enabled && string.Equals(profile.Name, settings.DownloadsDrive, StringComparison.OrdinalIgnoreCase));
+
+    private static string Quoted(IEnumerable<string> names) =>
+        string.Join(", ", names.Select(name => $"\"{name}\""));
 
     private static string? NullIfBlank(string value) =>
         string.IsNullOrWhiteSpace(value) ? null : value;

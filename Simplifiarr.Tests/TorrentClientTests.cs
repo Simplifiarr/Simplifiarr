@@ -120,6 +120,33 @@ public class TorrentClientTests
             web.Sent);
     }
 
+    [TestMethod]
+    [DataRow(true, true, false, false, true)]
+    [DataRow(true, false, false, false, false)]
+    [DataRow(false, true, false, true, false)]
+    [DataRow(false, true, true, false, false)]
+    public async Task What_a_category_does_follows_the_clients_settings(bool automatic, bool relocates, bool pathsInManual, bool ignores, bool moves)
+    {
+        var preferences = JsonSerializer.Serialize(
+            new { save_path = "C:/Torrents", auto_tmm_enabled = automatic, torrent_changed_tmm_enabled = relocates, use_category_paths_in_manual_mode = pathsInManual });
+
+        var web = new Layouts(preferences);
+        var layout = await new QbittorrentClient(new HttpClient(web), new DriveSettings(new SimplifiarrSettings { TorrentClientUrl = _url })).GetLayoutAsync();
+
+        Assert.AreEqual(ignores, layout!.IgnoresCategoryFolders);
+        Assert.AreEqual(moves, layout.MovesWithCategory);
+    }
+
+    private sealed class Layouts(string preferences) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(
+                new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(request.RequestUri!.AbsolutePath.EndsWith("/categories", StringComparison.Ordinal) ? "{}" : preferences)
+                });
+    }
+
     private QbittorrentClient Client(string? url = null, string username = "", string password = "") =>
         new(
             new HttpClient(_web),
