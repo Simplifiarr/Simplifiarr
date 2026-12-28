@@ -13,6 +13,8 @@ public class CopiesTests : TempFolderTest
     private string _torrents = default!;
     private string _movies = default!;
     private string _tv = default!;
+    private string _seedOnly = default!;
+    private SimplifiarrSettings _saved = default!;
 
     [TestInitialize]
     public void Build()
@@ -21,19 +23,22 @@ public class CopiesTests : TempFolderTest
         _movies = Path.Combine(Folder, "c", "Movies");
         _tv = Path.Combine(Folder, "c", "TV");
 
+        _seedOnly = Path.Combine(_torrents, "SeedOnly");
+
         Directory.CreateDirectory(Path.Combine(_torrents, "Movies"));
         Directory.CreateDirectory(_movies);
         Directory.CreateDirectory(_tv);
 
-        var settings =
-            new DriveSettings(
-                new SimplifiarrSettings
-                {
-                    DriveProfiles =
-                    [
-                        new DriveProfile { Name = "C", DownloadPath = _torrents, MovieLibraryPath = _movies, TvLibraryPath = _tv }
-                    ]
-                });
+        _saved =
+            new SimplifiarrSettings
+            {
+                DriveProfiles =
+                [
+                    new DriveProfile { Name = "C", DownloadPath = _torrents, SeedOnlyPath = _seedOnly, MovieLibraryPath = _movies, TvLibraryPath = _tv }
+                ]
+            };
+
+        var settings = new DriveSettings(_saved);
 
         _client = new FakeTorrentClient();
         _quarantine = new FakeQuarantine();
@@ -293,6 +298,70 @@ public class CopiesTests : TempFolderTest
 
         Assert.AreEqual(0, done.Done);
         Assert.IsTrue(File.Exists(download));
+    }
+
+    [TestMethod]
+    public async Task Another_release_kept_only_for_seeding_is_not_a_version()
+    {
+        Write(_tv, Path.Combine("Harbour Lights", "Season 01", "Harbour Lights - S01E01.mkv"), "the bigger newer episode");
+        var download = Write(_seedOnly, Path.Combine("Harbour Lights S01 1080p", "Harbour.Lights.S01E01.1080p.mkv"), "older episode");
+        Seeding(download);
+
+        var result = await _service.ScanAsync();
+
+        Assert.IsEmpty(result.Versions);
+        Assert.DoesNotContain(download, result.MatchedDownloads);
+    }
+
+    [TestMethod]
+    public async Task The_same_bytes_kept_only_for_seeding_are_neither_linked_nor_deleted()
+    {
+        Write(_movies, Path.Combine("Night Pier (2021)", "Night Pier (2021).mkv"), "the film");
+        var download = Write(_seedOnly, Path.Combine("Night.Pier.2021.1080p", "Night.Pier.2021.1080p.mkv"), "the film");
+
+        var result = await _service.ScanAsync();
+
+        Assert.IsEmpty(result.ToDelete);
+        Assert.IsEmpty(result.MatchedDownloads);
+
+        Seeding(download);
+        result = await _service.ScanAsync();
+
+        Assert.IsEmpty(result.ToLink);
+        Assert.IsEmpty(result.MatchedDownloads);
+    }
+
+    [TestMethod]
+    public async Task A_turned_off_drives_seed_only_folder_is_not_matched_through_its_torrents()
+    {
+        var other = Path.Combine(Folder, "off", "SeedOnly");
+        _saved.DriveProfiles.Add(new DriveProfile { Name = "Off", Enabled = false, SeedOnlyPath = other });
+
+        Write(_movies, Path.Combine("Night Pier (2021)", "Night Pier (2021).mkv"), "the bigger newer film");
+        var download = Write(other, Path.Combine("Night.Pier.2021.720p", "Night.Pier.2021.720p.mkv"), "older film");
+        _client.Torrents.Add(new TorrentRecord { Name = "Night.Pier.2021.720p", SavePath = other, ContentPath = download });
+
+        Assert.IsEmpty((await _service.ScanAsync()).Versions);
+    }
+
+    [TestMethod]
+    public async Task A_library_file_seeding_from_the_seed_only_folder_is_still_known_to_seed()
+    {
+        var film = Write(_movies, Path.Combine("Night Pier (2021)", "Night Pier (2021).mkv"), "the bigger newer film");
+        var download = Path.Combine(_seedOnly, "Night.Pier.2021.1080p.mkv");
+        Directory.CreateDirectory(_seedOnly);
+        Assert.IsNull(NativeHardlinks.CreateHardlink(film, download));
+        Seeding(download);
+        Write(Torrent("Night.Pier.2021.720p"), "Night.Pier.2021.720p.mkv", "older film");
+
+        var group = (await _service.ScanAsync()).Versions.Single();
+
+        Assert.HasCount(2, group.Versions);
+        Assert.IsTrue(group.Versions.Single(version => version.InLibrary).Seeding);
+
+        // Nothing seeds it any more: it still isn't offered for deleting.
+        _client.Torrents.Clear();
+        Assert.IsEmpty((await _service.ScanAsync()).ToDelete);
     }
 
     [TestMethod]

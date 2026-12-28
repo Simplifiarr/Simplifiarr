@@ -36,7 +36,7 @@ public class DuplicateAssetAnalysisService
                 // mis-set library folder caused it to be catalogued.
                 .Where(asset =>
                     !profiles.Any(profile =>
-                        profile.AllDownloadPaths().Any(root =>
+                        profile.AllDownloadPaths().Append(profile.SeedOnlyPath).Any(root =>
                             PathContainment.IsPathUnderRoot(
                                 asset.CanonicalPath,
                                 root))))

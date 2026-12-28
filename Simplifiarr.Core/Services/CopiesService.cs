@@ -124,7 +124,7 @@ public sealed class CopiesService : ICopiesService
 
     // ---------------------------------------------------------------- scan
 
-    private sealed record Root(string Path, bool IsLibrary, string DriveName, LibraryKind Kind = LibraryKind.Unknown);
+    private sealed record Root(string Path, bool IsLibrary, string DriveName, LibraryKind Kind = LibraryKind.Unknown, bool SeedOnly = false);
 
     private sealed class Seen
     {
@@ -169,12 +169,22 @@ public sealed class CopiesService : ICopiesService
                 ClientName = _client.Name
             };
 
-        var roots = Roots(profiles, torrents ?? []);
+        // Every drive's, turned off or not: torrents still seed from there.
+        var seedOnly =
+            settings.ScanProfiles()
+                .Select(profile => profile.SeedOnlyPath)
+                .Where(path => !string.IsNullOrWhiteSpace(path))
+                .Select(path => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path.Trim())))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+        var roots = Roots(profiles, torrents ?? [], seedOnly);
 
         // A torrent's folder is the one just inside wherever torrents are saved.
         var containers =
             profiles
-                .SelectMany(profile => profile.AllDownloadPaths().Append(profile.SeedOnlyPath))
+                .SelectMany(profile => profile.AllDownloadPaths())
+                .Concat(seedOnly)
                 .Concat((torrents ?? []).Select(torrent => torrent.SavePath))
                 .Where(path => !string.IsNullOrWhiteSpace(path))
                 .Select(path => Path.TrimEndingDirectorySeparator(path.Trim()))
@@ -215,8 +225,21 @@ public sealed class CopiesService : ICopiesService
                         .Select(group => group.ToList())
                         .ToList();
 
-            foreach (var group in groups)
+            foreach (var names in groups)
             {
+                // What is kept only for seeding is never matched to the
+                // library. A library file's own name there still counts, so
+                // the library file is known to be seeding.
+                var group =
+                    names.Any(seen => seen.Root.IsLibrary)
+                        ? names
+                        : names.Where(seen => !seen.Root.SeedOnly).ToList();
+
+                if (group.Count == 0)
+                {
+                    continue;
+                }
+
                 var first = group[0];
 
                 var file =
@@ -375,6 +398,11 @@ public sealed class CopiesService : ICopiesService
         {
             foreach (var (folder, entries) in folders)
             {
+                if (entries.Any(seen => seen.Root.SeedOnly))
+                {
+                    continue;
+                }
+
                 if (ToDelete(folder, entries, removable, lookup) is { } leftover)
                 {
                     result.ToDelete.Add(leftover);
@@ -510,7 +538,7 @@ public sealed class CopiesService : ICopiesService
 
     // Library folders and download folders, each once. A folder inside
     // another is left out: reading the outer one lists it already.
-    private static List<Root> Roots(List<DriveProfile> profiles, List<TorrentRecord> torrents)
+    private static List<Root> Roots(List<DriveProfile> profiles, List<TorrentRecord> torrents, List<string> seedOnly)
     {
         var library =
             profiles.SelectMany(profile =>
@@ -536,6 +564,7 @@ public sealed class CopiesService : ICopiesService
                 .Select(root => root with { Path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root.Path.Trim())) })
                 .Where(root => Directory.Exists(root.Path))
                 .DistinctBy(root => root.Path, StringComparer.OrdinalIgnoreCase)
+                .Select(root => root with { SeedOnly = !root.IsLibrary && seedOnly.Contains(root.Path, StringComparer.OrdinalIgnoreCase) })
                 .ToList();
 
         // Torrents saved somewhere no drive entry lists are downloads too,
@@ -565,7 +594,7 @@ public sealed class CopiesService : ICopiesService
                 profiles.FirstOrDefault(profile =>
                     string.Equals(Path.GetPathRoot(profile.DriveRoot), Path.GetPathRoot(full), StringComparison.OrdinalIgnoreCase))?.Name ?? string.Empty;
 
-            all.Add(new Root(full, false, drive));
+            all.Add(new Root(full, false, drive, SeedOnly: seedOnly.Any(path => PathContainment.IsPathUnderRoot(full, path))));
         }
 
         return all;
