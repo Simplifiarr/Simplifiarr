@@ -198,6 +198,17 @@ public class EachDriveDownloadsTests
     }
 
     [TestMethod]
+    public async Task With_one_downloads_drive_a_library_elsewhere_gets_its_tag_too()
+    {
+        _settings.DownloadsDrive = "C";
+
+        var check = await CheckAsync("movies-autotag");
+
+        Assert.AreEqual(SetupStatus.CanFix, check.Status);
+        StringAssert.Contains(check.Detail, @"D:\Movies, E:\Movies");
+    }
+
+    [TestMethod]
     public void A_tag_that_already_fits_the_drive_stays()
     {
         // Tag 1 -> C (a library of your own there), tags 2 and 3 -> F.

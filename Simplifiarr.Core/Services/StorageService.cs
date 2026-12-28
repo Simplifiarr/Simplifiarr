@@ -116,7 +116,7 @@ public class StorageService : IStorageService
                     : Measure(profile.Name, kind, libraryPath, files, path => seeding.Check(path).State == SeedState.Seeding));
         }
 
-        await MarkShowsStillAiringAsync(settings, profile, titles);
+        await MarkShowsStillAiringAsync(titles);
 
         _cache.SetCandidates(profile.Name, titles);
         _cache.SetLastScanUtc(profile.Name, MediaKind.All);
@@ -189,13 +189,16 @@ public class StorageService : IStorageService
     }
 
     // With a downloads drive, shows Sonarr still gets episodes of stay on it:
-    // moved away, every new episode would be copied across drives.
-    private async Task MarkShowsStillAiringAsync(SimplifiarrSettings settings, DriveProfile profile, List<StorageTitle> titles)
+    // moved away, every new episode would be copied across drives. Kept for
+    // every drive, so picking another downloads drive holds straight away.
+    private async Task MarkShowsStillAiringAsync(List<StorageTitle> titles)
     {
-        if (_arr is null ||
-            DownloadsDriveRoot(settings) is not { } downloadsRoot ||
-            !string.Equals(RootOfProfile(profile), downloadsRoot, StringComparison.OrdinalIgnoreCase) ||
-            !titles.Any(title => title.Kind == StorageKinds.Tv))
+        foreach (var title in titles)
+        {
+            title.StillAiring = false;
+        }
+
+        if (_arr is null || !titles.Any(title => title.Kind == StorageKinds.Tv))
         {
             return;
         }
@@ -210,7 +213,7 @@ public class StorageService : IStorageService
 
             foreach (var title in titles.Where(title => title.Kind == StorageKinds.Tv))
             {
-                title.StaysForNewEpisodes = airing.Contains(Path.TrimEndingDirectorySeparator(title.FolderPath));
+                title.StillAiring = airing.Contains(Path.TrimEndingDirectorySeparator(title.FolderPath));
             }
         }
         catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
@@ -220,7 +223,7 @@ public class StorageService : IStorageService
 
             foreach (var title in titles.Where(title => title.Kind == StorageKinds.Tv))
             {
-                title.StaysForNewEpisodes = true;
+                title.StillAiring = true;
             }
         }
     }
@@ -315,6 +318,12 @@ public class StorageService : IStorageService
                         .OrderByDescending(title => title.SizeBytes)
                         .ToList()
             };
+
+            // Not known yet: a show stays until the next scan says it can go.
+            foreach (var title in drive.Titles)
+            {
+                title.StaysForNewEpisodes = drive.IsDownloadsDrive && (title.StillAiring ?? title.Kind == StorageKinds.Tv);
+            }
 
             try
             {

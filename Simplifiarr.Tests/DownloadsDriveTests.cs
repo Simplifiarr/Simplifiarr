@@ -168,6 +168,32 @@ public class DownloadsDriveTests : TempFolderTest
     }
 
     [TestMethod]
+    public async Task Picking_the_downloads_drive_after_the_scan_keeps_airing_shows_there()
+    {
+        var airing = Path.Combine(_tv, "Static Dreams (2017)");
+
+        Directory.CreateDirectory(Path.Combine(airing, "Season 01"));
+        File.WriteAllText(Path.Combine(airing, "Season 01", "episode.mkv"), "an episode");
+        _arr.All.Add(new ArrItem("Sonarr", 1, "Static Dreams", airing, Airing: true));
+
+        var storage = new StorageService(new DriveSettings(_settings), new FileInventoryCacheService(new FileScannerService()), _client, _arr);
+
+        async Task<bool> CanMoveAsync() =>
+            (await storage.GetDrivesAsync()).SelectMany(drive => drive.Titles).Single(title => title.FolderPath == airing).CanMove;
+
+        _settings.DownloadsDrive = string.Empty;
+        await storage.ScanAsync("Main");
+
+        Assert.IsTrue(await CanMoveAsync(), "Each drive has its own downloads, so it can go anywhere.");
+
+        _settings.DownloadsDrive = "Main";
+        Assert.IsFalse(await CanMoveAsync(), "No new scan needed.");
+
+        _settings.DownloadsDrive = string.Empty;
+        Assert.IsTrue(await CanMoveAsync(), "And it isn't held once the choice is undone.");
+    }
+
+    [TestMethod]
     public void Each_title_is_tagged_to_download_to_the_drive_it_lives_on()
     {
         // Tag 1 -> O, tag 2 -> F (movies), tag 3 -> F (a seasonal collection), tag 4 -> H.
@@ -227,5 +253,17 @@ public class DownloadsDriveTests : TempFolderTest
         Assert.AreEqual(@"C:\Torrents\tv", layout.FolderOf("tv"));
         Assert.AreEqual(@"O:\Torrents\Movies", layout.FolderOf("movies-o"));
         Assert.AreEqual(@"C:\Torrents", layout.FolderOf("unknown"));
+    }
+
+    [TestMethod]
+    public void A_category_folder_without_a_drive_is_under_the_default_or_its_parents()
+    {
+        var layout =
+            new TorrentClientLayout(
+                Path.Combine(Folder, "Torrents"),
+                new Dictionary<string, string> { ["films"] = "My Films", ["tv"] = Path.Combine(Folder, "o"), ["tv/anime"] = string.Empty });
+
+        Assert.AreEqual(Path.Combine(Folder, "Torrents", "My Films"), layout.FolderOf("films"));
+        Assert.AreEqual(Path.Combine(Folder, "o", "anime"), layout.FolderOf("tv/anime"));
     }
 }

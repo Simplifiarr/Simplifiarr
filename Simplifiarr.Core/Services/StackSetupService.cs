@@ -265,9 +265,8 @@ public sealed class StackSetupService : IStackSetupService
         }
 
         var defaultDrive = DefaultDrive(downloadsRoot, clients, layout);
-        var eachDrive = EachDriveHasDownloads(settings);
 
-        if (eachDrive)
+        if (EachDriveHasDownloads(settings))
         {
             checks.Add(EachDriveClientCheck(settings, app, roots, clients, layout));
         }
@@ -299,17 +298,15 @@ public sealed class StackSetupService : IStackSetupService
             checks.Add(
                 plan.Titles == 0
                     ? new SetupCheck($"{key}-tags", app.Name, "Each title downloads to its own drive", SetupStatus.Ok,
-                        $"Every {tagWord}'s downloads land on the drive it lives on, so they're hardlinked." +
-                        (plan.NoClientForDrive > 0 ? $" {plan.NoClientForDrive} live on a drive no download client saves to." : string.Empty))
+                        plan.NoClientForDrive == 0
+                            ? $"Every {tagWord}'s downloads land on the drive it lives on, so they're hardlinked."
+                            : $"{plan.NoClientForDrive} {tagWord}(s) live on a drive no download client saves to, so what they still download is copied there instead of linked. Every other {tagWord}'s downloads land on its own drive.")
                     : new SetupCheck($"{key}-tags", app.Name, "Each title downloads to its own drive", SetupStatus.CanFix,
                         $"{plan.Titles} {tagWord}(s) download to a different drive than they live on, so their new episodes and upgrades are copied instead of linked. " +
                         "Their drive tags are changed to match; nothing on disk moves.",
                         $"Retag {plan.Titles}"));
 
-            if (eachDrive)
-            {
-                checks.Add(await NewTitlesCheckAsync(app, roots, titles, routing, defaultDrive));
-            }
+            checks.Add(await NewTitlesCheckAsync(app, roots, titles, routing, defaultDrive));
         }
 
         return checks;
@@ -365,9 +362,9 @@ public sealed class StackSetupService : IStackSetupService
             : new SetupCheck(id, app.Name, Title, SetupStatus.Manual, string.Join(" ", problems));
     }
 
-    // With downloads on each drive: a new title has no tag yet, so its first
-    // download would go to the wrong drive. The app's own auto tagging gives
-    // it the drive's tag as it's added.
+    // A new title has no tag yet, so added to a library on another drive its
+    // first download would go to the wrong one. The app's own auto tagging
+    // gives it the drive's tag as it's added.
     private async Task<SetupCheck> NewTitlesCheckAsync(
         ArrApp app,
         IReadOnlyList<string> roots,

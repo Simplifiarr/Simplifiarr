@@ -44,6 +44,12 @@ public sealed class StorageTitle
     public bool IsSeeding => SeedingBytes > 0;
 
     /// <summary>
+    /// Sonarr still expects episodes of it, whichever drive it's on. Null when
+    /// it was measured before this was kept.
+    /// </summary>
+    public bool? StillAiring { get; set; }
+
+    /// <summary>
     /// A show Sonarr still expects episodes of, on the downloads drive. It
     /// stays there, so new episodes keep being hardlinked rather than copied
     /// to another drive.

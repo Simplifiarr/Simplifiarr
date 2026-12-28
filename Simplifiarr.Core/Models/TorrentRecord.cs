@@ -2,7 +2,8 @@ namespace Simplifiarr.Core.Models;
 
 /// <summary>
 /// Where a torrent client saves: its default folder, and each category's
-/// own folder (empty when the category uses the default folder plus its name).
+/// own folder (empty when the category uses the default folder plus its name;
+/// one without a drive is under the default folder).
 /// </summary>
 public sealed record TorrentClientLayout(string DefaultSavePath, IReadOnlyDictionary<string, string> Categories)
 {
@@ -11,8 +12,18 @@ public sealed record TorrentClientLayout(string DefaultSavePath, IReadOnlyDictio
         string.IsNullOrWhiteSpace(category) || !Categories.TryGetValue(category, out var path)
             ? DefaultSavePath
             : string.IsNullOrWhiteSpace(path)
-                ? System.IO.Path.Combine(DefaultSavePath, category)
-                : path.Replace('/', System.IO.Path.DirectorySeparatorChar);
+                ? UnderParent(category)
+                : System.IO.Path.Combine(DefaultSavePath, path.Replace('/', System.IO.Path.DirectorySeparatorChar));
+
+    // "tv/anime" is in the folder "tv" has, when there is such a category.
+    private string UnderParent(string category)
+    {
+        var slash = category.LastIndexOf('/');
+
+        return slash > 0 && Categories.ContainsKey(category[..slash])
+            ? System.IO.Path.Combine(FolderOf(category[..slash]), category[(slash + 1)..])
+            : System.IO.Path.Combine(DefaultSavePath, category);
+    }
 }
 
 public class TorrentRecord

@@ -83,6 +83,43 @@ public class TorrentClientTests
 
     private readonly FakeQbittorrentWeb _web = new();
 
+    // Only the settings calls: what each one sends, in order.
+    private sealed class SettingsOnly(string preferences) : HttpMessageHandler
+    {
+        public List<string> Sent { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/setPreferences", StringComparison.Ordinal))
+            {
+                Sent.Add(System.Net.WebUtility.UrlDecode(await request.Content!.ReadAsStringAsync(cancellationToken)));
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(preferences) };
+        }
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task Changing_the_default_folder_never_moves_the_torrents_already_there(bool relocates)
+    {
+        var web = new SettingsOnly($"{{\"save_path_changed_tmm_enabled\":{(relocates ? "true" : "false")}}}");
+        var client = new QbittorrentClient(new HttpClient(web), new DriveSettings(new SimplifiarrSettings { TorrentClientUrl = _url }));
+
+        Assert.IsNull(await client.SetDefaultSavePathAsync("N:/Torrents"));
+
+        CollectionAssert.AreEqual(
+            relocates
+                ? new[]
+                {
+                    "json={\"save_path_changed_tmm_enabled\":false,\"save_path\":\"N:/Torrents\"}",
+                    "json={\"save_path_changed_tmm_enabled\":true}"
+                }
+                : ["json={\"save_path\":\"N:/Torrents\"}"],
+            web.Sent);
+    }
+
     private QbittorrentClient Client(string? url = null, string username = "", string password = "") =>
         new(
             new HttpClient(_web),

@@ -83,10 +83,50 @@ public class QbittorrentClient : ITorrentClient
         }
     }
 
-    public Task<string?> SetDefaultSavePathAsync(string path) =>
+    // Set to relocate torrents when its default folder changes, qBittorrent
+    // would move every automatically managed one to the new drive. That's
+    // turned off while the folder changes, then put back.
+    public async Task<string?> SetDefaultSavePathAsync(string path)
+    {
+        bool relocates;
+
+        try
+        {
+            if (await GetStringAsync("/api/v2/app/preferences") is not { } preferences)
+            {
+                return "Couldn't read qBittorrent's settings, so nothing was changed.";
+            }
+
+            using var prefs = JsonDocument.Parse(preferences);
+
+            relocates = prefs.RootElement.TryGetProperty(RelocateSetting, out var value) && value.ValueKind == JsonValueKind.True;
+        }
+        catch (Exception exception) when (IsConnectionProblem(exception) || exception is JsonException)
+        {
+            return $"Couldn't read qBittorrent's settings, so nothing was changed: {exception.Message}";
+        }
+
+        if (!relocates)
+        {
+            return await SetPreferencesAsync(new() { ["save_path"] = path });
+        }
+
+        if (await SetPreferencesAsync(new() { [RelocateSetting] = false, ["save_path"] = path }) is { } problem)
+        {
+            return problem;
+        }
+
+        return await SetPreferencesAsync(new() { [RelocateSetting] = true }) is { } notRestored
+            ? $"The folder was changed, but \"When Default Save Path changed\" in qBittorrent's options is now \"Switch affected torrents to Manual Mode\" and couldn't be put back to \"Relocate affected torrents\": {notRestored}"
+            : null;
+    }
+
+    private const string RelocateSetting = "save_path_changed_tmm_enabled";
+
+    private Task<string?> SetPreferencesAsync(Dictionary<string, object> preferences) =>
         PostFormAsync(
             ["/api/v2/app/setPreferences"],
-            new() { ["json"] = JsonSerializer.Serialize(new Dictionary<string, string> { ["save_path"] = path }) });
+            new() { ["json"] = JsonSerializer.Serialize(preferences) });
 
     public async Task<List<TorrentRecord>?> TryGetTorrentsAsync()
     {
