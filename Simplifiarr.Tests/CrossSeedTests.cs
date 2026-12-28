@@ -146,6 +146,11 @@ internal sealed class FakeTorrentClient : ITorrentClient
 
     public List<(string Hash, bool DeleteFiles)> Removed { get; } = [];
 
+    public TorrentClientLayout? Layout { get; set; }
+
+    public Task<TorrentClientLayout?> GetLayoutAsync() =>
+        Task.FromResult(Layout);
+
     public Task<string?> AddTagAsync(string torrentHash, string tag)
     {
         var torrent = Torrents.FirstOrDefault(entry => string.Equals(entry.TorrentHash, torrentHash, StringComparison.OrdinalIgnoreCase));

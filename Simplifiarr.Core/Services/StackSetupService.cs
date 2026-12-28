@@ -56,8 +56,10 @@ public sealed class RetagPlan
 /// Checks that the torrent client, Radarr, Sonarr, Seerr and Jellyfin are set up the
 /// way Simplifiarr expects, and changes what it safely can:
 ///
-///   - new downloads land on the downloads drive, and new titles are added
-///     to a library there (so every import is a hardlink);
+///   - with a downloads drive, new downloads land on it and new titles are
+///     added to a library there (so every import is a hardlink);
+///   - with downloads on each drive, every drive with a library has a
+///     download client saving to it, and new titles get its tag;
 ///   - each title already on another drive downloads to that drive, by its
 ///     tag (so its new episodes and upgrades are hardlinked too);
 ///   - Radarr and Sonarr hardlink rather than copy;
@@ -114,11 +116,13 @@ public sealed class StackSetupService : IStackSetupService
         var layout = await _client.GetLayoutAsync();
         var checks = new List<SetupCheck>();
 
-        if (downloadsRoot is null)
+        // Blank is a choice of its own (each drive has its own downloads);
+        // only a picked drive that can't be used is a problem.
+        if (downloadsRoot is null && !EachDriveHasDownloads(settings))
         {
             checks.Add(new SetupCheck(
-                "downloads-drive", "Simplifiarr", "A downloads drive is picked", SetupStatus.Manual,
-                "Pick the drive new downloads land on under Settings, Drives. Most checks here follow from it."));
+                "downloads-drive", "Simplifiarr", "The downloads drive can be used", SetupStatus.Manual,
+                $"\"{settings.DownloadsDrive}\" is picked, but it's turned off, removed or has no folders. Pick another under Settings, Drives, or \"Each drive has its own downloads\"."));
         }
 
         checks.Add(TorrentClientCheck(settings, downloadsRoot, layout));
@@ -184,11 +188,20 @@ public sealed class StackSetupService : IStackSetupService
 
     private SetupCheck TorrentClientCheck(SimplifiarrSettings settings, string? downloadsRoot, TorrentClientLayout? layout)
     {
+        if (EachDriveHasDownloads(settings))
+        {
+            const string PerDrive = "Its categories' folders can be read";
+
+            return layout is null
+                ? new SetupCheck("client-save", _client.Name, PerDrive, SetupStatus.Manual, $"Couldn't read {_client.Name}'s settings. Check its address in Settings.")
+                : new SetupCheck("client-save", _client.Name, PerDrive, SetupStatus.Ok, "Each drive has its own downloads, so each category's folder decides the drive.");
+        }
+
         const string Title = "New torrents are saved on the downloads drive";
 
         if (downloadsRoot is null)
         {
-            return new SetupCheck("client-save", _client.Name, Title, SetupStatus.Skipped, "No downloads drive picked yet.");
+            return new SetupCheck("client-save", _client.Name, Title, SetupStatus.Skipped, "The picked downloads drive can't be used.");
         }
 
         if (layout is null)
@@ -251,7 +264,13 @@ public sealed class StackSetupService : IStackSetupService
             return checks;
         }
 
-        var defaultDrive = downloadsRoot ?? untagged.Select(client => RootOf(layout.FolderOf(client.Category))).FirstOrDefault();
+        var defaultDrive = DefaultDrive(downloadsRoot, clients, layout);
+        var eachDrive = EachDriveHasDownloads(settings);
+
+        if (eachDrive)
+        {
+            checks.Add(EachDriveClientCheck(settings, app, roots, clients, layout));
+        }
 
         if (downloadsRoot is not null)
         {
@@ -270,10 +289,11 @@ public sealed class StackSetupService : IStackSetupService
         }
 
         // Each title downloads to the drive it lives on.
-        if (defaultDrive is not null)
+        if (clients.Count > 0)
         {
             var routing = Routing(clients, layout);
-            var plan = PlanRetag(await TitlesAsync(app), routing, defaultDrive);
+            var titles = await TitlesAsync(app);
+            var plan = PlanRetag(titles, routing, defaultDrive);
             var tagWord = app.Kind == StorageKinds.Tv ? "show" : "movie";
 
             checks.Add(
@@ -285,9 +305,93 @@ public sealed class StackSetupService : IStackSetupService
                         $"{plan.Titles} {tagWord}(s) download to a different drive than they live on, so their new episodes and upgrades are copied instead of linked. " +
                         "Their drive tags are changed to match; nothing on disk moves.",
                         $"Retag {plan.Titles}"));
+
+            if (eachDrive)
+            {
+                checks.Add(await NewTitlesCheckAsync(app, roots, titles, routing, defaultDrive));
+            }
         }
 
         return checks;
+    }
+
+    // With downloads on each drive: every drive the app has a library on
+    // needs a download client saving there, and at most one drive can be the
+    // one titles without a tag use.
+    private SetupCheck EachDriveClientCheck(
+        SimplifiarrSettings settings,
+        ArrApp app,
+        IReadOnlyList<string> roots,
+        IReadOnlyList<DownloadClient> clients,
+        TorrentClientLayout layout)
+    {
+        var id = $"{Key(app.Kind)}-client";
+        const string Title = "Every drive with a library has a download client";
+
+        if (clients.Count == 0)
+        {
+            return new SetupCheck(id, app.Name, Title, SetupStatus.Skipped, $"{app.Name} has no {_client.Name} download client turned on, so there's nothing to compare.");
+        }
+
+        var problems = new List<string>();
+
+        var unserved =
+            roots
+                .Where(root => !clients.Any(client => SameDrive(layout.FolderOf(client.Category), root)))
+                .Select(RootOf)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+        if (unserved.Count > 0)
+        {
+            var folders = unserved.Select(drive => DownloadsFolderOn(settings, app.Kind, drive) is { } folder ? $"{drive} ({folder})" : drive);
+
+            problems.Add(
+                $"Nothing downloads to {string.Join(", ", folders)}, so what {app.Name} adds there is copied instead of linked. " +
+                $"For each, make a {_client.Name} category that saves on that drive, then a download client in {app.Name} with that category and a tag of its own.");
+        }
+
+        var untagged = clients.Where(client => client.Tags.Count == 0).ToList();
+
+        if (DrivesOf(untagged, layout).Count > 1)
+        {
+            problems.Add(
+                $"{string.Join(", ", untagged.Select(client => $"\"{client.Name}\" ({layout.FolderOf(client.Category)})"))} have no tags but save to different drives, " +
+                "so a title without a tag can land on any of them. Give all but one a tag of its own.");
+        }
+
+        return problems.Count == 0
+            ? new SetupCheck(id, app.Name, Title, SetupStatus.Ok, $"Its download clients save to {string.Join(", ", DrivesOf(clients, layout))}.")
+            : new SetupCheck(id, app.Name, Title, SetupStatus.Manual, string.Join(" ", problems));
+    }
+
+    // With downloads on each drive: a new title has no tag yet, so its first
+    // download would go to the wrong drive. The app's own auto tagging gives
+    // it the drive's tag as it's added.
+    private async Task<SetupCheck> NewTitlesCheckAsync(
+        ArrApp app,
+        IReadOnlyList<string> roots,
+        IReadOnlyList<TaggedTitle> titles,
+        IReadOnlyDictionary<int, string> routing,
+        string? defaultDrive)
+    {
+        var id = $"{Key(app.Kind)}-autotag";
+        const string Title = "New titles download to the drive they're added to";
+
+        if (await AutoTagsAsync(app) is not { } rules)
+        {
+            return new SetupCheck(id, app.Name, Title, SetupStatus.Skipped,
+                $"This version of {app.Name} has no auto tagging. Give each new title its drive's tag as you add it, or update {app.Name}.");
+        }
+
+        var missing = MissingAutoTags(roots, titles, routing, defaultDrive, rules);
+
+        return missing.Count == 0
+            ? new SetupCheck(id, app.Name, Title, SetupStatus.Ok, "Each library whose drive needs a tag gives it to new titles.")
+            : new SetupCheck(id, app.Name, Title, SetupStatus.CanFix,
+                $"A new title in {string.Join(", ", missing.Select(rule => rule.Root))} gets no drive tag, so its first download lands on another drive. " +
+                $"An auto tagging rule in {app.Name} for each library puts the tag on.",
+                $"Add {missing.Count} rule(s)");
     }
 
     private async Task<SetupCheck> SeerrCheckAsync(SimplifiarrSettings settings, string kind, string? downloadsRoot)
@@ -296,9 +400,14 @@ public sealed class StackSetupService : IStackSetupService
         var name = kind == StorageKinds.Tv ? "Sonarr" : "Radarr";
         var title = $"New {(kind == StorageKinds.Tv ? "shows" : "movies")} requested in Seerr land on the downloads drive";
 
+        if (EachDriveHasDownloads(settings))
+        {
+            return await SeerrEachDriveCheckAsync(settings, kind);
+        }
+
         if (downloadsRoot is null)
         {
-            return new SetupCheck($"seerr-{key}", "Seerr", title, SetupStatus.Skipped, "No downloads drive picked yet.");
+            return new SetupCheck($"seerr-{key}", "Seerr", title, SetupStatus.Skipped, "The picked downloads drive can't be used.");
         }
 
         var server = (await SeerrServersAsync(settings, kind)).FirstOrDefault(IsDefaultServer);
@@ -322,6 +431,24 @@ public sealed class StackSetupService : IStackSetupService
                 $"Its default {name} server adds them to {current}. Give {name} a root folder on {downloadsRoot} first (above).")
             : new SetupCheck($"seerr-{key}", "Seerr", title, SetupStatus.CanFix,
                 $"Its default {name} server adds them to {current}, so they download to {downloadsRoot} and get copied there.", $"Use {target}");
+    }
+
+    // Any library will do: the Radarr or Sonarr checks see to it that what's
+    // added there downloads to the same drive.
+    private async Task<SetupCheck> SeerrEachDriveCheckAsync(SimplifiarrSettings settings, string kind)
+    {
+        var id = $"seerr-{Key(kind)}";
+        var name = kind == StorageKinds.Tv ? "Sonarr" : "Radarr";
+        var title = $"New {(kind == StorageKinds.Tv ? "shows" : "movies")} requested in Seerr have a library to go to";
+
+        if ((await SeerrServersAsync(settings, kind)).FirstOrDefault(IsDefaultServer) is not { } server)
+        {
+            return new SetupCheck(id, "Seerr", title, SetupStatus.Skipped, $"Seerr has no default {name} server.");
+        }
+
+        return NullIfBlank(server["activeDirectory"]?.GetValue<string>() ?? string.Empty) is { } folder
+            ? new SetupCheck(id, "Seerr", title, SetupStatus.Ok, $"Its default {name} server adds them to {folder}. {name}'s checks cover which drive that downloads to.")
+            : new SetupCheck(id, "Seerr", title, SetupStatus.Manual, $"Its default {name} server has no root folder. Pick one in Seerr's settings.");
     }
 
     // ------------------------------------------------------------------ fix
@@ -358,6 +485,7 @@ public sealed class StackSetupService : IStackSetupService
                 "hardlinks" => await FixHardlinksAsync(app),
                 "root" => await FixRootAsync(settings, app),
                 "tags" => await FixTagsAsync(app, downloadsRoot),
+                "autotag" => await FixAutoTagsAsync(app, downloadsRoot),
                 _ => "That can't be changed from here."
             };
         }
@@ -415,16 +543,76 @@ public sealed class StackSetupService : IStackSetupService
         }
 
         var clients = await ClientsAsync(app);
-        var defaultDrive = downloadsRoot ?? clients.Where(client => client.Tags.Count == 0).Select(client => RootOf(layout.FolderOf(client.Category))).FirstOrDefault();
-
-        if (defaultDrive is null)
-        {
-            return "There's no download client without tags to compare with.";
-        }
-
-        var plan = PlanRetag(await TitlesAsync(app), Routing(clients, layout), defaultDrive);
+        var plan = PlanRetag(await TitlesAsync(app), Routing(clients, layout), DefaultDrive(downloadsRoot, clients, layout));
 
         return await LogResult(await ApplyAsync(app, plan), $"{app.Name}: {plan.Titles} title(s) retagged to download to their own drive.");
+    }
+
+    private async Task<string?> FixAutoTagsAsync(ArrApp app, string? downloadsRoot)
+    {
+        if (await _client.GetLayoutAsync() is not { } layout)
+        {
+            return $"Couldn't read {_client.Name}'s categories.";
+        }
+
+        if (await AutoTagsAsync(app) is not { } rules)
+        {
+            return $"This version of {app.Name} has no auto tagging.";
+        }
+
+        var clients = await ClientsAsync(app);
+
+        var missing =
+            MissingAutoTags(
+                await RootFoldersAsync(app),
+                await TitlesAsync(app),
+                Routing(clients, layout),
+                DefaultDrive(downloadsRoot, clients, layout),
+                rules);
+
+        foreach (var (root, tag) in missing)
+        {
+            var name = $"Simplifiarr: {root}";
+
+            // One made here before, for a tag that no longer fits, is put right:
+            // the app takes each name once.
+            var existing = rules.FirstOrDefault(rule => string.Equals(rule["name"]?.GetValue<string>(), name, StringComparison.OrdinalIgnoreCase));
+
+            var body = new JsonObject
+            {
+                ["name"] = name,
+                // Another library on the drive can share the tag, and the app
+                // would take it off that one's titles.
+                ["removeTagsAutomatically"] = false,
+                ["tags"] = new JsonArray(tag),
+                ["specifications"] = new JsonArray(
+                    new JsonObject
+                    {
+                        ["name"] = "Library",
+                        ["implementation"] = RootFolderRule,
+                        ["negate"] = false,
+                        ["required"] = false,
+                        ["fields"] = new JsonArray(new JsonObject { ["name"] = "value", ["value"] = root })
+                    })
+            };
+
+            if (existing?["id"]?.GetValue<int>() is { } id)
+            {
+                body["id"] = id;
+            }
+
+            var problem =
+                existing is null
+                    ? await SendAsync(app, HttpMethod.Post, "/api/v3/autotagging", body)
+                    : await SendAsync(app, HttpMethod.Put, $"/api/v3/autotagging/{existing["id"]}", body);
+
+            if (problem is not null)
+            {
+                return problem;
+            }
+        }
+
+        return await LogResult(null, $"{app.Name}: {missing.Count} auto tagging rule(s) added, so new titles download to their own drive.");
     }
 
     private async Task<string?> ApplyAsync(ArrApp app, RetagPlan plan)
@@ -498,11 +686,9 @@ public sealed class StackSetupService : IStackSetupService
             }
 
             var clients = await ClientsAsync(app);
-            var defaultDrive =
-                StorageService.DownloadsDriveRoot(settings) ??
-                clients.Where(client => client.Tags.Count == 0).Select(client => RootOf(layout.FolderOf(client.Category))).FirstOrDefault();
+            var defaultDrive = DefaultDrive(StorageService.DownloadsDriveRoot(settings), clients, layout);
 
-            if (defaultDrive is null || await GetAsync(app, $"/api/v3/{app.Resource}/{itemId}") is not JsonObject item)
+            if (await GetAsync(app, $"/api/v3/{app.Resource}/{itemId}") is not JsonObject item)
             {
                 return null;
             }
@@ -542,59 +728,39 @@ public sealed class StackSetupService : IStackSetupService
 
     /// <summary>
     /// The tags that make each title download to the drive it lives on.
+    /// Tags for another drive come off, and ones that already fit stay.
     /// Titles on <paramref name="defaultDrive"/> need none (the client
-    /// without tags saves there). Elsewhere, a title keeps a tag that already
-    /// fits; otherwise it gets the one most titles in its root folder use for
-    /// that drive. A drive no client saves to is left alone.
+    /// without tags saves there; null when no one drive is that). Elsewhere, a
+    /// title without a fitting tag gets the one most titles in its root folder
+    /// use for that drive. A drive no client saves to is left alone.
     /// </summary>
     public static RetagPlan PlanRetag(
         IReadOnlyList<TaggedTitle> titles,
         IReadOnlyDictionary<int, string> routing,
-        string defaultDrive,
+        string? defaultDrive,
         int? onlyId = null)
     {
         var plan = new RetagPlan();
-
-        var used =
-            titles
-                .SelectMany(title => title.Tags
-                    .Where(tag => routing.TryGetValue(tag, out var drive) && SameDrive(drive, title.Path))
-                    .Select(tag => (Root: Normalize(title.RootFolder), Tag: tag)))
-                .GroupBy(entry => entry.Root, StringComparer.OrdinalIgnoreCase)
-                .ToDictionary(
-                    group => group.Key,
-                    group => group.GroupBy(entry => entry.Tag).OrderByDescending(tags => tags.Count()).Select(tags => tags.Key).ToList(),
-                    StringComparer.OrdinalIgnoreCase);
+        var used = UsedTags(titles, routing);
 
         foreach (var title in titles.Where(title => onlyId is null || title.Id == onlyId))
         {
             var have = title.Tags.Where(routing.ContainsKey).ToList();
-            int? want;
+            var wrong = have.Where(tag => !SameDrive(routing[tag], title.Path)).ToList();
+            int? missing = null;
 
-            if (SameDrive(title.Path, defaultDrive))
+            if (wrong.Count == have.Count && !SameDrive(title.Path, defaultDrive))
             {
-                want = null;
-            }
-            else
-            {
-                var candidates = routing.Where(pair => SameDrive(pair.Value, title.Path)).Select(pair => pair.Key).OrderBy(tag => tag).ToList();
+                missing = TagFor(title.Path, title.RootFolder, routing, used);
 
-                if (candidates.Count == 0)
+                if (missing is null)
                 {
                     plan.NoClientForDrive++;
                     continue;
                 }
-
-                want =
-                    have.Where(candidates.Contains).Select(tag => (int?)tag).FirstOrDefault() ??
-                    used.GetValueOrDefault(Normalize(title.RootFolder))?.Where(candidates.Contains).Select(tag => (int?)tag).FirstOrDefault() ??
-                    candidates[0];
             }
 
-            var wrong = have.Where(tag => tag != want).ToList();
-            var missing = want is { } needed && !have.Contains(needed);
-
-            if (wrong.Count == 0 && !missing)
+            if (wrong.Count == 0 && missing is null)
             {
                 continue;
             }
@@ -606,13 +772,78 @@ public sealed class StackSetupService : IStackSetupService
                 Into(plan.Remove, tag).Add(title.Id);
             }
 
-            if (missing)
+            if (missing is { } needed)
             {
-                Into(plan.Add, want!.Value).Add(title.Id);
+                Into(plan.Add, needed).Add(title.Id);
             }
         }
 
         return plan;
+    }
+
+    // For each root folder, the fitting tags its titles have, most used first.
+    private static Dictionary<string, List<int>> UsedTags(IReadOnlyList<TaggedTitle> titles, IReadOnlyDictionary<int, string> routing) =>
+        titles
+            .SelectMany(title => title.Tags
+                .Where(tag => routing.TryGetValue(tag, out var drive) && SameDrive(drive, title.Path))
+                .Select(tag => (Root: Normalize(title.RootFolder), Tag: tag)))
+            .GroupBy(entry => entry.Root, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(
+                group => group.Key,
+                group => group.GroupBy(entry => entry.Tag).OrderByDescending(tags => tags.Count()).Select(tags => tags.Key).ToList(),
+                StringComparer.OrdinalIgnoreCase);
+
+    // The tag that sends downloads to the drive a path is on, or null when no client saves there.
+    private static int? TagFor(string path, string rootFolder, IReadOnlyDictionary<int, string> routing, Dictionary<string, List<int>> used)
+    {
+        var candidates = routing.Where(pair => SameDrive(pair.Value, path)).Select(pair => pair.Key).OrderBy(tag => tag).ToList();
+
+        return candidates.Count == 0
+            ? null
+            : used.GetValueOrDefault(Normalize(rootFolder))?.Where(candidates.Contains).Select(tag => (int?)tag).FirstOrDefault() ?? candidates[0];
+    }
+
+    /// <summary>
+    /// The root folders whose new titles need a drive tag that no auto tagging
+    /// rule gives them, and the tag. One on <paramref name="defaultDrive"/>
+    /// needs none, and one on a drive no client saves to can't have one.
+    /// </summary>
+    public static List<(string Root, int Tag)> MissingAutoTags(
+        IReadOnlyList<string> rootFolders,
+        IReadOnlyList<TaggedTitle> titles,
+        IReadOnlyDictionary<int, string> routing,
+        string? defaultDrive,
+        IReadOnlyList<JsonObject> rules)
+    {
+        var used = UsedTags(titles, routing);
+        var missing = new List<(string Root, int Tag)>();
+
+        foreach (var root in rootFolders)
+        {
+            if (!SameDrive(root, defaultDrive) &&
+                TagFor(root, root, routing, used) is { } tag &&
+                !rules.Any(rule => TagsNewTitles(rule, root, routing)))
+            {
+                missing.Add((root, tag));
+            }
+        }
+
+        return missing;
+    }
+
+    // The rule gives every title in this root folder a tag for its drive. One
+    // with any other condition only covers some of them.
+    private static bool TagsNewTitles(JsonObject rule, string root, IReadOnlyDictionary<int, string> routing)
+    {
+        var conditions = (rule["specifications"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+
+        return conditions.Count == 1 &&
+            conditions[0]["implementation"]?.GetValue<string>() == RootFolderRule &&
+            conditions[0]["negate"]?.GetValue<bool>() != true &&
+            (conditions[0]["fields"] as JsonArray ?? [])
+                .OfType<JsonObject>()
+                .Any(field => field["name"]?.GetValue<string>() == "value" && SamePath(field["value"]?.GetValue<string>() ?? string.Empty, root)) &&
+            TagsOf(rule).Any(tag => routing.TryGetValue(tag, out var drive) && SameDrive(drive, root));
     }
 
     private static List<int> Into(Dictionary<int, List<int>> map, int tag)
@@ -643,6 +874,19 @@ public sealed class StackSetupService : IStackSetupService
 
         return routing;
     }
+
+    private static List<string> DrivesOf(IEnumerable<DownloadClient> clients, TorrentClientLayout layout) =>
+        clients
+            .Select(client => RootOf(layout.FolderOf(client.Category)))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+    // The drive a title without a drive tag downloads to: the downloads
+    // drive, or the one drive the clients without tags save to. Null when
+    // there's no such client, or they save to several drives.
+    private static string? DefaultDrive(string? downloadsRoot, IEnumerable<DownloadClient> clients, TorrentClientLayout layout) =>
+        downloadsRoot ??
+        (DrivesOf(clients.Where(client => client.Tags.Count == 0), layout) is [var only] ? only : null);
 
     // ------------------------------------------------------------- reading
 
@@ -687,6 +931,22 @@ public sealed class StackSetupService : IStackSetupService
             .Select(root => root["path"]?.GetValue<string>())
             .OfType<string>()
             .ToList();
+
+    // The condition Radarr and Sonarr call "Root Folder".
+    private const string RootFolderRule = "RootFolderSpecification";
+
+    // Null when the app is too old to have auto tagging.
+    private async Task<List<JsonObject>?> AutoTagsAsync(ArrApp app)
+    {
+        try
+        {
+            return ((await GetAsync(app, "/api/v3/autotagging") as JsonArray) ?? []).OfType<JsonObject>().ToList();
+        }
+        catch (HttpRequestException exception) when (exception.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            return null;
+        }
+    }
 
     private static List<int> TagsOf(JsonObject item) =>
         (item["tags"] as JsonArray ?? []).Select(tag => tag!.GetValue<int>()).ToList();
@@ -770,6 +1030,16 @@ public sealed class StackSetupService : IStackSetupService
 
     private static string Key(string kind) => kind == StorageKinds.Tv ? "tv" : "movies";
 
+    private static bool EachDriveHasDownloads(SimplifiarrSettings settings) =>
+        string.IsNullOrWhiteSpace(settings.DownloadsDrive);
+
+    // The downloads folder set in Settings for this kind on a drive.
+    private static string? DownloadsFolderOn(SimplifiarrSettings settings, string kind, string drive) =>
+        settings.DriveProfiles
+            .Where(profile => profile.Enabled)
+            .Select(profile => kind == StorageKinds.Tv ? profile.TvDownloads : profile.MovieDownloads)
+            .FirstOrDefault(folder => SameDrive(folder, drive));
+
     private static string? DownloadsFolder(SimplifiarrSettings settings) =>
         DownloadsProfile(settings) is { DownloadPath.Length: > 0 } profile ? profile.DownloadPath : null;
 
@@ -800,7 +1070,7 @@ public sealed class StackSetupService : IStackSetupService
         }
     }
 
-    private static bool SameDrive(string a, string b) =>
+    private static bool SameDrive(string? a, string? b) =>
         !string.IsNullOrWhiteSpace(a) && !string.IsNullOrWhiteSpace(b) &&
         string.Equals(RootOf(a), RootOf(b), StringComparison.OrdinalIgnoreCase);
 

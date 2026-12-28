@@ -23,7 +23,12 @@
 <details class="mb-3">
     <summary>What Simplifiarr expects</summary>
     <ul class="mt-2 text-muted">
-        <li>New torrents are saved on the downloads drive picked in <a href="settings">Settings</a>, and new titles are added to a library there, so every import is a hardlink.</li>
+        <li>A download lands on the same drive as the library it goes to, so every import is a hardlink. <a href="settings">Settings</a> says which way:
+            <ul>
+                <li><strong>Each drive has its own downloads:</strong> every drive with a library has a download client in Radarr or Sonarr that saves there, with its own tag, and new titles get their drive's tag as they're added.</li>
+                <li><strong>One downloads drive:</strong> new torrents are saved there, and new titles are added to a library there.</li>
+            </ul>
+        </li>
         <li>A title already on another drive downloads to that drive: its Radarr or Sonarr tag picks a download client whose category saves there. When Storage moves a title, its tag moves with it.</li>
         <li>Radarr and Sonarr hardlink imports instead of copying them.</li>
         <li>The folders Jellyfin's libraries read are there. After files move or a drive goes, Jellyfin still lists what was in them, but it won't play.</li>
