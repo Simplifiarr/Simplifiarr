@@ -62,9 +62,28 @@ else
                             <span class="pill @PillClass(check.Status) ms-1">@PillText(check.Status)</span>
                         </div>
                         <div class="action-row-detail">@check.Detail</div>
+                        @if (_confirming == check.Id)
+                        {
+                            <div class="action-row-detail mt-2"><strong>@check.Confirm</strong></div>
+                        }
                     </div>
 
-                    @if (check.Status == SetupStatus.CanFix)
+                    @if (check.Status == SetupStatus.CanFix && _confirming == check.Id)
+                    {
+                        <div class="d-flex flex-wrap gap-2">
+                            <button type="button" class="btn btn-primary btn-sm text-nowrap" disabled="@_busy" @onclick="() => FixAsync(check)">
+                                @(_fixing == check.Id ? "Clearing..." : "Yes, do it")
+                            </button>
+                            <button type="button" class="btn btn-secondary btn-sm" disabled="@_busy" @onclick="() => _confirming = null">Cancel</button>
+                        </div>
+                    }
+                    else if (check.Status == SetupStatus.CanFix && check.Confirm is not null)
+                    {
+                        <button type="button" class="btn btn-primary btn-sm text-nowrap" disabled="@_busy" @onclick="() => _confirming = check.Id">
+                            @check.FixLabel...
+                        </button>
+                    }
+                    else if (check.Status == SetupStatus.CanFix)
                     {
                         <button type="button" class="btn btn-primary btn-sm text-nowrap" disabled="@_busy" @onclick="() => FixAsync(check)">
                             @(_fixing == check.Id ? "Changing..." : check.FixLabel ?? "Fix")
@@ -81,12 +100,13 @@ else
     private List<SetupCheck>? _checks;
     private bool _checking;
     private string? _fixing;
+    private string? _confirming;
     private string _status = string.Empty;
 
     private bool _busy => _checking || _fixing is not null;
 
     private List<SetupCheck> Fixable =>
-        _checks?.Where(check => check.Status == SetupStatus.CanFix).ToList() ?? [];
+        _checks?.Where(check => check.Status == SetupStatus.CanFix && check.Confirm is null).ToList() ?? [];
 
     protected override Task OnInitializedAsync() =>
         CheckAsync();
@@ -122,6 +142,7 @@ else
         {
             var problem = await SetupService.FixAsync(check.Id);
 
+            _confirming = null;
             _status = problem is null ? $"Done: {check.Title.ToLowerInvariant()}." : $"{check.Title}: {problem}";
         }
         finally

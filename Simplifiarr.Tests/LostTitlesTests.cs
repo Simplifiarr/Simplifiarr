@@ -127,7 +127,7 @@ internal sealed class PlainNaming : IArrNamingService
 [TestClass]
 public class LostTitlesTests : TempFolderTest
 {
-    private sealed class Jellyfin(List<string> log, Func<string[]> folders) : HttpMessageHandler
+    private sealed class Jellyfin(List<string> log, Func<string[]> folders, Func<IEnumerable<(string Type, string Name, string Path)>> items) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -141,7 +141,12 @@ public class LostTitlesTests : TempFolderTest
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent(
-                    path == "/Library/VirtualFolders" ? JsonSerializer.Serialize(new[] { new { ItemId = "tv", Name = "Shows", Locations = folders() } }) : "{}",
+                    path == "/Library/VirtualFolders" ? JsonSerializer.Serialize(new[] { new { ItemId = "tv", Name = "Shows", Locations = folders() } })
+                    : path == "/Items" ? JsonSerializer.Serialize(new
+                    {
+                        Items = items().Where(item => request.RequestUri.Query.Contains(item.Type)).Select(item => new { Id = item.Path, item.Name, item.Type, item.Path })
+                    })
+                    : "{}",
                     Encoding.UTF8,
                     "application/json")
             });
@@ -150,6 +155,8 @@ public class LostTitlesTests : TempFolderTest
 
     private readonly List<string> _log = [];
     private readonly HashSet<string> _off = [];
+    private readonly List<string> _read = [];
+    private readonly List<(string Type, string Name, string Path)> _listed = [];
     private string _oldTv = default!;
     private string _newTv = default!;
     private string _downloads = default!;
@@ -176,6 +183,8 @@ public class LostTitlesTests : TempFolderTest
         {
             Directory.CreateDirectory(folder);
         }
+
+        _read.AddRange([_oldTv, _newTv]);
 
         _saved =
             new SimplifiarrSettings
@@ -212,7 +221,7 @@ public class LostTitlesTests : TempFolderTest
 
         return new LostTitlesService(
             settings, _arr, new FileInventoryCacheService(new FileScannerService()), _client, new ReleaseParser(), _naming, links, _history,
-            new JellyfinClient(new HttpClient(new Jellyfin(_log, () => [_oldTv, _newTv])), settings))
+            new JellyfinClient(new HttpClient(new Jellyfin(_log, () => [.. _read], () => _listed)), settings))
         {
             ListingMaxAge = TimeSpan.Zero,
             DriveOf = DriveOf,
@@ -563,6 +572,103 @@ public class LostTitlesTests : TempFolderTest
         Assert.IsTrue((await _service.UndoAsync(record.Id)).Succeeded);
         Assert.IsFalse(File.Exists(library));
         Assert.AreEqual(201, new FileInfo(download).Length);
+    }
+
+    /// <summary>A show Jellyfin lists with one episode.</summary>
+    private void Listed(string root, string name)
+    {
+        _listed.Add(("Series", name, Path.Combine(root, name)));
+        _listed.Add(("Episode", "One", Path.Combine(root, name, "Season 01", "one.mkv")));
+    }
+
+    [TestMethod]
+    public async Task An_empty_folder_nobody_repaired_is_cleared_with_the_button_only()
+    {
+        Listed(_oldTv, "Tide Tables");
+        Listed(_oldTv, "Harbour Lights");
+        Listed(_newTv, "Harbour Lights");
+        Directory.CreateDirectory(Path.Combine(_newTv, "Harbour Lights"));
+
+        // Requested, nothing downloaded yet: nothing to download again.
+        Show(3, "Low Tide");
+
+        _saved.FixLostTitles = true;
+        await _service.RunAfterScanAsync();
+
+        var found = _service.Last!.Emptied.Single();
+        Assert.IsNull(found.Waiting);
+        CollectionAssert.AreEqual(new[] { "Harbour Lights", "Tide Tables" }, found.Listed.ToArray());
+        CollectionAssert.AreEqual(new[] { "Tide Tables" }, found.OnlyHere.ToArray());
+        Assert.IsFalse(File.Exists(Keep), "Never by itself.");
+
+        Assert.IsTrue((await _service.FinishEmptiedAsync(library => library.Path == _oldTv)).Single().Succeeded);
+        Assert.IsTrue(File.Exists(Keep));
+        CollectionAssert.AreEqual(new[] { "jellyfin /Library/Refresh" }, _log);
+        Assert.IsEmpty(_service.Last!.Emptied);
+    }
+
+    [TestMethod]
+    public async Task A_deleted_library_folder_is_made_again_to_clear_it()
+    {
+        var gone = Path.Combine(Folder, "c", "Cartoons");
+        _read.Add(gone);
+        Listed(gone, "Tide Tables");
+
+        var found = (await _service.FindEmptiedAsync()).Single();
+        Assert.IsTrue(found.Missing);
+        Assert.IsNull(found.Waiting, "The folder next to it is there, so the drive is on.");
+
+        Assert.IsTrue((await _service.FinishEmptiedAsync()).Single().Succeeded);
+        Assert.IsTrue(File.Exists(Path.Combine(gone, ".keep")));
+
+        // With nothing else on the drive it could be another disk.
+        Directory.Delete(gone, true);
+        Directory.Delete(_oldTv);
+        Assert.IsNotNull((await _service.FindEmptiedAsync()).Single(library => library.Path == gone).Waiting);
+        Assert.IsEmpty(await _service.FinishEmptiedAsync());
+        Assert.IsFalse(Directory.Exists(gone));
+
+        // A drive that is off isn't even listed.
+        _off.Add("C");
+        Assert.IsEmpty(await _service.FindEmptiedAsync());
+    }
+
+    [TestMethod]
+    public async Task A_folder_a_monitored_title_with_files_points_at_is_not_cleared()
+    {
+        Listed(_oldTv, "Tide Tables");
+        Show(1, "Tide Tables", Recorded(1, 1, 101));
+
+        StringAssert.Contains((await _service.FindEmptiedAsync()).Single().Waiting, "download them again: Tide Tables");
+        Assert.IsEmpty(await _service.FinishEmptiedAsync());
+        Assert.IsFalse(File.Exists(Keep));
+
+        // Sonarr can't be asked: no telling.
+        _arr.Unreachable = true;
+        StringAssert.Contains((await _service.FindEmptiedAsync()).Single().Waiting, "couldn't be asked");
+        _arr.Unreachable = false;
+
+        _arr.Titles[0] = _arr.Titles[0] with { Item = _arr.Titles[0].Item with { Monitored = false } };
+        Assert.HasCount(1, await _service.FinishEmptiedAsync());
+    }
+
+    [TestMethod]
+    public async Task A_show_whose_library_folder_was_deleted_is_fixed_by_hand()
+    {
+        LostShow();
+        Directory.CreateDirectory(Path.Combine(Folder, "c", "Movies", "Low Tide"));
+        Directory.Delete(_oldTv);
+        _saved.FixLostTitles = true;
+
+        await _service.RunAfterScanAsync();
+        var title = _service.Last!.Titles.Single();
+        Assert.IsTrue(title.CanFix && !title.CanFixByItself, title.Reason);
+        Assert.IsFalse(Directory.Exists(NewShow));
+
+        var outcomes = await _service.FixAsync([title]);
+        Assert.IsTrue(outcomes.Single().Succeeded, outcomes[0].Message);
+        Assert.HasCount(3, _arr.Titles[0].Files);
+        Assert.IsFalse(Directory.Exists(_oldTv), "Only made again with its own button.");
     }
 
     private sealed class SonarrApi : HttpMessageHandler

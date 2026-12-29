@@ -48,9 +48,48 @@ public sealed record LostTitle
     public bool CanFixByItself => CanFix && OnlyByHand is null;
 }
 
-/// <summary>A library folder a repair left empty, which Jellyfin skips until something is in it.</summary>
-/// <param name="Waiting">Why it has to stay empty for now; null when it can be finished.</param>
-public sealed record EmptiedLibrary(string Path, string? Waiting);
+/// <summary>
+/// A folder one of Jellyfin's libraries reads that is empty or gone.
+/// Jellyfin skips it until something is in it, so whatever it listed there
+/// stays listed and doesn't play.
+/// </summary>
+/// <param name="Waiting">Why it has to stay as it is for now; null when it can be finished.</param>
+public sealed record EmptiedLibrary(string Path, string? Waiting)
+{
+    /// <summary>The Jellyfin library that reads it.</summary>
+    public string Library { get; init; } = string.Empty;
+
+    /// <summary>Not there at all, rather than empty.</summary>
+    public bool Missing { get; init; }
+
+    /// <summary>None of its library's folders is there.</summary>
+    public bool WholeLibrary { get; init; }
+
+    /// <summary>What Jellyfin still lists in it.</summary>
+    public IReadOnlyList<string> Listed { get; init; } = [];
+
+    /// <summary>The movies and shows among those that Jellyfin has nowhere else.</summary>
+    public IReadOnlyList<string> OnlyHere { get; init; } = [];
+
+    /// <summary>What to know before finishing it.</summary>
+    public string? Note { get; init; }
+
+    /// <summary>A repair emptied it and nothing points there, so it needs no asking.</summary>
+    public bool ByItself { get; init; }
+
+    public string Describe()
+    {
+        static string Few(IReadOnlyList<string> names) =>
+            string.Join(", ", names.Take(5)) + (names.Count > 5 ? $" and {names.Count - 5} more" : string.Empty);
+
+        return
+            $"{Path} {(Missing ? "isn't there" : "is empty")}" +
+            (Listed.Count > 0 ? $", but Jellyfin still lists {Listed.Count:N0} title(s) in it: {Few(Listed)}." : ".") +
+            (OnlyHere.Count > 0 ? $" Jellyfin has no other copy of {Few(OnlyHere)}." : string.Empty) +
+            (Note is null ? string.Empty : $" {Note}") +
+            (Waiting is null ? string.Empty : $" {Waiting}");
+    }
+}
 
 public sealed class LostTitlesResult
 {

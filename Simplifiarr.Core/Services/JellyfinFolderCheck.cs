@@ -1,4 +1,4 @@
-using Simplifiarr.Core.Utilities;
+using Simplifiarr.Core.Models;
 
 namespace Simplifiarr.Core.Services;
 
@@ -16,14 +16,12 @@ public static class JellyfinFolderCheck
 
     /// <param name="exists">Whether a folder is there.</param>
     /// <param name="countAsync">How many titles Jellyfin lists in a library, by its id; null when it can't say.</param>
-    /// <param name="isEmpty">Whether a folder that is there has nothing at all in it.</param>
-    /// <param name="listedPathsAsync">Where everything Jellyfin lists is; only asked when a folder is empty.</param>
+    /// <param name="emptied">The empty or missing folders it still lists titles in; null when that wasn't looked at.</param>
     public static async Task<List<SetupCheck>> CheckAsync(
         IReadOnlyList<JellyfinLibrary> libraries,
         Func<string, bool> exists,
         Func<string, Task<int?>> countAsync,
-        Func<string, bool>? isEmpty = null,
-        Func<Task<IReadOnlyList<string>>>? listedPathsAsync = null)
+        IReadOnlyList<EmptiedLibrary>? emptied = null)
     {
         var folders =
             libraries
@@ -65,59 +63,55 @@ public static class JellyfinFolderCheck
                     (count > 0 ? $", so the {count:N0} title(s) it still lists won't play." : "."));
             }
 
+            var listed = emptied?.Where(library => library is { Missing: true, WholeLibrary: true }).ToList() ?? [];
+
             checks.Add(
-                new SetupCheck("jellyfin-libraries", "Jellyfin", LibrariesTitle, SetupStatus.Manual,
-                    $"{string.Join(" ", parts)} If the files moved, add their new folder and take the old one out. If a drive is off, turn it on. {How}."));
+                Offer("jellyfin-libraries", LibrariesTitle,
+                    $"{string.Join(" ", parts)}{Described(listed)} If the files moved, add their new folder and take the old one out. If a drive is off, turn it on. {How}.", listed));
         }
+
+        var missing = emptied?.Where(library => library is { Missing: true, WholeLibrary: false }).ToList() ?? [];
 
         checks.Add(
             some.Count == 0
                 ? new SetupCheck("jellyfin-folders", "Jellyfin", FoldersTitle, SetupStatus.Ok, "No other folder is missing.")
-                : new SetupCheck("jellyfin-folders", "Jellyfin", FoldersTitle, SetupStatus.Manual,
-                    $"Not there: {string.Join(", ", some.SelectMany(entry => entry.Gone.Select(folder => $"{folder} ({entry.Library.Name})")))}. " +
-                    $"Anything Jellyfin lists in them won't play. If a drive is gone for good, take its folders out; if it's only off, turn it on. {How}."));
+                : Offer("jellyfin-folders", FoldersTitle,
+                    $"Not there: {string.Join(", ", some.SelectMany(entry => entry.Gone.Select(folder => $"{folder} ({entry.Library.Name})")))}.{Described(missing)} " +
+                    $"Anything Jellyfin lists in them won't play. If a drive is gone for good, take its folders out; if it's only off, turn it on. {How}.", missing));
 
-        if (isEmpty is not null && listedPathsAsync is not null)
+        if (emptied is not null)
         {
-            checks.Add(await EmptyCheckAsync(folders.SelectMany(entry => entry.Library.Folders.Except(entry.Gone)).Where(exists), isEmpty, listedPathsAsync));
+            var empty = emptied.Where(library => !library.Missing).ToList();
+
+            checks.Add(
+                empty.Count == 0
+                    ? new SetupCheck("jellyfin-empty", "Jellyfin", EmptyTitle, SetupStatus.Ok, "None does.")
+                    : Offer("jellyfin-empty", EmptyTitle, $"{string.Join(" ", empty.Select(library => library.Describe()))} They won't play, and Jellyfin skips an empty folder, so a rescan doesn't clear them.", empty));
         }
 
         return checks;
     }
 
-    // Jellyfin skips a library folder with nothing at all in it, so a rescan
-    // never clears what it listed there before it was emptied.
-    private static async Task<SetupCheck> EmptyCheckAsync(IEnumerable<string> there, Func<string, bool> isEmpty, Func<Task<IReadOnlyList<string>>> listedPathsAsync)
+    private static string Described(IReadOnlyList<EmptiedLibrary> folders) =>
+        string.Concat(folders.Select(folder => $" {folder.Describe()}"));
+
+    /// <summary>A check with a button, when at least one of these folders can be finished.</summary>
+    private static SetupCheck Offer(string id, string title, string detail, IReadOnlyList<EmptiedLibrary> folders)
     {
-        var empty = there.Where(isEmpty).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        var parts = new List<string>();
+        var ready = folders.Where(folder => folder.Waiting is null).ToList();
 
-        if (empty.Count > 0)
+        if (ready.Count == 0)
         {
-            var listed = await listedPathsAsync();
-
-            foreach (var folder in empty)
-            {
-                var titles =
-                    listed
-                        .Where(path => PathContainment.IsPathUnderRoot(path, folder))
-                        .Select(path => Path.GetRelativePath(folder, path).Split('\\', '/')[0])
-                        .Where(name => name is not ("." or ""))
-                        .Distinct(StringComparer.OrdinalIgnoreCase)
-                        .Order(StringComparer.OrdinalIgnoreCase)
-                        .ToList();
-
-                if (titles.Count > 0)
-                {
-                    parts.Add($"{folder} is empty, but Jellyfin still lists {titles.Count:N0} title(s) in it: {string.Join(", ", titles.Take(5))}{(titles.Count > 5 ? "..." : string.Empty)}.");
-                }
-            }
+            return new SetupCheck(id, "Jellyfin", title, SetupStatus.Manual, detail);
         }
 
-        return parts.Count == 0
-            ? new SetupCheck("jellyfin-empty", "Jellyfin", EmptyTitle, SetupStatus.Ok, "None does.")
-            : new SetupCheck("jellyfin-empty", "Jellyfin", EmptyTitle, SetupStatus.Manual,
-                $"{string.Join(" ", parts)} They won't play, and Jellyfin skips an empty folder, so a rescan doesn't clear them. " +
-                "Look at Lost titles in Folder Fixer first: putting any file in the folder while Sonarr or Radarr still points there can make them download everything again.");
+        var only = ready.SelectMany(folder => folder.OnlyHere).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+        return new SetupCheck(id, "Jellyfin", title, SetupStatus.CanFix, detail, "Clear old entries")
+        {
+            Confirm =
+                $"Puts a .keep file in {string.Join(" and ", ready.Select(folder => folder.Path))}{(ready.Any(folder => folder.Missing) ? " (made again where it's gone)" : string.Empty)} and has Jellyfin scan, which takes what it lists there out of Jellyfin. No media is deleted or downloaded." +
+                (only.Count > 0 ? " Titles with no other copy leave Jellyfin until their files are in a library again; if their downloads are still on a drive, Copies, Not in your library offers them." : string.Empty)
+        };
     }
 }

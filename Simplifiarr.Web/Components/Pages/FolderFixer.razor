@@ -135,18 +135,44 @@
         </div>
     }
 
+    @if (_lost.Emptied.Count > 0)
+    {
+        <h3 class="detail-label mt-4">Empty or missing library folders</h3>
+        <p class="cell-note">
+            Jellyfin skips a library folder that is empty or gone, so titles it listed there stay listed and don't play, and a rescan
+            doesn't clear them. Clearing puts a <code>.keep</code> file in the folder and has Jellyfin scan. No media is deleted or downloaded.
+        </p>
+    }
+
     @foreach (var library in _lost.Emptied)
     {
         <div class="alert alert-info mt-3 d-flex flex-wrap justify-content-between align-items-center gap-2" @key="library.Path">
             <div>
-                <code>@library.Path</code> is empty now, and Jellyfin skips an empty folder, so it still lists what was there.
-                @(library.Waiting is null
-                    ? "No title points there any more, so it's safe to put a .keep file in it and have Jellyfin scan."
-                    : $"It has to stay empty for now. {library.Waiting}")
+                <strong>@library.Library</strong>: @library.Describe()
+                @if (_confirmClear == library.Path)
+                {
+                    <div class="mt-2">
+                        @(library.Missing ? "The folder is made again with a .keep file in it" : "A .keep file goes in the folder"), and Jellyfin takes these entries out.
+                        @if (library.OnlyHere.Count > 0)
+                        {
+                            <text>Titles with no other copy leave Jellyfin until their files are in a library again; if their downloads are still on a drive, Copies, Not in your library offers them.</text>
+                        }
+                    </div>
+                }
             </div>
             @if (library.Waiting is null)
             {
-                <button type="button" class="btn btn-secondary btn-sm" disabled="@LostBusy" @onclick="FinishEmptiedAsync">Finish</button>
+                @if (_confirmClear == library.Path)
+                {
+                    <div class="d-flex flex-wrap gap-2">
+                        <button type="button" class="btn btn-primary btn-sm" disabled="@LostBusy" @onclick="() => FinishEmptiedAsync(library.Path)">Yes, clear them</button>
+                        <button type="button" class="btn btn-secondary btn-sm" disabled="@LostBusy" @onclick="() => _confirmClear = null">Cancel</button>
+                    </div>
+                }
+                else
+                {
+                    <button type="button" class="btn btn-primary btn-sm" disabled="@LostBusy" @onclick="() => _confirmClear = library.Path">Clear old entries...</button>
+                }
             }
         </div>
     }
@@ -731,6 +757,7 @@
     private LostTitlesResult? _lost;
     private bool _fixLostTitles;
     private string? _lostStep;
+    private string? _confirmClear;
     private string? _lostMessage;
     private bool _lostOk;
 
@@ -769,8 +796,12 @@
     private Task FixLostAsync(List<LostTitle> titles) =>
         RunLostAsync("Fixing...", async () => ShowOutcomes(await LostTitles.FixAsync(titles)));
 
-    private Task FinishEmptiedAsync() =>
-        RunLostAsync("Finishing...", async () => ShowOutcomes(await LostTitles.FinishEmptiedAsync()));
+    private Task FinishEmptiedAsync(string path) =>
+        RunLostAsync("Clearing...", async () =>
+        {
+            _confirmClear = null;
+            ShowOutcomes(await LostTitles.FinishEmptiedAsync(library => library.Path == path));
+        });
 
     private void ShowOutcomes(IReadOnlyList<LostTitleOutcome> outcomes)
     {

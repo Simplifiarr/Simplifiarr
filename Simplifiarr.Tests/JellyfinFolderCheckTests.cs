@@ -1,3 +1,4 @@
+using Simplifiarr.Core.Models;
 using Simplifiarr.Core.Services;
 
 namespace Simplifiarr.Tests;
@@ -52,31 +53,33 @@ public class JellyfinFolderCheckTests
         Assert.AreEqual(SetupStatus.Skipped, elsewhere.Single().Status);
     }
 
-    private static Task<List<SetupCheck>> CheckEmptyAsync(string root, string[] listed) =>
-        JellyfinFolderCheck.CheckAsync(
-            [new JellyfinLibrary("tv", "Shows", [Path.Combine(root, "a"), Path.Combine(root, "b")])],
-            _ => true,
+    private static async Task<SetupCheck> CheckEmptiedAsync(string id, params EmptiedLibrary[] emptied) =>
+        (await JellyfinFolderCheck.CheckAsync(
+            [new JellyfinLibrary("tv", "Shows", [@"R:\TV", @"S:\TV"])],
+            folder => folder == @"R:\TV",
             _ => Task.FromResult<int?>(null),
-            folder => folder == Path.Combine(root, "a"),
-            () => Task.FromResult<IReadOnlyList<string>>(listed));
+            emptied))
+        .Single(check => check.Id == id);
 
     [TestMethod]
-    public async Task An_empty_folder_jellyfin_still_lists_titles_in_is_pointed_out()
+    public async Task An_empty_or_missing_folder_with_titles_listed_gets_a_button_that_asks_first()
     {
-        var root = Path.GetTempPath();
+        var gone = new EmptiedLibrary(@"S:\TV", null) { Library = "Shows", Missing = true, Listed = ["Tide Tables"], OnlyHere = ["Tide Tables"] };
+        var check = await CheckEmptiedAsync("jellyfin-folders", gone);
 
-        var check =
-            (await CheckEmptyAsync(root,
-                [Path.Combine(root, "a", "Tide Tables"), Path.Combine(root, "a", "Tide Tables", "Season 01", "one.mkv"), Path.Combine(root, "b", "Harbour Lights", "one.mkv")]))
-            .Single(entry => entry.Id == "jellyfin-empty");
+        Assert.AreEqual(SetupStatus.CanFix, check.Status);
+        StringAssert.Contains(check.Detail, "still lists 1 title(s) in it: Tide Tables.");
+        StringAssert.Contains(check.Confirm, @"S:\TV (made again where it's gone)");
+        StringAssert.Contains(check.Confirm, "no other copy");
+        Assert.AreEqual(SetupStatus.Ok, (await CheckEmptiedAsync("jellyfin-empty", gone)).Status);
 
+        var empty = gone with { Path = @"R:\TV", Missing = false };
+        Assert.AreEqual(SetupStatus.CanFix, (await CheckEmptiedAsync("jellyfin-empty", empty)).Status);
+
+        // Not while it would make Sonarr download again.
+        check = await CheckEmptiedAsync("jellyfin-empty", empty with { Waiting = "Sonarr still points there." });
         Assert.AreEqual(SetupStatus.Manual, check.Status);
-        StringAssert.Contains(check.Detail, "1 title(s) in it: Tide Tables.");
-        Assert.DoesNotContain("Harbour Lights", check.Detail);
-
-        // Empty with nothing listed in it is how a new library starts.
-        check = (await CheckEmptyAsync(root, [Path.Combine(root, "b", "Harbour Lights", "one.mkv")])).Single(entry => entry.Id == "jellyfin-empty");
-
-        Assert.AreEqual(SetupStatus.Ok, check.Status);
+        Assert.IsNull(check.Confirm);
+        StringAssert.Contains(check.Detail, "Sonarr still points there.");
     }
 }

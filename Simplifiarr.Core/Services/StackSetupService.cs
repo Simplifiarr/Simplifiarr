@@ -29,7 +29,11 @@ public sealed record SetupCheck(
     string Title,
     SetupStatus Status,
     string Detail,
-    string? FixLabel = null);
+    string? FixLabel = null)
+{
+    /// <summary>What the fix does, to say yes to first. Such a fix is never part of "Fix everything".</summary>
+    public string? Confirm { get; init; }
+}
 
 /// <summary>A Radarr movie or Sonarr show: where it lives and its tags.</summary>
 public sealed record TaggedTitle(
@@ -88,9 +92,11 @@ public sealed class StackSetupService : IStackSetupService
     private readonly ISettingsService _settings;
     private readonly ITorrentClient _client;
     private readonly IJellyfinClient _jellyfin;
+    private readonly ILostTitlesService? _lostTitles;
 
-    public StackSetupService(HttpClient http, ISettingsService settings, ITorrentClient client, IJellyfinClient jellyfin)
+    public StackSetupService(HttpClient http, ISettingsService settings, ITorrentClient client, IJellyfinClient jellyfin, ILostTitlesService? lostTitles = null)
     {
+        _lostTitles = lostTitles;
         _jellyfin = jellyfin;
         _http = http;
         _settings = settings;
@@ -189,13 +195,9 @@ public sealed class StackSetupService : IStackSetupService
 
         try
         {
-            return await JellyfinFolderCheck.CheckAsync(await _jellyfin.GetLibrariesAsync(), Directory.Exists, _jellyfin.CountInLibraryAsync,
-                TitleFolderState.IsEmptyLibrary,
-                async () =>
-                [
-                    .. (await _jellyfin.GetFileItemsAsync("Series")).Select(show => show.Path),
-                    .. (await _jellyfin.GetLibraryItemsAsync()).Select(item => item.Path)
-                ]);
+            return await JellyfinFolderCheck.CheckAsync(
+                await _jellyfin.GetLibrariesAsync(), Directory.Exists, _jellyfin.CountInLibraryAsync,
+                _lostTitles is null ? null : await _lostTitles.FindEmptiedAsync());
         }
         catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or JsonException or InvalidOperationException)
         {
@@ -527,6 +529,18 @@ public sealed class StackSetupService : IStackSetupService
 
         try
         {
+            if (id is "jellyfin-empty" or "jellyfin-folders" or "jellyfin-libraries" && _lostTitles is not null)
+            {
+                // Looked at again first: each has to be safe now, not when the page was opened.
+                var outcomes =
+                    await _lostTitles.FinishEmptiedAsync(folder =>
+                        id == "jellyfin-empty" ? !folder.Missing : folder.Missing && folder.WholeLibrary == (id == "jellyfin-libraries"));
+
+                return outcomes.Count == 0
+                    ? "Nothing there can be cleared any more. Check again to see why."
+                    : outcomes.Any(outcome => !outcome.Succeeded) ? string.Join(" ", outcomes.Select(outcome => outcome.Message)) : null;
+            }
+
             if (id == "client-save")
             {
                 return DownloadsFolder(settings) is { } folder

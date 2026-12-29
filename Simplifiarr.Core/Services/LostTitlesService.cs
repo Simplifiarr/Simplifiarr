@@ -30,10 +30,18 @@ public interface ILostTitlesService
     Task<IReadOnlyList<LostTitleOutcome>> FixAsync(IReadOnlyCollection<LostTitle> titles);
 
     /// <summary>
-    /// Keeps the library folders repairs left empty: once no title points
-    /// there, a .keep file goes in and Jellyfin scans.
+    /// The folders Jellyfin's libraries read that are empty or gone while it
+    /// still lists titles in them. Changes nothing.
     /// </summary>
-    Task<IReadOnlyList<LostTitleOutcome>> FinishEmptiedAsync();
+    Task<IReadOnlyList<EmptiedLibrary>> FindEmptiedAsync();
+
+    /// <summary>
+    /// Clears what Jellyfin still lists in those of them that can be: a
+    /// .keep file goes in (and the folder is made again if it's gone), then
+    /// Jellyfin scans. Never while that would make an app download again.
+    /// </summary>
+    /// <param name="which">Which ones; null for all.</param>
+    Task<IReadOnlyList<LostTitleOutcome>> FinishEmptiedAsync(Func<EmptiedLibrary, bool>? which = null);
 
     /// <summary>After a scan: looks, and repairs what is certain when that is switched on.</summary>
     Task RunAfterScanAsync();
@@ -124,7 +132,7 @@ public sealed class LostTitlesService : ILostTitlesService
     {
         var result = await LookAsync(null);
 
-        result.Emptied = await EmptiedAsync();
+        result.Emptied = [.. await EmptiedAsync()];
 
         Last = result;
 
@@ -336,8 +344,11 @@ public sealed class LostTitlesService : ILostTitlesService
             };
 
         // Another disk can take a drive's letter, so without the library
-        // folder there's no telling a lost title from a drive that is off.
-        if (!TitleFolderState.IsReadable(library))
+        // folder there's no telling a lost title from a drive that is off -
+        // unless what was next to it is still there.
+        var libraryDeleted = WasDeleted(library, libraries);
+
+        if (!libraryDeleted && !TitleFolderState.IsReadable(library))
         {
             return title with { Reason = $"Its library folder {library} isn't there either, so its drive may be off or have another letter. If you deleted that folder, make an empty one there and check again." };
         }
@@ -474,7 +485,7 @@ public sealed class LostTitlesService : ILostTitlesService
             return title with { Reason = $"Its download is already in your library, as {linked}." };
         }
 
-        return title with { OnlyByHand = OnlyByHand(title, downloads, history) };
+        return title with { OnlyByHand = libraryDeleted ? $"Its library folder {library} was deleted, so this isn't fixed by itself." : OnlyByHand(title, downloads, history) };
     }
 
     private static string? OnlyByHand(LostTitle title, Downloads downloads, IReadOnlyList<HistoryRecord> history)
@@ -625,7 +636,7 @@ public sealed class LostTitlesService : ILostTitlesService
 
             var certain = result.Titles.Where(title => title.CanFixByItself).ToList();
 
-            if (certain.Count == 0 && !result.Emptied.Any(library => library.Waiting is null))
+            if (certain.Count == 0 && !result.Emptied.Any(library => library.ByItself))
             {
                 return;
             }
@@ -661,7 +672,7 @@ public sealed class LostTitlesService : ILostTitlesService
             }
         }
 
-        outcomes.AddRange(await FinishAsync());
+        outcomes.AddRange(await FinishAsync(library => library.ByItself));
 
         return outcomes;
     }
@@ -671,7 +682,9 @@ public sealed class LostTitlesService : ILostTitlesService
         var folder = title.NewFolder!;
 
         // An earlier repair in this batch takes a while; look once more.
-        if (!IsConnected(title.OldFolder) || !TitleFolderState.IsGone(title.OldFolder, title.OldLibrary) || Path.Exists(folder))
+        if (!IsConnected(title.OldFolder) || !TitleFolderState.IsGoneOrEmpty(title.OldFolder) || Path.Exists(folder) ||
+            // By hand only, after the check above it was deleted.
+            (!TitleFolderState.IsReadable(title.OldLibrary) && Path.Exists(title.OldLibrary)))
         {
             return new LostTitleOutcome(title.Title, false, "Its folders changed since the check, so nothing was done.");
         }
@@ -899,13 +912,13 @@ public sealed class LostTitlesService : ILostTitlesService
 
     // ------------------------------------------------- the emptied library
 
-    public async Task<IReadOnlyList<LostTitleOutcome>> FinishEmptiedAsync()
+    public async Task<IReadOnlyList<LostTitleOutcome>> FinishEmptiedAsync(Func<EmptiedLibrary, bool>? which = null)
     {
         await _gate.WaitAsync();
 
         try
         {
-            var outcomes = await FinishAsync();
+            var outcomes = await FinishAsync(which ?? (_ => true));
 
             await FindAndKeepAsync();
 
@@ -925,23 +938,18 @@ public sealed class LostTitlesService : ILostTitlesService
         return history.Where(record => record is { ActionType: HistoryActionType.LostTitleFixed, LostTitle: not null } && !undone.Contains(record.Id)).ToList();
     }
 
+    public Task<IReadOnlyList<EmptiedLibrary>> FindEmptiedAsync() =>
+        EmptiedAsync();
+
     /// <summary>
-    /// The library folders repairs moved titles out of that are still
-    /// completely empty and that Jellyfin reads. The order matters: Sonarr
-    /// and Radarr skip a title whose library folder is empty, so while one
-    /// still points there, anything put in the folder makes them mark its
-    /// files missing and download them again.
+    /// The folders Jellyfin reads that are empty or gone while it still lists
+    /// titles in them, whoever emptied them. The order matters: Sonarr and
+    /// Radarr skip a title whose library folder is empty or gone, so while
+    /// one with files on record still points there, anything put in the
+    /// folder makes them mark its files missing and download them again.
     /// </summary>
-    private async Task<List<EmptiedLibrary>> EmptiedAsync()
+    private async Task<IReadOnlyList<EmptiedLibrary>> EmptiedAsync()
     {
-        var repairs = StandingRepairs(await _history.GetHistoryAsync());
-        var folders = repairs.Select(record => record.LostTitle!.OldLibrary).Distinct(StringComparer.OrdinalIgnoreCase).Where(TitleFolderState.IsEmptyLibrary).ToList();
-
-        if (folders.Count == 0)
-        {
-            return [];
-        }
-
         var settings = await _settings.GetSettingsAsync();
 
         if (string.IsNullOrWhiteSpace(settings.JellyfinUrl) || string.IsNullOrWhiteSpace(settings.JellyfinApiKey))
@@ -949,42 +957,112 @@ public sealed class LostTitlesService : ILostTitlesService
             return [];
         }
 
-        var all = new List<(string Kind, ArrItem Item)>();
+        var repairs = StandingRepairs(await _history.GetHistoryAsync());
+        var found = new List<(string Folder, JellyfinLibrary Library, bool Missing)>();
+        var here = new List<string>();
+        var listed = new List<(string Name, string Path, bool IsTitle)>();
+        var pointing = new List<(string Kind, ArrItem Item)>();
+
+        bool FromRepair(string folder) =>
+            repairs.Any(record => TitleFolderState.Same(record.LostTitle!.OldLibrary, folder));
 
         try
         {
-            var read = await _jellyfin.GetLibraryFoldersAsync();
-
-            folders = folders.Where(folder => read.Any(library => TitleFolderState.Same(library, folder))).ToList();
-
-            foreach (var kind in Kinds)
+            foreach (var library in await _jellyfin.GetLibrariesAsync())
             {
-                all.AddRange((await _arr.GetAllAsync(kind)).Select(item => (kind, item)));
+                // A network address may need a sign-in only Jellyfin has.
+                foreach (var folder in library.Folders.Where(folder => !folder.StartsWith(@"\\", StringComparison.Ordinal) && !folder.StartsWith("//", StringComparison.Ordinal)).Select(Clean))
+                {
+                    if (Directory.Exists(folder))
+                    {
+                        here.Add(folder);
+                    }
+
+                    // On a drive that is off nothing can be told.
+                    if (!found.Any(entry => TitleFolderState.Same(entry.Folder, folder)) && IsConnected(folder) && (TitleFolderState.IsEmptyLibrary(folder) || !Path.Exists(folder)))
+                    {
+                        found.Add((folder, library, !Path.Exists(folder)));
+                    }
+                }
+            }
+
+            // None of its folders are here: it runs elsewhere, with its own names for them.
+            if (found.Count == 0 || here.Count == 0)
+            {
+                return [];
+            }
+
+            listed.AddRange((await _jellyfin.GetFileItemsAsync("Series")).Select(show => (show.Name, show.Path, true)));
+            listed.AddRange((await _jellyfin.GetLibraryItemsAsync()).Select(item => (item.Name, item.Path, item.Type == "Movie")));
+
+            foreach (var kind in Kinds.Append(StorageKinds.Music))
+            {
+                pointing.AddRange((await _arr.GetAllAsync(kind)).Select(item => (kind, item)));
             }
         }
         catch (Exception exception) when (IsConnectionProblem(exception))
         {
-            return folders.Select(folder => new EmptiedLibrary(folder, $"Sonarr, Radarr or Jellyfin couldn't be asked: {exception.Message}")).ToList();
+            return
+                found
+                    .Where(entry => FromRepair(entry.Folder) || listed.Any(item => PathContainment.IsPathUnderRoot(item.Path, entry.Folder)))
+                    .Select(entry => new EmptiedLibrary(entry.Folder, $"Sonarr, Radarr, Lidarr or Jellyfin couldn't be asked: {exception.Message}") { Library = entry.Library.Name, Missing = entry.Missing })
+                    .ToList();
         }
 
         var result = new List<EmptiedLibrary>();
 
-        foreach (var folder in folders)
-        {
-            var pointing = all.Where(entry => PathContainment.IsPathUnderRoot(Clean(entry.Item.Path), folder)).Select(entry => entry.Item.Title).ToList();
-            string? waiting = null;
+        // What still plays, for telling whether a title is only listed in a dead folder.
+        var alive =
+            new Lazy<HashSet<string>>(() =>
+                listed
+                    .Where(item => item.IsTitle && !found.Any(entry => PathContainment.IsPathUnderRoot(item.Path, entry.Folder)) && Path.Exists(item.Path))
+                    .Select(item => item.Name)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase));
 
-            if (pointing.Count > 0)
+        foreach (var (folder, library, missing) in found)
+        {
+            var inside = listed.Where(item => PathContainment.IsPathUnderRoot(item.Path, folder)).ToList();
+            var fromRepair = FromRepair(folder);
+
+            if (inside.Count == 0 && !fromRepair)
             {
-                waiting = $"Sonarr or Radarr still points {pointing.Count} title(s) there: {Few(pointing)}.";
+                // Empty with nothing listed in it is how a new library starts.
+                continue;
+            }
+
+            var there = pointing.Where(entry => PathContainment.IsPathUnderRoot(Clean(entry.Item.Path), folder)).ToList();
+
+            // How many files Lidarr has isn't known here, so any artist counts.
+            var holding = there.Where(entry => entry.Item.Monitored && (entry.Item.FilesOnRecord > 0 || entry.Kind == StorageKinds.Music)).ToList();
+            string? waiting = null;
+            string? note = null;
+
+            if (IsLink(folder))
+            {
+                waiting = "It's a link or a mounted drive, so what belongs there may only be off.";
+            }
+            else if (missing && !WasDeleted(folder, here))
+            {
+                waiting = "Nothing else on that drive shows it's the right one, so it may be off with another disk under its letter. If the folder is gone for good, take it out of the library in Jellyfin.";
+            }
+            else if (holding.Count > 0)
+            {
+                waiting =
+                    $"{Apps(holding)} still points {holding.Count} title(s) there and would download them again: {Few(holding.Select(entry => entry.Item.Title).ToList())}. " +
+                    "Fix them under Lost titles first, or stop monitoring them if they're gone for good.";
             }
             else
             {
+                if (there.Count > 0)
+                {
+                    note = $"{Apps(there)} points {there.Count} title(s) there that are unmonitored or have no files, so nothing is downloaded again for them.";
+                }
+
                 // One that wasn't confirmed at the time may be fine by now.
                 foreach (var record in repairs.Where(record => !record.Success && TitleFolderState.Same(record.LostTitle!.OldLibrary, folder)))
                 {
                     var repair = record.LostTitle!;
-                    var item = all.FirstOrDefault(entry => entry.Kind == repair.Kind && entry.Item.Id == repair.ItemId).Item;
+                    var item = pointing.FirstOrDefault(entry => entry.Kind == repair.Kind && entry.Item.Id == repair.ItemId).Item;
 
                     // Gone from the app or moved on since: nothing left to wait for.
                     if (item is null || !TitleFolderState.Same(item.Path, repair.NewFolder))
@@ -1003,48 +1081,123 @@ public sealed class LostTitlesService : ILostTitlesService
                 }
             }
 
-            result.Add(new EmptiedLibrary(folder, waiting));
+            result.Add(
+                new EmptiedLibrary(folder, waiting)
+                {
+                    Library = library.Name,
+                    Missing = missing,
+                    WholeLibrary = library.Folders.All(path => !Directory.Exists(path)),
+                    Listed =
+                        inside
+                            .Select(item => TitleFolderState.Same(item.Path, folder) ? item.Name : Path.GetRelativePath(folder, Clean(item.Path)).Split(Path.DirectorySeparatorChar)[0])
+                            .Distinct(StringComparer.OrdinalIgnoreCase)
+                            .Order(StringComparer.OrdinalIgnoreCase)
+                            .ToList(),
+                    OnlyHere =
+                        inside
+                            .Where(item => item.IsTitle && !alive.Value.Contains(item.Name))
+                            .Select(item => item.Name)
+                            .Distinct(StringComparer.OrdinalIgnoreCase)
+                            .Order(StringComparer.OrdinalIgnoreCase)
+                            .ToList(),
+                    Note = note,
+                    ByItself = fromRepair && !missing && waiting is null && there.Count == 0
+                });
         }
 
         return result;
     }
 
-    private async Task<List<LostTitleOutcome>> FinishAsync()
-    {
-        var outcomes = new List<LostTitleOutcome>();
+    private static string Apps(IEnumerable<(string Kind, ArrItem Item)> entries) =>
+        string.Join(" and ", entries.Select(entry => entry.Item.Source).Distinct().Order());
 
-        foreach (var library in (await EmptiedAsync()).Where(library => library.Waiting is null))
+    /// <summary>A link or a mount point: its files are on another drive, which may be off.</summary>
+    private static bool IsLink(string folder)
+    {
+        try
         {
-            var keep = Path.Combine(library.Path, KeepFileName);
-            string message;
-            var done = false;
+            return File.GetAttributes(folder).HasFlag(FileAttributes.ReparsePoint);
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Whether a library folder that isn't there was deleted, rather than on
+    /// a disk that is off while another has its letter: something that was
+    /// next to it is still there.
+    /// </summary>
+    /// <param name="known">Other library folders that are there.</param>
+    private bool WasDeleted(string folder, IEnumerable<string> known)
+    {
+        if (Path.Exists(folder) || IsLink(folder) || !IsConnected(folder) || Path.GetDirectoryName(folder) is not { } above || !TitleFolderState.IsReadable(above))
+        {
+            return false;
+        }
+
+        return known.Any(other => Directory.Exists(other) && string.Equals(DriveOf(other), DriveOf(folder), StringComparison.OrdinalIgnoreCase)) ||
+               (!TitleFolderState.Same(above, Path.GetPathRoot(above) ?? above) && !TitleFolderState.IsEmptyLibrary(above));
+    }
+
+    private async Task<List<LostTitleOutcome>> FinishAsync(Func<EmptiedLibrary, bool> which)
+    {
+        var outcomes = new List<(EmptiedLibrary Library, bool Done, string Message)>();
+
+        foreach (var library in (await EmptiedAsync()).Where(library => library.Waiting is null).Where(which))
+        {
+            var made = false;
 
             try
             {
-                using (new FileStream(keep, FileMode.CreateNew))
+                if (library.Missing)
+                {
+                    Directory.CreateDirectory(library.Path);
+                    made = true;
+                }
+
+                using (new FileStream(Path.Combine(library.Path, KeepFileName), FileMode.CreateNew))
                 {
                 }
 
-                done = true;
-                message = $"Put {KeepFileName} in {library.Path}, so Jellyfin no longer skips it for being empty.";
+                outcomes.Add((library, true, $"{(made ? $"Made {library.Path} again with {KeepFileName} in it" : $"Put {KeepFileName} in {library.Path}")}, so Jellyfin no longer skips it."));
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
-                message = $"Couldn't put {KeepFileName} in {library.Path}: {exception.Message}";
-            }
+                if (made && TitleFolderState.IsEmptyLibrary(library.Path))
+                {
+                    Directory.Delete(library.Path);
+                }
 
-            if (done)
-            {
-                try
-                {
-                    await _jellyfin.ScanLibrariesAsync();
-                    message += " Jellyfin is scanning, which clears what it still listed there.";
-                }
-                catch (Exception exception) when (IsConnectionProblem(exception))
-                {
-                    message += $" Jellyfin couldn't be asked to scan ({exception.Message}); its next scan clears what it still lists there.";
-                }
+                outcomes.Add((library, false, $"Couldn't put {KeepFileName} in {library.Path}: {exception.Message}"));
             }
+        }
+
+        var scan = string.Empty;
+
+        if (outcomes.Any(outcome => outcome.Done))
+        {
+            try
+            {
+                await _jellyfin.ScanLibrariesAsync();
+                scan = " Jellyfin is scanning, which clears what it still listed there.";
+            }
+            catch (Exception exception) when (IsConnectionProblem(exception))
+            {
+                scan = $" Jellyfin couldn't be asked to scan ({exception.Message}); its next scan clears what it still lists there.";
+            }
+        }
+
+        var results = new List<LostTitleOutcome>();
+
+        foreach (var (library, done, text) in outcomes)
+        {
+            var message = done ? text + scan : text;
 
             await _history.AddRecordAsync(
                 new HistoryRecord
@@ -1056,10 +1209,10 @@ public sealed class LostTitlesService : ILostTitlesService
                     Message = message
                 });
 
-            outcomes.Add(new LostTitleOutcome(library.Path, done, message));
+            results.Add(new LostTitleOutcome(library.Path, done, message));
         }
 
-        return outcomes;
+        return results;
     }
 
     // ---------------------------------------------------------------- undo
