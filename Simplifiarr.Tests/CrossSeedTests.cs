@@ -151,6 +151,13 @@ internal sealed class FakeTorrentClient : ITorrentClient
     public Task<TorrentClientLayout?> GetLayoutAsync() =>
         Task.FromResult(Layout);
 
+    public Task<string?> CreateCategoryAsync(string name, string folder)
+    {
+        Layout = Layout! with { Categories = new Dictionary<string, string>(Layout.Categories) { [name] = folder } };
+
+        return Task.FromResult<string?>(null);
+    }
+
     public Task<string?> AddTagAsync(string torrentHash, string tag)
     {
         var torrent = Torrents.FirstOrDefault(entry => string.Equals(entry.TorrentHash, torrentHash, StringComparison.OrdinalIgnoreCase));

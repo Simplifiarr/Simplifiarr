@@ -376,19 +376,30 @@ public sealed class StackSetupService : IStackSetupService
         var problems = new List<string>();
 
         var unserved =
-            roots
-                .Where(root => !clients.Any(client => SameDrive(layout.FolderOf(client.Category), root)))
-                .Select(RootOf)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
+            DrivesWithoutClient(roots, clients, layout)
+                .Select(drive => (Drive: drive, Folder: DownloadsFolderOn(settings, app.Kind, drive)))
                 .ToList();
+
+        var addable = unserved.Where(entry => entry.Folder is not null).ToList();
+        var noFolder = unserved.Where(entry => entry.Folder is null).Select(entry => entry.Drive).ToList();
 
         if (unserved.Count > 0)
         {
-            var folders = unserved.Select(drive => DownloadsFolderOn(settings, app.Kind, drive) is { } folder ? $"{drive} ({folder})" : drive);
-
             problems.Add(
-                $"Nothing downloads to {string.Join(", ", folders)}, so what {app.Name} adds there is copied instead of linked. " +
-                $"For each, make a {_client.Name} category that saves on that drive, then a download client in {app.Name} with that category and a tag of its own.");
+                $"Nothing downloads to {string.Join(", ", unserved.Select(entry => entry.Folder is null ? entry.Drive : $"{entry.Drive} ({entry.Folder})"))}, " +
+                $"so what {app.Name} adds there is copied instead of linked.");
+        }
+
+        if (addable.Count > 0)
+        {
+            problems.Add(
+                $"Simplifiarr can add a {_client.Name} category for each folder, and a download client in {app.Name} with a tag of its own that uses it, " +
+                "then tag the titles on those drives. The download clients you have stay as they are, and nothing on disk moves.");
+        }
+
+        if (noFolder.Count > 0)
+        {
+            problems.Add($"Set a downloads folder for {string.Join(", ", noFolder)} under Settings, Drives first, so it can be added.");
         }
 
         var untagged = clients.Where(client => client.Tags.Count == 0).ToList();
@@ -402,8 +413,18 @@ public sealed class StackSetupService : IStackSetupService
 
         return problems.Count == 0
             ? new SetupCheck(id, app.Name, Title, SetupStatus.Ok, $"Its download clients save to {string.Join(", ", DrivesOf(clients, layout))}.")
-            : new SetupCheck(id, app.Name, Title, SetupStatus.Manual, string.Join(" ", problems));
+            : addable.Count > 0
+                ? new SetupCheck(id, app.Name, Title, SetupStatus.CanFix, string.Join(" ", problems), $"Add {addable.Count} download client(s)")
+                : new SetupCheck(id, app.Name, Title, SetupStatus.Manual, string.Join(" ", problems));
     }
+
+    // The drives the app has a library on that none of its download clients saves to.
+    private static List<string> DrivesWithoutClient(IEnumerable<string> roots, IReadOnlyList<DownloadClient> clients, TorrentClientLayout layout) =>
+        roots
+            .Where(root => !clients.Any(client => SameDrive(layout.FolderOf(client.Category), root)))
+            .Select(RootOf)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
 
     // A new title has no tag yet, so added to a library on another drive its
     // first download would go to the wrong one. The app's own auto tagging
@@ -537,6 +558,7 @@ public sealed class StackSetupService : IStackSetupService
             {
                 "hardlinks" => await FixHardlinksAsync(app),
                 "root" => await FixRootAsync(settings, app),
+                "client" => await FixClientsAsync(settings, app),
                 "tags" => await FixTagsAsync(app, downloadsRoot),
                 "autotag" => await FixAutoTagsAsync(app, downloadsRoot),
                 _ => "That can't be changed from here."
@@ -588,7 +610,224 @@ public sealed class StackSetupService : IStackSetupService
             $"{app.Name} has a new root folder: {library}.");
     }
 
-    private async Task<string?> FixTagsAsync(ArrApp app, string? downloadsRoot)
+    // For each drive nothing downloads to: a category that saves there, a tag,
+    // and a copy of a download client the app already has that uses both. What
+    // an earlier try left is used again, so pressing it twice adds nothing twice.
+    private async Task<string?> FixClientsAsync(SimplifiarrSettings settings, ArrApp app)
+    {
+        if (!EachDriveHasDownloads(settings))
+        {
+            return "That can't be changed from here.";
+        }
+
+        if (await _client.GetLayoutAsync() is not { } layout)
+        {
+            return $"Couldn't read {_client.Name}'s categories.";
+        }
+
+        var clients = await ClientsAsync(app);
+
+        if (clients.Count == 0)
+        {
+            return $"{app.Name} has no {_client.Name} download client to copy. Add one there first.";
+        }
+
+        // The one titles without a tag use is the most likely to be set up with care.
+        var model = clients.FirstOrDefault(client => client.Tags.Count == 0) ?? clients[0];
+
+        if (Value(model.Source, "apiKey").Length > 0)
+        {
+            return $"\"{model.Name}\" in {app.Name} signs in with an API key, which {app.Name} doesn't show, so it can't be copied. Add the others in {app.Name}.";
+        }
+
+        var names = (await GetAsync(app, "/api/v3/downloadclient") as JsonArray ?? []).Select(node => node?["name"]?.GetValue<string>() ?? string.Empty).ToList();
+        var tagsInUse = clients.SelectMany(client => client.Tags).ToHashSet();
+        var added = new List<string>();
+        string? problem = null;
+
+        foreach (var drive in DrivesWithoutClient(await RootFoldersAsync(app), clients, layout))
+        {
+            if (DownloadsFolderOn(settings, app.Kind, drive) is not { } folder)
+            {
+                continue;
+            }
+
+            var word = DriveWord(drive);
+
+            // Radarr's and Sonarr's apart, or each would see the other's downloads.
+            var category =
+                Unused(
+                    $"{app.Name.ToLowerInvariant()}-{word}",
+                    name => layout.Categories.ContainsKey(name) && !SamePath(layout.FolderOf(name), folder));
+
+            if (!layout.Categories.ContainsKey(category) &&
+                await _client.CreateCategoryAsync(category, folder) is { } noCategory)
+            {
+                problem = $"Couldn't add the category \"{category}\": {noCategory}";
+                break;
+            }
+
+            var (tag, noTag) = await TagForDriveAsync(app, $"drive-{word}", tagsInUse);
+
+            if (tag is not { } tagId)
+            {
+                problem = noTag;
+                break;
+            }
+
+            var body = (JsonObject)model.Source.DeepClone();
+            var name = Unused($"{model.Name} ({word.ToUpperInvariant()})", candidate => names.Contains(candidate, StringComparer.OrdinalIgnoreCase));
+
+            body.Remove("id");
+            body["name"] = name;
+            body["tags"] = new JsonArray(tagId);
+            SetValue(body, app.CategoryField, category);
+            SetValue(body, ImportedCategoryField(app), string.Empty);
+
+            // The app shows stars for a password; Simplifiarr's own login is for the same client.
+            if (Value(body, "password").Length > 0)
+            {
+                SetValue(body, "username", settings.TorrentClientUsername);
+                SetValue(body, "password", settings.TorrentClientPassword);
+            }
+
+            if (await AddClientAsync(app, body) is { } refused)
+            {
+                problem = $"{app.Name} didn't take the download client for {drive}: {refused}";
+                break;
+            }
+
+            AppLog.Info($"Setup: {app.Name} has a new download client, {name}, saving to {folder}.");
+            names.Add(name);
+            tagsInUse.Add(tagId);
+            added.Add(drive);
+        }
+
+        // The titles there, and new ones, use it from now on.
+        if (added.Count > 0)
+        {
+            problem ??= await FixTagsAsync(app, null, added);
+
+            if (problem is null && await AutoTagsAsync(app) is not null)
+            {
+                problem = await FixAutoTagsAsync(app, null, added);
+            }
+        }
+
+        return problem is null
+            ? added.Count > 0 ? null : "There was nothing to add. Check that each drive has a downloads folder in Settings."
+            : added.Count > 0 ? $"Added for {string.Join(", ", added)}, then stopped. {problem}" : problem;
+    }
+
+    private async Task<(int? Id, string? Problem)> TagForDriveAsync(ArrApp app, string label, HashSet<int> inUse)
+    {
+        async Task<Dictionary<string, int>> TagsAsync() =>
+            (await GetAsync(app, "/api/v3/tag") as JsonArray ?? [])
+                .OfType<JsonObject>()
+                .Where(tag => tag["label"] is not null && tag["id"] is not null)
+                .GroupBy(tag => tag["label"]!.GetValue<string>(), StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(group => group.Key, group => group.First()["id"]!.GetValue<int>(), StringComparer.OrdinalIgnoreCase);
+
+        var tags = await TagsAsync();
+        var name = Unused(label, candidate => tags.TryGetValue(candidate, out var id) && inUse.Contains(id));
+
+        if (tags.TryGetValue(name, out var existing))
+        {
+            return (existing, null);
+        }
+
+        if (await SendAsync(app, HttpMethod.Post, "/api/v3/tag", new JsonObject { ["label"] = name }) is { } problem)
+        {
+            return (null, problem);
+        }
+
+        return (await TagsAsync()).TryGetValue(name, out var made)
+            ? (made, null)
+            : (null, $"{app.Name} didn't keep the tag \"{name}\".");
+    }
+
+    // The app tries the client before it keeps it. Something it only warns
+    // about, which it also said of the one copied, doesn't stop it.
+    private async Task<string?> AddClientAsync(ArrApp app, JsonObject body)
+    {
+        var (accepted, answer) = await PostAsync(app, "/api/v3/downloadclient", body);
+
+        if (accepted)
+        {
+            return null;
+        }
+
+        var (messages, onlyWarnings) = ReadProblems(answer);
+
+        if (onlyWarnings)
+        {
+            (accepted, answer) = await PostAsync(app, "/api/v3/downloadclient?forceSave=true", body);
+
+            if (accepted)
+            {
+                return null;
+            }
+
+            (messages, _) = ReadProblems(answer);
+        }
+
+        return $"{messages} If it's about signing in, enter {_client.Name}'s login under Settings, Connections, and try again.";
+    }
+
+    private async Task<(bool Accepted, string Answer)> PostAsync(ArrApp app, string relative, JsonObject body)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, app.Url.TrimEnd('/') + relative);
+        request.Headers.Add("X-Api-Key", app.Key);
+        request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
+
+        using var response = await _http.SendAsync(request);
+
+        return (response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+    }
+
+    // Only the messages: the rest of the answer can repeat what was sent, a login included.
+    private static (string Messages, bool OnlyWarnings) ReadProblems(string answer)
+    {
+        try
+        {
+            if (JsonNode.Parse(answer) is JsonArray { Count: > 0 } problems)
+            {
+                var entries = problems.OfType<JsonObject>().ToList();
+
+                return (
+                    string.Join(" ", entries.Select(entry => entry["errorMessage"]?.GetValue<string>()).Where(message => !string.IsNullOrWhiteSpace(message))),
+                    entries.All(entry => entry["isWarning"]?.GetValue<bool>() == true));
+            }
+        }
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException)
+        {
+            // Not a list of problems.
+        }
+
+        return ("It gave no reason; its own log may say.", false);
+    }
+
+    /// <summary>"d" for "D:\", for names and tags, which take only letters, digits and dashes.</summary>
+    private static string DriveWord(string drive) =>
+        string.Join('-', new string(drive.ToLowerInvariant().Select(letter => char.IsAsciiLetterOrDigit(letter) ? letter : ' ').ToArray())
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries)) is { Length: > 0 } word
+            ? word
+            : "other";
+
+    // The name, or with the first number that isn't taken.
+    private static string Unused(string name, Func<string, bool> taken)
+    {
+        var candidate = name;
+
+        for (var number = 2; taken(candidate); number++)
+        {
+            candidate = $"{name}-{number}";
+        }
+
+        return candidate;
+    }
+
+    private async Task<string?> FixTagsAsync(ArrApp app, string? downloadsRoot, IReadOnlyList<string>? onlyDrives = null)
     {
         if (await _client.GetLayoutAsync() is not { } layout)
         {
@@ -596,12 +835,16 @@ public sealed class StackSetupService : IStackSetupService
         }
 
         var clients = await ClientsAsync(app);
-        var plan = PlanRetag(await TitlesAsync(app), Routing(clients, layout), DefaultDrive(downloadsRoot, clients, layout));
+        var titles = (await TitlesAsync(app)).Where(title => OnOneOf(title.Path, onlyDrives)).ToList();
+        var plan = PlanRetag(titles, Routing(clients, layout), DefaultDrive(downloadsRoot, clients, layout));
 
         return await LogResult(await ApplyAsync(app, plan), $"{app.Name}: {plan.Titles} title(s) retagged to download to their own drive.");
     }
 
-    private async Task<string?> FixAutoTagsAsync(ArrApp app, string? downloadsRoot)
+    private static bool OnOneOf(string path, IReadOnlyList<string>? drives) =>
+        drives is null || drives.Any(drive => SameDrive(path, drive));
+
+    private async Task<string?> FixAutoTagsAsync(ArrApp app, string? downloadsRoot, IReadOnlyList<string>? onlyDrives = null)
     {
         if (await _client.GetLayoutAsync() is not { } layout)
         {
@@ -617,7 +860,7 @@ public sealed class StackSetupService : IStackSetupService
 
         var missing =
             MissingAutoTags(
-                await RootFoldersAsync(app),
+                (await RootFoldersAsync(app)).Where(root => OnOneOf(root, onlyDrives)).ToList(),
                 await TitlesAsync(app),
                 Routing(clients, layout),
                 DefaultDrive(downloadsRoot, clients, layout),
@@ -910,7 +1153,25 @@ public sealed class StackSetupService : IStackSetupService
         return ids;
     }
 
-    private sealed record DownloadClient(string Name, string Category, string ImportedCategory, IReadOnlyList<int> Tags);
+    private sealed record DownloadClient(string Name, string Category, string ImportedCategory, IReadOnlyList<int> Tags, JsonObject Source);
+
+    // "tvImportedCategory" beside "tvCategory".
+    private static string ImportedCategoryField(ArrApp app) =>
+        app.CategoryField.Replace("Category", "ImportedCategory", StringComparison.Ordinal);
+
+    private static JsonObject? Field(JsonObject client, string name) =>
+        (client["fields"] as JsonArray ?? []).OfType<JsonObject>().FirstOrDefault(field => field["name"]?.GetValue<string>() == name);
+
+    private static string Value(JsonObject client, string name) =>
+        Field(client, name)?["value"]?.ToString() ?? string.Empty;
+
+    private static void SetValue(JsonObject client, string name, string value)
+    {
+        if (Field(client, name) is { } field)
+        {
+            field["value"] = value;
+        }
+    }
 
     // Tag -> the drive its download client saves to.
     private static Dictionary<int, string> Routing(IEnumerable<DownloadClient> clients, TorrentClientLayout layout)
@@ -959,15 +1220,10 @@ public sealed class StackSetupService : IStackSetupService
             clients.Add(
                 new DownloadClient(
                     client["name"]?.GetValue<string>() ?? "?",
-                    FieldOf(app.CategoryField),
-                    // "tvImportedCategory" beside "tvCategory".
-                    FieldOf(app.CategoryField.Replace("Category", "ImportedCategory", StringComparison.Ordinal)),
-                    TagsOf(client)));
-
-            string FieldOf(string name) =>
-                (client["fields"] as JsonArray ?? [])
-                    .OfType<JsonObject>()
-                    .FirstOrDefault(field => field["name"]?.GetValue<string>() == name)?["value"]?.GetValue<string>() ?? string.Empty;
+                    Value(client, app.CategoryField),
+                    Value(client, ImportedCategoryField(app)),
+                    TagsOf(client),
+                    client));
         }
 
         return clients;

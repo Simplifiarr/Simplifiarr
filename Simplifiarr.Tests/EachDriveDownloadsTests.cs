@@ -23,10 +23,14 @@ public class EachDriveDownloadsTests
                 [{"id":1,"path":"D:\\Movies\\Night Pier (2021)","rootFolderPath":"D:\\Movies","tags":[4]},
                  {"id":2,"path":"E:\\Movies\\Harbour (2019)","rootFolderPath":"E:\\Movies","tags":[5]}]
                 """,
-            ["/api/v3/autotagging"] = "[]"
+            ["/api/v3/autotagging"] = "[]",
+            ["/api/v3/tag"] = """[{"id":4,"label":"d"},{"id":5,"label":"e"}]"""
         };
 
         public List<(string Method, string Path, JsonObject Body)> Sent { get; } = [];
+
+        /// <summary>What it says of a new download client instead of keeping it.</summary>
+        public string? Refusal { get; set; }
 
         public static string Clients(params (string Name, string Category, int? Tag)[] clients) =>
             new JsonArray(
@@ -47,7 +51,25 @@ public class EachDriveDownloadsTests
 
             if (request.Method != HttpMethod.Get)
             {
-                Sent.Add((request.Method.Method, path, (JsonObject)JsonNode.Parse(await request.Content!.ReadAsStringAsync(cancellationToken))!));
+                var body = (JsonObject)JsonNode.Parse(await request.Content!.ReadAsStringAsync(cancellationToken))!;
+
+                Sent.Add((request.Method.Method, request.RequestUri.PathAndQuery, body));
+
+                if (path == "/api/v3/downloadclient" && Refusal is not null && !request.RequestUri.Query.Contains("forceSave=true"))
+                {
+                    return new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent(Refusal) };
+                }
+
+                // What's added is there the next time it's asked for.
+                if (request.Method == HttpMethod.Post && path is "/api/v3/downloadclient" or "/api/v3/tag" or "/api/v3/autotagging")
+                {
+                    var all = JsonNode.Parse(Answers[path])!.AsArray();
+                    var kept = body.DeepClone();
+
+                    kept["id"] = 100 + all.Count;
+                    all.Add(kept);
+                    Answers[path] = all.ToJsonString();
+                }
 
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}") };
             }
@@ -75,11 +97,13 @@ public class EachDriveDownloadsTests
     private bool _movesWithCategory = true;
     private bool _ignoresCategoryFolders;
 
+    private FakeTorrentClient? _client;
+
     private StackSetupService Setup() =>
         new(
             new HttpClient(_radarr),
             new DriveSettings(_settings),
-            new FakeTorrentClient
+            _client ??= new FakeTorrentClient
             {
                 Layout =
                     new TorrentClientLayout(
@@ -128,7 +152,7 @@ public class EachDriveDownloadsTests
 
         var check = await CheckAsync("movies-client");
 
-        Assert.AreEqual(SetupStatus.Manual, check.Status);
+        Assert.AreEqual(SetupStatus.CanFix, check.Status);
         StringAssert.Contains(check.Detail, @"E:\ (E:\Torrents)");
         Assert.IsFalse(check.Detail.Contains(@"D:\"), check.Detail);
     }
@@ -213,6 +237,121 @@ public class EachDriveDownloadsTests
 
         Assert.AreEqual(SetupStatus.CanFix, check.Status);
         StringAssert.Contains(check.Detail, @"D:\Movies, E:\Movies");
+    }
+
+    // Only C has a client, which signs in; the film on D has no tag yet.
+    private void OnlyMain()
+    {
+        var clients = JsonNode.Parse(FakeRadarr.Clients(("Main", "movies", null)))!.AsArray();
+
+        clients[0]!["id"] = 1;
+
+        foreach (var (name, value) in new[] { ("movieImportedCategory", "done"), ("username", "someone"), ("password", "********"), ("apiKey", "") })
+        {
+            clients[0]!["fields"]!.AsArray().Add(new JsonObject { ["name"] = name, ["value"] = value });
+        }
+
+        _radarr.Answers["/api/v3/downloadclient"] = clients.ToJsonString();
+        _radarr.Answers["/api/v3/movie"] = """[{"id":1,"path":"D:\\Movies\\Night Pier (2021)","rootFolderPath":"D:\\Movies","tags":[]}]""";
+        _settings.TorrentClientUsername = "someone";
+        _settings.TorrentClientPassword = "made-up";
+    }
+
+    private List<JsonObject> SentTo(string path) =>
+        _radarr.Sent.Where(sent => sent.Path == path).Select(sent => sent.Body).ToList();
+
+    private static string FieldOf(JsonObject client, string name) =>
+        client["fields"]!.AsArray().Single(field => field!["name"]!.GetValue<string>() == name)!["value"]!.GetValue<string>();
+
+    [TestMethod]
+    public async Task One_press_adds_what_each_drive_needs()
+    {
+        OnlyMain();
+
+        Assert.AreEqual("Add 2 download client(s)", (await CheckAsync("movies-client")).FixLabel);
+        Assert.IsNull(await Setup().FixAsync("movies-client"));
+
+        Assert.AreEqual(@"D:\Torrents", _client!.Layout!.Categories["radarr-d"]);
+        Assert.AreEqual(@"E:\Torrents", _client.Layout.Categories["radarr-e"]);
+
+        var clients = SentTo("/api/v3/downloadclient");
+
+        CollectionAssert.AreEqual(new[] { "Main (D)", "Main (E)" }, clients.Select(client => client["name"]!.GetValue<string>()).ToArray());
+        CollectionAssert.AreEqual(new[] { "radarr-d", "radarr-e" }, clients.Select(client => FieldOf(client, "movieCategory")).ToArray());
+
+        foreach (var client in clients)
+        {
+            Assert.IsFalse(client.ContainsKey("id"), "A new one, not a change to the one copied.");
+            Assert.AreEqual("made-up", FieldOf(client, "password"), "Never the stars Radarr shows.");
+            Assert.AreEqual(string.Empty, FieldOf(client, "movieImportedCategory"), "That could move it to another drive.");
+        }
+
+        Assert.AreNotEqual(clients[0]["tags"]![0]!.GetValue<int>(), clients[1]["tags"]![0]!.GetValue<int>());
+
+        // The film on D is tagged, and new ones will be.
+        Assert.AreEqual(clients[0]["tags"]![0]!.GetValue<int>(), SentTo("/api/v3/movie/editor").Single()["tags"]![0]!.GetValue<int>());
+        Assert.HasCount(2, SentTo("/api/v3/autotagging"));
+
+        Assert.AreEqual(SetupStatus.Ok, (await CheckAsync("movies-client")).Status);
+        Assert.AreEqual(SetupStatus.Ok, (await CheckAsync("movies-autotag")).Status);
+    }
+
+    [TestMethod]
+    public async Task A_refused_client_says_why_and_trying_again_reuses_what_was_made()
+    {
+        OnlyMain();
+        _radarr.Refusal = """[{"errorMessage":"Authentication failure","attemptedValue":"made-up","isWarning":false}]""";
+
+        var problem = await Setup().FixAsync("movies-client");
+
+        StringAssert.Contains(problem, "Authentication failure");
+        Assert.IsFalse(problem!.Contains("made-up"), "The login stays out of messages.");
+        Assert.IsEmpty(SentTo("/api/v3/autotagging"));
+
+        _radarr.Refusal = null;
+        Assert.IsNull(await Setup().FixAsync("movies-client"));
+
+        Assert.HasCount(2, SentTo("/api/v3/tag"));
+        CollectionAssert.DoesNotContain(_client!.Layout!.Categories.Keys.ToList(), "radarr-d-2");
+    }
+
+    [TestMethod]
+    public async Task What_Radarr_only_warns_about_does_not_stop_it()
+    {
+        OnlyMain();
+        _radarr.Refusal = """[{"errorMessage":"Queueing is off","isWarning":true}]""";
+
+        Assert.IsNull(await Setup().FixAsync("movies-client"));
+        Assert.HasCount(2, SentTo("/api/v3/downloadclient?forceSave=true"));
+    }
+
+    [TestMethod]
+    public async Task A_category_of_that_name_for_another_folder_is_left_alone()
+    {
+        OnlyMain();
+        Setup();
+        await _client!.CreateCategoryAsync("radarr-d", @"C:\Elsewhere");
+
+        Assert.IsNull(await Setup().FixAsync("movies-client"));
+
+        Assert.AreEqual(@"C:\Elsewhere", _client.Layout!.Categories["radarr-d"]);
+        Assert.AreEqual(@"D:\Torrents", _client.Layout.Categories["radarr-d-2"]);
+    }
+
+    [TestMethod]
+    public async Task A_drive_without_a_downloads_folder_asks_for_one()
+    {
+        OnlyMain();
+
+        foreach (var profile in _settings.DriveProfiles.Skip(1))
+        {
+            profile.DownloadPath = string.Empty;
+        }
+
+        var check = await CheckAsync("movies-client");
+
+        Assert.AreEqual(SetupStatus.Manual, check.Status);
+        StringAssert.Contains(check.Detail, "Set a downloads folder for");
     }
 
     // "D drive" gives what it imported this category.

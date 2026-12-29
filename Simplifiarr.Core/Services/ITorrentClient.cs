@@ -26,6 +26,10 @@ public interface ITorrentClient
     Task<string?> UseCategoryFoldersAsync() =>
         Task.FromResult<string?>($"{Name} can't be changed from Simplifiarr.");
 
+    /// <summary>Makes a category that saves in a folder. Null on success, otherwise why not.</summary>
+    Task<string?> CreateCategoryAsync(string name, string folder) =>
+        Task.FromResult<string?>($"{Name} can't be changed from Simplifiarr.");
+
     TorrentClientCapabilities Capabilities { get; }
 
     Task<List<TorrentRecord>> GetTorrentsAsync();

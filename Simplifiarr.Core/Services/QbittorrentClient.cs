@@ -129,6 +129,9 @@ public class QbittorrentClient : ITorrentClient
             : null;
     }
 
+    public Task<string?> CreateCategoryAsync(string name, string folder) =>
+        PostFormAsync(["/api/v2/torrents/createCategory"], new() { ["category"] = name, ["savePath"] = folder });
+
     // Only new torrents follow this: the ones already there stay put.
     public Task<string?> UseCategoryFoldersAsync() =>
         SetPreferencesAsync(new() { ["use_category_paths_in_manual_mode"] = true });
