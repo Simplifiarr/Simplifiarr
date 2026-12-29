@@ -32,7 +32,8 @@ public class DefaultScanStepProvider
         IDownloadsDriveCheck downloadsDrive,
         IPlaylistService? playlists = null,
         ISeedCheckService? seedCheck = null,
-        ILostTitlesService? lostTitles = null)
+        ILostTitlesService? lostTitles = null,
+        IDoubleEpisodeService? doubleEpisodes = null)
     {
         var steps = new List<ScanStep>
         {
@@ -128,6 +129,12 @@ public class DefaultScanStepProvider
         if (lostTitles is not null)
         {
             _finishing = [new FinishingStep("Looking for lost titles", lostTitles.RunAfterScanAsync), .. _finishing];
+        }
+
+        // Files about as long as two episodes. Only looks.
+        if (doubleEpisodes is not null)
+        {
+            _finishing = [.. _finishing, new FinishingStep("Looking for double episodes", doubleEpisodes.FindAsync)];
         }
 
         // Rules playlists that keep themselves up to date take in new music.

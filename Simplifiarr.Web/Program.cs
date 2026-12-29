@@ -110,6 +110,8 @@ builder.Services.AddSingleton<IStorageService>(services => new StorageService(
     services.GetRequiredService<IArrPathService>()));
 builder.Services.AddHttpClient<IArrPathService, ArrPathService>();
 builder.Services.AddSingleton<ILostTitlesService, LostTitlesService>();
+builder.Services.AddHttpClient<ISonarrMatchClient, SonarrMatchClient>();
+builder.Services.AddSingleton<IDoubleEpisodeService, DoubleEpisodeService>();
 builder.Services.AddTransient<ISeasonCleanupService, SeasonCleanupService>();
 builder.Services.AddHttpClient<ISeerrClient, SeerrClient>();
 builder.Services.AddSingleton<IWatchHistoryService, WatchHistoryService>();

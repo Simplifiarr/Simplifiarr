@@ -1,0 +1,322 @@
+@page "/double-episodes"
+@rendermode InteractiveServer
+@implements IDisposable
+
+@using Simplifiarr.Core.Models
+@using Simplifiarr.Core.Services
+
+@inject IDoubleEpisodeService Doubles
+@inject IScanCoordinator Scans
+
+<PageTitle>Double episodes - Simplifiarr</PageTitle>
+
+<PageTabs Group="PageTabs.Metadata" Label="Metadata" />
+
+<PageHeader Title="Double episodes"
+            Subtitle="Videos that probably hold two episodes while Sonarr has them down as one, which leaves the titles after them one off. Nothing changes until you confirm, and each fix can be undone in History." />
+
+<div class="toolbar">
+    <div class="toolbar-summary">
+        @if (_result is null)
+        {
+            <text>Not looked for yet. Every scan looks for them.</text>
+        }
+        else if (_result.SonarrIsSetUp)
+        {
+            <text><strong>@Likely.Count</strong> to check · @_result.ShowsChecked show(s) looked at @_result.CheckedUtc.ToLocalTime().ToString("g")</text>
+        }
+    </div>
+    <div class="toolbar-actions">
+        <button type="button" class="btn btn-secondary btn-sm" disabled="@Busy" @onclick="FindAsync">
+            @(_step ?? "Look for double episodes")
+        </button>
+    </div>
+</div>
+
+@if (_message is not null)
+{
+    <div class="alert @(_ok ? "alert-success" : "alert-warning")" role="status">@_message</div>
+}
+
+@if (_result is { SonarrIsSetUp: false })
+{
+    <EmptyState Icon="plug" Text="This goes by what Sonarr has. Add Sonarr under Settings, Connections first." />
+}
+else if (_result is not null)
+{
+    @foreach (var problem in _result.Problems)
+    {
+        <div class="alert alert-warning">@problem</div>
+    }
+
+    @if (_result.SonarrRenames == false && (Likely.Count > 0 || _result.OldNames.Count > 0))
+    {
+        <div class="alert alert-info">
+            <strong>Rename Episodes is off in Sonarr.</strong> Jellyfin goes by file names, so a fix here shows there only once the files are renamed.
+            Turn it on in Sonarr under Settings, Media Management, and set Multi Episode Style to Range or Prefixed Range. While it's on, Sonarr names
+            new downloads of every show its own way too; you can turn it off again afterward.
+        </div>
+    }
+
+    @if (Likely.Count == 0)
+    {
+        <EmptyState Icon="check2-circle" Text="No file looks like two episodes matched as one." />
+    }
+
+    @foreach (var file in Likely)
+    {
+        @Card(file)
+    }
+
+    @if (_result.OldNames.Count > 0)
+    {
+        <section class="section mt-5">
+            <h2 class="section-title">Still under their old names</h2>
+            <p class="cell-note">
+                Seasons with a double episode where the numbers in the file names aren't the episodes Sonarr has. Jellyfin shows what the names say.
+                Sonarr can rename them; a torrent seeding from a download with its own name carries on.
+            </p>
+
+            @foreach (var season in _result.OldNames)
+            {
+                <div class="group-card" @key="(season.SeriesId, season.Season)">
+                    <div class="group-card-header">
+                        <div class="min-w-0">
+                            <div class="group-card-title">@season.Show · season @season.Season</div>
+                            <div class="cell-note">@season.Files.Count file(s)</div>
+                        </div>
+                        <button type="button" class="btn btn-primary btn-sm" disabled="@Busy" @onclick="() => RenameAsync(season)">Rename files</button>
+                    </div>
+                    <details class="px-3 pb-3">
+                        <summary>Files</summary>
+                        @foreach (var file in season.Files)
+                        {
+                            <div><code>@file.RelativePath</code> <span class="cell-note">Sonarr has it as @file.Matched</span></div>
+                        }
+                    </details>
+                </div>
+            }
+        </section>
+    }
+
+    @if (Unlikely.Count > 0)
+    {
+        <details class="mt-4">
+            <summary class="detail-label">Long, but probably one episode (@Unlikely.Count)</summary>
+            @foreach (var file in Unlikely)
+            {
+                @Card(file)
+            }
+        </details>
+    }
+
+    @if (_result.NoLengths.Count > 0)
+    {
+        <details class="mt-4">
+            <summary class="detail-label">Not checked (@_result.NoLengths.Count)</summary>
+            <p class="cell-note mt-2">
+                Sonarr has no video lengths for these. Turn on Analyze video files in Sonarr under Settings, Media Management, and have it rescan them.
+            </p>
+            <p>@string.Join(", ", _result.NoLengths)</p>
+        </details>
+    }
+}
+
+@code
+{
+    private DoubleEpisodesResult? _result;
+    private string? _step;
+    private string? _message;
+    private bool _ok;
+
+    // Which file is open, and which pair of episodes is picked for it.
+    private string? _open;
+    private int _pick;
+
+    private bool Busy => _step is not null;
+
+    private List<DoubleEpisode> Likely => _result?.Found.Where(file => file is { Kept: false, ProbablyOne: null }).ToList() ?? [];
+
+    private List<DoubleEpisode> Unlikely => _result?.Found.Where(file => file.Kept || file.ProbablyOne is not null).ToList() ?? [];
+
+    // Two files could be the same size; their paths differ.
+    private static string IdOf(DoubleEpisode file) => $"{file.SeriesId}:{file.RelativePath}";
+
+    private RenderFragment Card(DoubleEpisode file) =>
+        @<div class="group-card" @key="IdOf(file)">
+            <div class="group-card-header">
+                <div class="min-w-0">
+                    <div class="group-card-title">@file.Show · @file.Matched</div>
+                    <div class="cell-note">@file.Minutes minutes long; the show's other episodes are usually about @file.UsualMinutes</div>
+                    <div class="cell-note"><code>@file.RelativePath</code></div>
+                </div>
+
+                <div class="d-flex flex-wrap align-items-center gap-2">
+                    @if (file.Kept)
+                    {
+                        <button type="button" class="btn btn-secondary btn-sm" disabled="@Busy" @onclick="() => Keep(file, false)">Flag it again</button>
+                    }
+                    else
+                    {
+                        @if (file.Options.Count > 0 && _open != IdOf(file))
+                        {
+                            <button type="button" class="btn btn-primary btn-sm" disabled="@Busy" @onclick="() => Open(file)">See the fix...</button>
+                        }
+                        @if (file.ProbablyOne is null)
+                        {
+                            <button type="button" class="btn btn-secondary btn-sm" disabled="@Busy" @onclick="() => Keep(file, true)">It's one episode</button>
+                        }
+                    }
+                </div>
+            </div>
+
+            <div class="px-3 pb-3">
+            @if (file.Kept)
+            {
+                <div class="cell-note">You said this is one episode.</div>
+            }
+            else if (file.ProbablyOne is not null)
+            {
+                <div class="cell-note">@file.ProbablyOne</div>
+            }
+
+            @if (_open == IdOf(file) && !file.Kept && _pick < file.Options.Count)
+            {
+                var option = file.Options[_pick];
+
+                @if (file.Options.Count > 1)
+                {
+                    <label class="detail-label" for="which-episodes">Which episodes does it hold?</label>
+                    <select id="which-episodes" class="form-select form-select-sm w-auto mw-100" disabled="@Busy" @bind="_pick">
+                        @for (var index = 0; index < file.Options.Count; index++)
+                        {
+                            <option value="@index">@file.Options[index].Label</option>
+                        }
+                    </select>
+                }
+
+                <ul class="cell-note mt-2 mb-2">
+                    @foreach (var why in option.Why)
+                    {
+                        <li>@why</li>
+                    }
+                </ul>
+
+                @if (option.Caution is not null)
+                {
+                    <div class="cell-note status-warn mb-2">@option.Caution</div>
+                }
+
+                <div class="table-scroll">
+                    <table class="table table-sm">
+                        <thead>
+                            <tr>
+                                <th>File</th>
+                                <th>In Sonarr now</th>
+                                <th>Would become</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var change in option.Changes)
+                            {
+                                <tr>
+                                    <td><code>@change.RelativePath</code></td>
+                                    <td>@change.Before</td>
+                                    <td><strong>@change.After</strong></td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+
+                <div class="cell-note mb-2">
+                    @(_result?.SonarrRenames == false
+                        ? "Sonarr's matches change; the files keep their names, because Rename Episodes is off in Sonarr."
+                        : "Sonarr's matches change, then Sonarr renames these files to fit and Jellyfin looks at the show again.")
+                    Play the file first if you're not sure it holds both.
+                </div>
+
+                <div class="d-flex flex-wrap gap-2">
+                    <button type="button" class="btn btn-primary btn-sm" disabled="@Busy" @onclick="() => FixAsync(file, option)">
+                        @(Busy ? _step : option.Changes.Count == 1 ? "Yes, it holds both: fix it" : $"Yes, it holds both: fix {option.Changes.Count} files")
+                    </button>
+                    <button type="button" class="btn btn-secondary btn-sm" disabled="@Busy" @onclick="() => _open = null">Cancel</button>
+                </div>
+            }
+            </div>
+        </div>;
+
+    protected override void OnInitialized()
+    {
+        _result = Doubles.Last;
+        Scans.Changed += OnScanChanged;
+    }
+
+    public void Dispose() => Scans.Changed -= OnScanChanged;
+
+    // A scan looks for them too.
+    private void OnScanChanged() =>
+        _ = InvokeAsync(() =>
+        {
+            if (!Busy && !ReferenceEquals(_result, Doubles.Last))
+            {
+                _result = Doubles.Last;
+                _open = null;
+                StateHasChanged();
+            }
+        });
+
+    private void Open(DoubleEpisode file)
+    {
+        _open = IdOf(file);
+        _pick = 0;
+        _message = null;
+    }
+
+    private void Keep(DoubleEpisode file, bool one)
+    {
+        Doubles.Keep(file, one);
+        _result = Doubles.Last;
+        _open = null;
+    }
+
+    private Task FindAsync() =>
+        RunAsync("Looking...", async () =>
+        {
+            await Doubles.FindAsync();
+
+            return null;
+        });
+
+    private Task FixAsync(DoubleEpisode file, DoubleEpisodeOption option) =>
+        RunAsync("Fixing...", async () => await Doubles.FixAsync(file, option));
+
+    private Task RenameAsync(OldEpisodeNames season) =>
+        RunAsync("Renaming...", async () => await Doubles.RenameAsync(season));
+
+    private async Task RunAsync(string step, Func<Task<DoubleEpisodeOutcome?>> work)
+    {
+        _step = step;
+        _message = null;
+
+        try
+        {
+            if (await work() is { } outcome)
+            {
+                _ok = outcome.Succeeded;
+                _message = outcome.Message;
+            }
+        }
+        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException or IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            _ok = false;
+            _message = $"That didn't work: {exception.Message}";
+        }
+        finally
+        {
+            _step = null;
+            _open = null;
+            _result = Doubles.Last;
+        }
+    }
+}

@@ -29,6 +29,8 @@ public enum HistoryActionType
     MetadataUndone,
     LostTitleFixed,
     LostTitleUndone,
-    EmptyLibraryKept
+    EmptyLibraryKept,
+    DoubleEpisodeFixed,
+    DoubleEpisodeUndone
 }
 
