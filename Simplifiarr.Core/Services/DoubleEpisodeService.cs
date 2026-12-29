@@ -26,7 +26,12 @@ public interface IDoubleEpisodeService
     /// Makes the changes of this option, provided they are still exactly
     /// what it would take. Otherwise nothing is changed.
     /// </summary>
-    Task<DoubleEpisodeOutcome> FixAsync(DoubleEpisode file, DoubleEpisodeOption option);
+    /// <param name="along">
+    /// By version id, whether that copy's files are renamed along. One not
+    /// named here goes by what was worked out for it; where nothing could
+    /// be, the fix isn't made.
+    /// </param>
+    Task<DoubleEpisodeOutcome> FixAsync(DoubleEpisode file, DoubleEpisodeOption option, IReadOnlyDictionary<string, bool>? along = null);
 
     /// <summary>Has Sonarr rename a season's files whose names give other episodes than it has.</summary>
     Task<DoubleEpisodeOutcome> RenameAsync(OldEpisodeNames season);
@@ -76,6 +81,8 @@ public sealed class DoubleEpisodeService : IDoubleEpisodeService
 
     public Func<string, bool> FileExists { get; set; } = File.Exists;
 
+    public Func<string, Task<TimeSpan?>> LengthOf { get; set; } = VideoLength.ReadAsync;
+
     // ---------------------------------------------------------------- find
 
     public async Task<DoubleEpisodesResult> FindAsync()
@@ -123,7 +130,7 @@ public sealed class DoubleEpisodeService : IDoubleEpisodeService
                     result.NoLengths.Add(show.Title);
                 }
 
-                AddShow(result, show);
+                await AddShowAsync(result, show);
             }
         }
         catch (Exception exception) when (IsConnectionProblem(exception))
@@ -135,10 +142,37 @@ public sealed class DoubleEpisodeService : IDoubleEpisodeService
         return result;
     }
 
-    private void AddShow(DoubleEpisodesResult result, SonarrMatchShow show)
+    private async Task AddShowAsync(DoubleEpisodesResult result, SonarrMatchShow show)
     {
-        result.Found.AddRange(DoubleEpisodePlanner.Find(show).Select(file => file with { Kept = _kept.Contains(file.Key) }));
+        foreach (var file in DoubleEpisodePlanner.Find(show))
+        {
+            var options = new List<DoubleEpisodeOption>();
+
+            foreach (var option in file.Options)
+            {
+                options.Add(await WithVersionsAsync(show, file, option));
+            }
+
+            result.Found.Add(file with { Kept = _kept.Contains(file.Key), Options = options });
+        }
+
         result.OldNames.AddRange(DoubleEpisodePlanner.FindOldNames(show));
+    }
+
+    private async Task<DoubleEpisodeOption> WithVersionsAsync(SonarrMatchShow show, DoubleEpisode file, DoubleEpisodeOption option)
+    {
+        var settings = await _settings.GetSettingsAsync();
+
+        FfprobeLocator.Configure(settings.FfprobePath);
+
+        var libraries =
+            settings.ProfilesFor(null)
+                .Select(profile => profile.TvLibraryPath)
+                .Where(path => !string.IsNullOrWhiteSpace(path))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+        return await EpisodeVersionFinder.AddVersionsAsync(show, file, option, libraries, LengthOf);
     }
 
     private void Show(DoubleEpisodesResult result)
@@ -171,7 +205,7 @@ public sealed class DoubleEpisodeService : IDoubleEpisodeService
 
             if (await _sonarr.GetShowAsync(seriesId) is { } show)
             {
-                AddShow(result, show);
+                await AddShowAsync(result, show);
             }
 
             result.Found = [.. result.Found.OrderBy(file => file.Show, StringComparer.OrdinalIgnoreCase)];
@@ -202,7 +236,7 @@ public sealed class DoubleEpisodeService : IDoubleEpisodeService
 
     // ----------------------------------------------------------------- fix
 
-    public async Task<DoubleEpisodeOutcome> FixAsync(DoubleEpisode file, DoubleEpisodeOption option)
+    public async Task<DoubleEpisodeOutcome> FixAsync(DoubleEpisode file, DoubleEpisodeOption option, IReadOnlyDictionary<string, bool>? along = null)
     {
         await _gate.WaitAsync();
 
@@ -218,11 +252,38 @@ public sealed class DoubleEpisodeService : IDoubleEpisodeService
                         .SelectMany(other => other.Options)
                         .FirstOrDefault(other => other.Key == option.Key);
 
-            if (show is null || planned is null)
+            if (show is not null && planned is not null)
+            {
+                planned = await WithVersionsAsync(show, file, planned);
+            }
+
+            if (show is null || planned is null || planned.VersionsKey != option.VersionsKey)
             {
                 await LookAgainAsync(file.SeriesId);
 
-                return new(false, $"{file.Show} has changed in Sonarr since this was worked out, so nothing was changed. The list is up to date again.");
+                return new(false, $"{file.Show} has changed since this was worked out, so nothing was changed. The list is up to date again.");
+            }
+
+            var moving = new List<EpisodeRename>();
+
+            foreach (var version in planned.Versions)
+            {
+                var moves = along is not null && along.TryGetValue(version.Id, out var chosen) ? chosen : version.State switch
+                {
+                    EpisodeVersionState.Moves => true,
+                    EpisodeVersionState.Stays => false,
+                    _ => (bool?)null
+                };
+
+                if (moves is null || (moves == true && version.Renames.Count == 0))
+                {
+                    return new(false, $"Nothing was changed: first say what to do with the copy {version.Example} belongs to.");
+                }
+
+                if (moves == true)
+                {
+                    moving.AddRange(version.Renames);
+                }
             }
 
             var outcome =
@@ -230,8 +291,10 @@ public sealed class DoubleEpisodeService : IDoubleEpisodeService
                     show,
                     file.Season,
                     planned.Changes,
+                    EpisodeVersionFinder.WithExtras(moving),
                     $"{file.Show}: {option.Label} are now matched to one file" +
-                    (planned.Changes.Count > 1 ? $", and {planned.Changes.Count - 1} later file(s) moved up by one." : "."),
+                    (planned.Changes.Count > 1 ? $", and {planned.Changes.Count - 1} later file(s) moved up by one." : ".") +
+                    (moving.Count > 0 ? $" {moving.Count} file(s) of its other copies got the same numbers." : string.Empty),
                     HistoryActionType.DoubleEpisodeFixed,
                     undoOf: null);
 
@@ -249,6 +312,7 @@ public sealed class DoubleEpisodeService : IDoubleEpisodeService
         SonarrMatchShow show,
         int season,
         IReadOnlyList<DoubleEpisodeChange> changes,
+        IReadOnlyList<EpisodeRename> copies,
         string done,
         HistoryActionType action,
         Guid? undoOf)
@@ -259,7 +323,26 @@ public sealed class DoubleEpisodeService : IDoubleEpisodeService
             return new(false, $"{gone} isn't there, so nothing was changed. Is its drive on?");
         }
 
-        var problem = await MatchAsync(show, season, changes);
+        if (await WhyNotCopiesAsync(show, changes, copies) is { } why)
+        {
+            return new(false, $"Nothing was changed: {why}");
+        }
+
+        // The other copies first: they can be put back for certain if one
+        // of them, or Sonarr, doesn't go along.
+        if (EpisodeVersionFinder.Rename(copies) is { } refused)
+        {
+            return new(false, $"Nothing was changed in Sonarr, because of the other copies: {refused}");
+        }
+
+        var problem = await MatchOrThrowAsync();
+
+        if (problem is not null && copies.Count > 0)
+        {
+            problem += EpisodeVersionFinder.Rename(EpisodeVersionFinder.Backwards(copies)) is { } stuck
+                ? $" The other copies couldn't get their names back: {stuck}"
+                : " The other copies have their old names again.";
+        }
 
         await _history.AddRecordAsync(
             new HistoryRecord
@@ -270,8 +353,9 @@ public sealed class DoubleEpisodeService : IDoubleEpisodeService
                 Success = problem is null,
                 Message =
                     (problem ?? done) +
-                    (problem is null ? " " + string.Join(" ", changes.Select(change => $"{change.RelativePath}: {change.Before} became {change.After}.")) : string.Empty),
-                DoubleEpisode = problem is null && undoOf is null ? new DoubleEpisodeFix(show.Id, show.Title, season, changes) : null,
+                    (problem is null ? " " + string.Join(" ", changes.Select(change => $"{change.RelativePath}: {change.Before} became {change.After}.")) +
+                                        string.Concat(copies.Select(copy => $" {copy.Path} became {Path.GetFileName(copy.NewPath)}.")) : string.Empty),
+                DoubleEpisode = problem is null && undoOf is null ? new DoubleEpisodeFix(show.Id, show.Title, season, changes) { Renamed = copies } : null,
                 UndoOf = problem is null ? undoOf : null
             });
 
@@ -282,7 +366,39 @@ public sealed class DoubleEpisodeService : IDoubleEpisodeService
 
         var renamed = await RenameFilesAsync(show.Id, show.Folder, season, changes.Select(change => change.RelativePath).ToList());
 
+        if (copies.Count > 0)
+        {
+            await TellJellyfinAsync([.. copies.Select(copy => Path.GetDirectoryName(copy.Path)!).Distinct(StringComparer.OrdinalIgnoreCase)]);
+        }
+
         return new(renamed.Succeeded, $"{done} {renamed.Message}");
+
+        // Copies already have their new names by now, so this may not throw.
+        async Task<string?> MatchOrThrowAsync()
+        {
+            try
+            {
+                return await MatchAsync(show, season, changes);
+            }
+            catch (Exception exception) when (IsConnectionProblem(exception))
+            {
+                return $"Sonarr stopped answering while {show.Title} was being changed. Look at the show there before you try again: {exception.Message}";
+            }
+        }
+    }
+
+    /// <summary>Copies only change together with Sonarr's own, or the season would be split in Jellyfin.</summary>
+    private async Task<string?> WhyNotCopiesAsync(SonarrMatchShow show, IReadOnlyList<DoubleEpisodeChange> changes, IReadOnlyList<EpisodeRename> copies)
+    {
+        if (copies.Count == 0)
+        {
+            return null;
+        }
+
+        return !await _sonarr.RenamesEpisodesAsync()
+            ? "this show has other copies that have to be renamed along, and Rename Episodes is off in Sonarr. Turn it on there under Settings > Media Management, then try again."
+            : await WhyNotRenameAsync(
+                [.. copies.Select(copy => copy.Path), .. show.Files.Where(file => changes.Any(change => change.RelativePath == file.RelativePath)).Select(file => file.Path)]);
     }
 
     /// <summary>Null when Sonarr has every file at its new episodes; otherwise what happened instead.</summary>
@@ -408,7 +524,7 @@ public sealed class DoubleEpisodeService : IDoubleEpisodeService
                 return new(true, files.Any(file => DoubleEpisodePlanner.HasOldName(show!, file)) ? RenamesAreOff : "The file names already fit.");
             }
 
-            if (await WhyNotRenameAsync(files) is { } why)
+            if (await WhyNotRenameAsync([.. files.Select(file => file.Path)]) is { } why)
             {
                 return new(false, $"The files weren't renamed: {why}");
             }
@@ -440,7 +556,7 @@ public sealed class DoubleEpisodeService : IDoubleEpisodeService
 
             if (first.Count > left.Count)
             {
-                await TellJellyfinAsync(folder);
+                await TellJellyfinAsync([folder]);
             }
 
             return left.Count > 0
@@ -462,7 +578,7 @@ public sealed class DoubleEpisodeService : IDoubleEpisodeService
     /// A torrent that seeds from the library file itself would lose it. One
     /// that seeds from a download with its own name isn't touched.
     /// </summary>
-    private async Task<string?> WhyNotRenameAsync(IReadOnlyList<SonarrMatchFile> files)
+    private async Task<string?> WhyNotRenameAsync(IReadOnlyList<string> files)
     {
         List<TorrentRecord>? torrents;
 
@@ -479,13 +595,13 @@ public sealed class DoubleEpisodeService : IDoubleEpisodeService
         {
             return string.IsNullOrWhiteSpace((await _settings.GetSettingsAsync()).TorrentClientUrl)
                 ? null
-                : $"{_torrents.Name} didn't answer, so there's no telling whether a torrent seeds from them. Start it, then press Rename files. If you don't use one, clear its address in Settings.";
+                : $"{_torrents.Name} didn't answer, so there's no telling whether a torrent seeds from them. Start it, then try again. If you don't use one, clear its address in Settings.";
         }
 
         var seeding = torrents.Select(torrent => torrent.ContentPath).Where(path => !string.IsNullOrWhiteSpace(path)).Select(Slashes).ToList();
 
-        return files.FirstOrDefault(file => seeding.Any(path => IsIn(Slashes(file.Path), path))) is { } seeded
-            ? $"a torrent seeds straight from {seeded.RelativePath}, and would stop if its name changed."
+        return files.FirstOrDefault(file => seeding.Any(path => IsIn(Slashes(file), path))) is { } seeded
+            ? $"a torrent seeds straight from {seeded}, and would stop if its name changed."
             : null;
 
         static string Slashes(string path) => path.Replace('\\', '/').TrimEnd('/');
@@ -494,7 +610,7 @@ public sealed class DoubleEpisodeService : IDoubleEpisodeService
             file.Equals(path, StringComparison.OrdinalIgnoreCase) || file.StartsWith(path + "/", StringComparison.OrdinalIgnoreCase);
     }
 
-    private async Task TellJellyfinAsync(string folder)
+    private async Task TellJellyfinAsync(IReadOnlyList<string> folders)
     {
         var settings = await _settings.GetSettingsAsync();
 
@@ -505,7 +621,7 @@ public sealed class DoubleEpisodeService : IDoubleEpisodeService
 
         try
         {
-            await _jellyfin.FoldersChangedAsync([folder]);
+            await _jellyfin.FoldersChangedAsync(folders);
         }
         catch (Exception exception) when (IsConnectionProblem(exception))
         {
@@ -550,7 +666,13 @@ public sealed class DoubleEpisodeService : IDoubleEpisodeService
                 back.Add(new(file.RelativePath, change.After, change.Before, change.AfterIds, change.BeforeIds));
             }
 
-            var outcome = await ChangeAsync(show, fix.Season, back, $"{fix.Show}: the matches are back as they were.", HistoryActionType.DoubleEpisodeUndone, recordId);
+            // With renaming off the files would keep the fix's numbers while Sonarr goes back.
+            if (!await _sonarr.RenamesEpisodesAsync() && back.Any(change => IsOutOfStep(show, change)))
+            {
+                return new(false, "Nothing was changed: Rename Episodes is off in Sonarr, so the files would keep the new numbers. Turn it on there under Settings > Media Management, then press Undo again.");
+            }
+
+            var outcome = await ChangeAsync(show, fix.Season, back, EpisodeVersionFinder.Backwards(fix.Renamed), $"{fix.Show}: the matches are back as they were.", HistoryActionType.DoubleEpisodeUndone, recordId);
 
             await LookAgainAsync(fix.SeriesId);
 
@@ -560,6 +682,13 @@ public sealed class DoubleEpisodeService : IDoubleEpisodeService
         {
             _gate.Release();
         }
+    }
+
+    private static bool IsOutOfStep(SonarrMatchShow show, DoubleEpisodeChange change)
+    {
+        var numbers = show.Episodes.Where(episode => change.AfterIds.Contains(episode.Id)).Select(episode => episode.Number).ToList();
+
+        return numbers.Count > 0 && DoubleEpisodePlanner.NumbersIn(change.RelativePath) is { } name && (name.First, name.Last) != (numbers.Min(), numbers.Max());
     }
 
     private static bool IsConnectionProblem(Exception exception) =>

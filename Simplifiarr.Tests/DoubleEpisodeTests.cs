@@ -28,7 +28,7 @@ internal sealed class MatchingSonarr : HttpMessageHandler
         public string Aired { get; set; } = "2004-01-01T00:00:00Z";
     }
 
-    public const string Folder = "/shows/Tide Tables";
+    public string Folder { get; set; } = "/shows/Tide Tables";
 
     public List<File> Files { get; } = [];
 
@@ -137,6 +137,11 @@ internal sealed class MatchingSonarr : HttpMessageHandler
 
                     if (Files.All(other => other.Name != name))
                     {
+                        if (System.IO.File.Exists(Path.Combine(Folder, file.Name)))
+                        {
+                            System.IO.File.Move(Path.Combine(Folder, file.Name), Path.Combine(Folder, name));
+                        }
+
                         file.Name = name;
                     }
                 }
@@ -167,6 +172,9 @@ public class DoubleEpisodeTests : TempFolderTest
     private readonly HashSet<string> _gone = [];
     private HistoryService _history = default!;
     private DoubleEpisodeService _service = default!;
+    private readonly Dictionary<string, int> _minutes = [];
+    private string Library => Path.Combine(Folder, "TV");
+    private string Second => Path.Combine(Folder, "TV2");
 
     [TestInitialize]
     public void Build()
@@ -176,7 +184,7 @@ public class DoubleEpisodeTests : TempFolderTest
 
         var settings = new DriveSettings(new SimplifiarrSettings
         {
-            SonarrUrl = "http://sonarr.test", SonarrApiKey = "key", JellyfinUrl = "http://jellyfin.test", JellyfinApiKey = "key"
+            SonarrUrl = "http://sonarr.test", SonarrApiKey = "key", DriveProfiles = [Profile("One", Library), Profile("Two", Second)], JellyfinUrl = "http://jellyfin.test", JellyfinApiKey = "key"
         });
 
         _history = new HistoryService(settings);
@@ -184,9 +192,13 @@ public class DoubleEpisodeTests : TempFolderTest
         _service = new DoubleEpisodeService(
             new SonarrMatchClient(new HttpClient(_sonarr), settings), settings, _torrents, new JellyfinClient(new HttpClient(new Quiet(_jellyfin)), settings), _history)
         {
-            FileExists = path => !_gone.Contains(path)
+            FileExists = path => !_gone.Contains(path),
+            LengthOf = path => Task.FromResult(_minutes.TryGetValue(Path.GetFileName(path), out var minutes) ? TimeSpan.FromMinutes(minutes) : (TimeSpan?)null)
         };
     }
+
+    private static DriveProfile Profile(string name, string library) =>
+        new() { Name = name, Enabled = true, TvLibraryPath = library };
 
     private static string Name(int number) => $"tide.tables.s01e{number:00}.mkv";
 
@@ -351,7 +363,7 @@ public class DoubleEpisodeTests : TempFolderTest
         // A drive that is off: Sonarr would take its files for deleted.
         _sonarr.Files.RemoveAt(6);
         _sonarr.Episodes[6].FileId = 0;
-        _gone.Add($"{MatchingSonarr.Folder}/{Name(5)}");
+        _gone.Add($"{_sonarr.Folder}/{Name(5)}");
 
         StringAssert.Contains((await _service.FixAsync(file, file.Options[0])).Message, "isn't there");
         Assert.IsEmpty(_sonarr.Commands);
@@ -392,7 +404,7 @@ public class DoubleEpisodeTests : TempFolderTest
     public async Task A_file_a_torrent_seeds_from_directly_keeps_its_name()
     {
         SeasonOneOff();
-        _torrents.Torrents.Add(new TorrentRecord { ContentPath = $"{MatchingSonarr.Folder}/{Name(4)}" });
+        _torrents.Torrents.Add(new TorrentRecord { ContentPath = $"{_sonarr.Folder}/{Name(4)}" });
 
         var file = await OnlyAsync();
         var outcome = await _service.FixAsync(file, file.Options[0]);
@@ -426,6 +438,206 @@ public class DoubleEpisodeTests : TempFolderTest
         Assert.AreEqual("6", _sonarr.Held("Tide Tables - S01E06 - Harbour Master.mkv"));
         Assert.AreEqual(0, _sonarr.Episodes[6].FileId);
         Assert.IsFalse((await _service.UndoAsync(record.Id)).Succeeded);
+    }
+
+    // ------------------------------------------------------ other copies
+
+    /// <summary>Sonarr's six files on disk, and next to them a copy it doesn't know.</summary>
+    private void SeasonWithCopy(int copies, int doubleMinutes, string? folder = null)
+    {
+        SeasonOneOff();
+        _sonarr.Folder = Path.Combine(Library, "Tide Tables");
+        folder ??= _sonarr.Folder;
+        Directory.CreateDirectory(_sonarr.Folder);
+        Directory.CreateDirectory(Second);
+        Directory.CreateDirectory(folder);
+        _sonarr.Files.ForEach(file => File.WriteAllText(Path.Combine(_sonarr.Folder, file.Name), "web"));
+
+        for (var number = 1; number <= copies; number++)
+        {
+            File.WriteAllText(Path.Combine(folder, Dvd(number)), $"dvd {number}");
+
+            if (doubleMinutes > 0)
+            {
+                _minutes[Dvd(number)] = number == 3 ? doubleMinutes : 22;
+            }
+        }
+    }
+
+    private static string Dvd(int number, int? last = null) => $"Tide Tables S01E{number:00}{(last is null ? "" : $"-E{last:00}")} DVDRip.mkv";
+
+    private static string[] DvdsIn(string folder) =>
+        [.. Directory.EnumerateFiles(folder, "*DVDRip*").Select(path => Path.GetFileName(path)).Order(StringComparer.Ordinal)];
+
+    private static readonly string[] MovedAlong = [Dvd(1), Dvd(2), Dvd(3, 4), Dvd(5), Dvd(6), Dvd(7)];
+    private static readonly string[] AsTheyWere = [.. Enumerable.Range(1, 6).Select(number => Dvd(number))];
+
+    [TestMethod]
+    public async Task A_copy_with_the_same_double_changes_along_and_back()
+    {
+        SeasonWithCopy(copies: 6, doubleMinutes: 44);
+        File.WriteAllText(Path.Combine(_sonarr.Folder, "Tide Tables S01E05 DVDRip.en.srt"), "five");
+        File.WriteAllText(Path.Combine(_sonarr.Folder, "Tide Tables S01E05 DVDRip.nfo"), "<episode>5</episode>");
+        Directory.CreateDirectory(Path.Combine(_sonarr.Folder, "Tide Tables S01E05 DVDRip.trickplay"));
+
+        var file = await OnlyAsync();
+        var version = file.Options[0].Versions.Single();
+        Assert.AreEqual(EpisodeVersionState.Moves, version.State, version.Why);
+
+        var outcome = await _service.FixAsync(file, file.Options[0]);
+
+        Assert.IsTrue(outcome.Succeeded, outcome.Message);
+        CollectionAssert.AreEqual(MovedAlong, DvdsIn(_sonarr.Folder).Where(name => name.EndsWith(".mkv")).ToArray());
+        Assert.AreEqual("dvd 5", File.ReadAllText(Path.Combine(_sonarr.Folder, Dvd(6))));
+        Assert.AreEqual("five", File.ReadAllText(Path.Combine(_sonarr.Folder, "Tide Tables S01E06 DVDRip.en.srt")));
+        Assert.IsTrue(File.Exists(Path.Combine(_sonarr.Folder, "Tide Tables S01E06 DVDRip.nfo.old")), "Jellyfin would believe the old number in it.");
+        Assert.IsTrue(Directory.Exists(Path.Combine(_sonarr.Folder, "Tide Tables S01E06 DVDRip.trickplay")));
+        Assert.AreEqual("3,4", _sonarr.Held("Tide Tables - S01E03-E04 - The Lighthouse (1) + The Lighthouse (2).mkv"));
+
+        // The record has to survive the trip to disk.
+        outcome = await _service.UndoAsync((await _history.GetHistoryAsync()).Single().Id);
+
+        Assert.IsTrue(outcome.Succeeded, outcome.Message);
+        CollectionAssert.AreEqual(AsTheyWere, DvdsIn(_sonarr.Folder).Where(name => name.EndsWith(".mkv")).ToArray());
+        Assert.AreEqual("dvd 5", File.ReadAllText(Path.Combine(_sonarr.Folder, Dvd(5))));
+        Assert.IsTrue(File.Exists(Path.Combine(_sonarr.Folder, "Tide Tables S01E05 DVDRip.nfo")));
+        Assert.AreEqual("3", _sonarr.Held("Tide Tables - S01E03 - The Lighthouse (1).mkv"));
+    }
+
+    [TestMethod]
+    public async Task A_copy_with_the_halves_in_two_files_stays_as_it_is()
+    {
+        SeasonWithCopy(copies: 7, doubleMinutes: 22);
+        var before = DvdsIn(_sonarr.Folder);
+
+        var file = await OnlyAsync();
+        Assert.AreEqual(EpisodeVersionState.Stays, file.Options[0].Versions.Single().State);
+
+        Assert.IsTrue((await _service.FixAsync(file, file.Options[0])).Succeeded);
+        CollectionAssert.AreEqual(before, DvdsIn(_sonarr.Folder));
+    }
+
+    [TestMethod]
+    public async Task A_copy_in_another_library_is_found_too()
+    {
+        var folder = Path.Combine(Second, "Tide Tables (2004)", "Season 01");
+        SeasonWithCopy(copies: 6, doubleMinutes: 45, folder);
+
+        var file = await OnlyAsync();
+        Assert.IsTrue((await _service.FixAsync(file, file.Options[0])).Succeeded);
+
+        CollectionAssert.AreEqual(MovedAlong, DvdsIn(folder));
+    }
+
+    [TestMethod]
+    public async Task A_copy_that_cant_be_told_has_to_be_chosen_first()
+    {
+        SeasonWithCopy(copies: 6, doubleMinutes: 0);
+
+        var file = await OnlyAsync();
+        var version = file.Options[0].Versions.Single();
+        Assert.AreEqual(EpisodeVersionState.Unsure, version.State);
+
+        Assert.IsFalse((await _service.FixAsync(file, file.Options[0])).Succeeded);
+        Assert.IsEmpty(_sonarr.Commands);
+
+        var outcome = await _service.FixAsync(file, file.Options[0], new Dictionary<string, bool> { [version.Id] = true });
+        Assert.IsTrue(outcome.Succeeded, outcome.Message);
+        CollectionAssert.AreEqual(MovedAlong, DvdsIn(_sonarr.Folder));
+    }
+
+    [TestMethod]
+    public async Task A_copy_whose_last_number_is_taken_cant_change_along()
+    {
+        SeasonWithCopy(copies: 7, doubleMinutes: 44);
+
+        var file = await OnlyAsync();
+        Assert.AreEqual(EpisodeVersionState.Blocked, file.Options[0].Versions.Single().State);
+        Assert.IsFalse((await _service.FixAsync(file, file.Options[0])).Succeeded);
+        Assert.IsEmpty(_sonarr.Commands);
+    }
+
+    [TestMethod]
+    public async Task Copies_get_their_names_back_when_sonarr_doesnt_make_the_change()
+    {
+        SeasonWithCopy(copies: 6, doubleMinutes: 44);
+        _sonarr.Refuses = Name(4);
+
+        var file = await OnlyAsync();
+        var outcome = await _service.FixAsync(file, file.Options[0]);
+
+        Assert.IsFalse(outcome.Succeeded);
+        StringAssert.Contains(outcome.Message, "old names again");
+        CollectionAssert.AreEqual(AsTheyWere, DvdsIn(_sonarr.Folder));
+        Assert.AreEqual("dvd 4", File.ReadAllText(Path.Combine(_sonarr.Folder, Dvd(4))));
+    }
+
+    [TestMethod]
+    public async Task Copies_never_change_without_sonarrs_own_files()
+    {
+        SeasonWithCopy(copies: 6, doubleMinutes: 44);
+        var file = await OnlyAsync();
+
+        _sonarr.Renames = false;
+        StringAssert.Contains((await _service.FixAsync(file, file.Options[0])).Message, "Rename Episodes is off");
+
+        // Sonarr's own file can't be renamed, so the copies aren't either.
+        _sonarr.Renames = true;
+        _torrents.Torrents.Add(new TorrentRecord { ContentPath = $"{_sonarr.Folder}/{Name(4)}" });
+        StringAssert.Contains((await _service.FixAsync(file, file.Options[0])).Message, "a torrent seeds");
+
+        Assert.IsEmpty(_sonarr.Commands);
+        CollectionAssert.AreEqual(AsTheyWere, DvdsIn(_sonarr.Folder));
+    }
+
+    [TestMethod]
+    public async Task Two_copies_in_one_folder_are_told_apart()
+    {
+        SeasonWithCopy(copies: 6, doubleMinutes: 44);
+
+        for (var number = 1; number <= 7; number++)
+        {
+            var name = $"Tide Tables S01E{number:00} VHS.mkv";
+            File.WriteAllText(Path.Combine(_sonarr.Folder, name), "vhs");
+            _minutes[name] = 22;
+        }
+
+        var file = await OnlyAsync();
+        CollectionAssert.AreEquivalent(new[] { EpisodeVersionState.Moves, EpisodeVersionState.Stays }, file.Options[0].Versions.Select(version => version.State).ToList());
+
+        Assert.IsTrue((await _service.FixAsync(file, file.Options[0])).Succeeded);
+        CollectionAssert.AreEqual(MovedAlong, DvdsIn(_sonarr.Folder));
+        Assert.HasCount(7, Directory.GetFiles(_sonarr.Folder, "*VHS*"));
+    }
+
+    [TestMethod]
+    public void A_name_that_cant_be_given_puts_every_other_one_back()
+    {
+        File.WriteAllText(Path.Combine(Folder, "a"), "a");
+        File.WriteAllText(Path.Combine(Folder, "taken"), "taken");
+
+        Assert.IsNotNull(EpisodeVersionFinder.Rename(
+            [new(Path.Combine(Folder, "a"), Path.Combine(Folder, "b")), new(Path.Combine(Folder, "missing"), Path.Combine(Folder, "c"))]));
+        Assert.IsNotNull(EpisodeVersionFinder.Rename([new(Path.Combine(Folder, "a"), Path.Combine(Folder, "taken"))]));
+
+        Assert.AreEqual("a", File.ReadAllText(Path.Combine(Folder, "a")));
+        Assert.AreEqual("taken", File.ReadAllText(Path.Combine(Folder, "taken")));
+    }
+
+    [TestMethod]
+    [DataRow("Tide.Tables.S01E03.DVDRip.mkv", 3, 4, "Tide.Tables.S01E03-E04.DVDRip.mkv")]
+    [DataRow("Tide Tables - S01E05 - Salt Marsh.mkv", 6, 6, "Tide Tables - S01E06 - Salt Marsh.mkv")]
+    [DataRow("tide.tables.s01e05e06.mkv", 6, 7, null)]
+    public void Only_the_numbers_in_a_name_change(string name, int first, int last, string? expected)
+    {
+        var renamed = DoubleEpisodePlanner.WithNumbers(name, first, last);
+
+        Assert.AreEqual((1, first, last), DoubleEpisodePlanner.NumbersIn(renamed));
+
+        if (expected is not null)
+        {
+            Assert.AreEqual(expected, renamed);
+        }
     }
 
     [TestMethod]

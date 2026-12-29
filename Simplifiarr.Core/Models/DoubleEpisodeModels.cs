@@ -32,10 +32,54 @@ public sealed record DoubleEpisodeOption(
     IReadOnlyList<string> Why,
     string? Caution)
 {
+    /// <summary>The show's other copies of these episodes, which Sonarr doesn't know.</summary>
+    public IReadOnlyList<EpisodeVersion> Versions { get; init; } = [];
+
+    /// <summary>What couldn't be looked at for other copies; null when everything was.</summary>
+    public string? VersionsNote { get; init; }
+
+    /// <summary>The same only when the other copies are the same too.</summary>
+    public string VersionsKey =>
+        string.Join("|", Versions.Select(version => $"{version.Id}:{version.State}:{string.Join(",", version.Renames.Select(rename => $"{rename.Path}>{rename.NewPath}"))}"));
+
     /// <summary>The same only when every change is the same: what was confirmed is what is done.</summary>
     public string Key =>
         string.Join("|", Changes.Select(change => $"{change.RelativePath}:{string.Join(",", change.BeforeIds)}>{string.Join(",", change.AfterIds)}"));
 }
+
+public enum EpisodeVersionState
+{
+    /// <summary>Has the double too, under the same numbers: it has to change along.</summary>
+    Moves,
+
+    /// <summary>Its numbers are right as they are.</summary>
+    Stays,
+
+    /// <summary>Can't be told from its files: for you to say.</summary>
+    Unsure,
+
+    /// <summary>Its files don't fit the change at all.</summary>
+    Blocked
+}
+
+/// <summary>A file, or folder beside it, and its new name.</summary>
+public sealed record EpisodeRename(string Path, string NewPath);
+
+/// <summary>
+/// Another copy of a season's episodes, such as one from DVD next to one
+/// from the web. Sonarr has one file for each episode, so it knows nothing
+/// of these, while Jellyfin puts copies together by the numbers in their names.
+/// </summary>
+/// <param name="Example">One of its files, to know it by.</param>
+/// <param name="Renames">Its videos that would change, if it changes along.</param>
+public sealed record EpisodeVersion(
+    string Id,
+    string Folder,
+    string Example,
+    int Files,
+    EpisodeVersionState State,
+    string Why,
+    IReadOnlyList<EpisodeRename> Renames);
 
 /// <summary>A file matched to one episode that is about as long as two.</summary>
 public sealed record DoubleEpisode
@@ -102,6 +146,10 @@ public sealed class DoubleEpisodesResult
 }
 
 /// <summary>What a fix changed, kept in History so it can be undone.</summary>
-public sealed record DoubleEpisodeFix(int SeriesId, string Show, int Season, IReadOnlyList<DoubleEpisodeChange> Changes);
+public sealed record DoubleEpisodeFix(int SeriesId, string Show, int Season, IReadOnlyList<DoubleEpisodeChange> Changes)
+{
+    /// <summary>What was renamed of the other copies.</summary>
+    public IReadOnlyList<EpisodeRename> Renamed { get; init; } = [];
+}
 
 public sealed record DoubleEpisodeOutcome(bool Succeeded, string Message);

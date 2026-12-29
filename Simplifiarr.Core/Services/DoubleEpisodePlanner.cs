@@ -11,7 +11,7 @@ namespace Simplifiarr.Core.Services;
 public static partial class DoubleEpisodePlanner
 {
     // Two episodes in one file lose a set of titles or credits, or gain a recap.
-    private const double AtLeast = 1.7;
+    internal const double AtLeast = 1.7;
     private const double AtMost = 2.4;
 
     /// <summary>Fewer files than this don't say how long an episode usually is.</summary>
@@ -65,7 +65,7 @@ public static partial class DoubleEpisodePlanner
             .Select(file => (File: file, Episodes: held[file.Id].OrderBy(episode => episode.Number).ToList()))
             .Where(entry => HasOldName(show, entry.File))
             .GroupBy(entry => entry.File.Season)
-            .Where(season => season.Any(entry => entry.Episodes.Count > 1))
+            .Where(season => season.Any(entry => entry.Episodes.Count > 1 || NumbersIn(entry.File.RelativePath) is { } name && name.Last > name.First))
             .OrderBy(season => season.Key)
             .Select(season => new OldEpisodeNames(
                 show.Id,
@@ -96,6 +96,29 @@ public static partial class DoubleEpisodePlanner
         var numbers = match.Groups["episode"].Captures.Select(capture => int.Parse(capture.Value)).ToList();
 
         return (int.Parse(match.Groups["season"].Value), numbers.Min(), numbers.Max());
+    }
+
+    /// <summary>The path with other episode numbers in the file's name, and the rest of it as it was.</summary>
+    public static string WithNumbers(string path, int first, int last)
+    {
+        var name = Path.GetFileName(path);
+        var match = EpisodeNumbers().Match(Path.GetFileNameWithoutExtension(path));
+        var text = match.Groups["episode"].Captures[0];
+        var digits = $"D{text.Length}";
+        var start = match.Value[..(text.Index - match.Index)];
+
+        return Path.Combine(
+            Path.GetDirectoryName(path) ?? string.Empty,
+            name[..match.Index] + start + first.ToString(digits) + (last > first ? $"-{start[^1]}{last.ToString(digits)}" : string.Empty) + name[(match.Index + match.Length)..]);
+    }
+
+    /// <summary>What a file's name has before and after its episode numbers.</summary>
+    internal static (string Before, string After) AroundNumbers(string path)
+    {
+        var name = NameOf(path);
+        var match = EpisodeNumbers().Match(name);
+
+        return (name[..match.Index], name[(match.Index + match.Length)..]);
     }
 
     /// <summary>"S03E17" or "S03E17-E18".</summary>
@@ -259,10 +282,13 @@ public static partial class DoubleEpisodePlanner
         return lengths.Count < EnoughFiles ? null : lengths[(lengths.Count - 1) / 2];
     }
 
-    private static bool HasTitle(SonarrMatchShow show, SonarrMatchFile file, List<SonarrMatchEpisode> season, IEnumerable<int> indexes)
+    private static bool HasTitle(SonarrMatchShow show, SonarrMatchFile file, List<SonarrMatchEpisode> season, IEnumerable<int> indexes) =>
+        HasTitle(show.Title, file.RelativePath, indexes.Select(index => season[index].Title));
+
+    internal static bool HasTitle(string show, string path, IEnumerable<string> titles)
     {
-        var name = Plain(NameOf(file.RelativePath));
-        var title = Plain(show.Title);
+        var name = Plain(NameOf(path));
+        var title = Plain(show);
 
         // The show's own name could hold an episode's title.
         if (title.Length > 0 && name.StartsWith(title, StringComparison.Ordinal))
@@ -270,7 +296,7 @@ public static partial class DoubleEpisodePlanner
             name = name[title.Length..];
         }
 
-        return indexes.Select(index => Plain(season[index].Title)).Any(wanted => wanted.Length >= 5 && name.Contains(wanted, StringComparison.Ordinal));
+        return titles.Select(Plain).Any(wanted => wanted.Length >= 5 && name.Contains(wanted, StringComparison.Ordinal));
     }
 
     private static (string Name, int Number)? PartOf(string title)
@@ -286,10 +312,10 @@ public static partial class DoubleEpisodePlanner
     private static string Named(params SonarrMatchEpisode[] episodes) =>
         $"{Label(episodes)} - {string.Join(" + ", episodes.Select(episode => episode.Title))}";
 
-    private static string Plain(string text) =>
+    internal static string Plain(string text) =>
         string.Concat(text.Where(char.IsLetterOrDigit)).ToLowerInvariant();
 
-    private static string NameOf(string path) =>
+    internal static string NameOf(string path) =>
         Path.GetFileNameWithoutExtension(path.Replace('\\', '/').Split('/')[^1]);
 
     private static int Minutes(TimeSpan length) => (int)Math.Round(length.TotalMinutes);

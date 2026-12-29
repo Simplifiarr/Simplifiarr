@@ -133,6 +133,23 @@ else if (_result is not null)
     private string? _open;
     private int _pick;
 
+    // What you chose for each other copy, where that differs from what was worked out.
+    private readonly Dictionary<string, bool?> _along = [];
+
+    private bool? AlongOf(EpisodeVersion version) =>
+        _along.TryGetValue(version.Id, out var chosen) ? chosen : version.State switch
+        {
+            EpisodeVersionState.Moves => true,
+            EpisodeVersionState.Stays => false,
+            _ => null
+        };
+
+    private string ChoiceOf(EpisodeVersion version) => AlongOf(version) switch { true => "along", false => "leave", _ => "" };
+
+    private void Choose(EpisodeVersion version, string? choice) => _along[version.Id] = choice switch { "along" => true, "leave" => false, _ => null };
+
+    private static string FileNameOf(string path) => path.Replace('\\', '/').Split('/')[^1];
+
     private bool Busy => _step is not null;
 
     private List<DoubleEpisode> Likely => _result?.Found.Where(file => file is { Kept: false, ProbablyOne: null }).ToList() ?? [];
@@ -187,7 +204,7 @@ else if (_result is not null)
                 @if (file.Options.Count > 1)
                 {
                     <label class="detail-label" for="which-episodes">Which episodes does it hold?</label>
-                    <select id="which-episodes" class="form-select form-select-sm w-auto mw-100" disabled="@Busy" @bind="_pick">
+                    <select id="which-episodes" class="form-select form-select-sm w-auto mw-100" disabled="@Busy" @bind="_pick" @bind:after="_along.Clear">
                         @for (var index = 0; index < file.Options.Count; index++)
                         {
                             <option value="@index">@file.Options[index].Label</option>
@@ -229,6 +246,56 @@ else if (_result is not null)
                     </table>
                 </div>
 
+                @if (option.Versions.Count > 0)
+                {
+                    <div class="detail-label mt-3">Other copies of this season</div>
+                    <p class="cell-note mb-2">
+                        Sonarr has one file for each episode, so it doesn't know these. Jellyfin puts copies together by the numbers in their names,
+                        so one that has the double too has to change along.
+                    </p>
+
+                    @foreach (var version in option.Versions)
+                    {
+                        <div class="mb-3" @key="version.Id">
+                            <div><code>@version.Example</code> <span class="cell-note">@version.Files file(s) in @version.Folder</span></div>
+                            <div class="cell-note @(AlongOf(version) is null ? "status-warn" : null)">@version.Why</div>
+                            <select class="form-select form-select-sm w-auto mw-100 mt-1" aria-label="What to do with this copy" disabled="@Busy"
+                                    value="@ChoiceOf(version)"
+                                    @onchange="change => Choose(version, change.Value as string)">
+                                @if (AlongOf(version) is null)
+                                {
+                                    <option value="">Choose...</option>
+                                }
+                                @if (version.Renames.Count > 0)
+                                {
+                                    <option value="along">Rename its @version.Renames.Count file(s) along</option>
+                                }
+                                <option value="leave">Leave its names as they are</option>
+                            </select>
+                            @if (AlongOf(version) == true)
+                            {
+                                <details class="mt-1">
+                                    <summary>New names</summary>
+                                    @foreach (var rename in version.Renames.Reverse())
+                                    {
+                                        <div class="cell-note"><code>@FileNameOf(rename.Path)</code> becomes <code>@FileNameOf(rename.NewPath)</code></div>
+                                    }
+                                </details>
+                            }
+                        </div>
+                    }
+                }
+
+                @if (option.VersionsNote is not null)
+                {
+                    <div class="cell-note status-warn mb-2">@option.VersionsNote</div>
+                }
+
+                @if (_result?.SonarrRenames == false && option.Versions.Any(version => AlongOf(version) == true))
+                {
+                    <div class="cell-note status-warn mb-2">Turn on Rename Episodes in Sonarr first: copies are only renamed together with Sonarr's own.</div>
+                }
+
                 <div class="cell-note mb-2">
                     @(_result?.SonarrRenames == false
                         ? "Sonarr's matches change; the files keep their names, because Rename Episodes is off in Sonarr."
@@ -237,7 +304,7 @@ else if (_result is not null)
                 </div>
 
                 <div class="d-flex flex-wrap gap-2">
-                    <button type="button" class="btn btn-primary btn-sm" disabled="@Busy" @onclick="() => FixAsync(file, option)">
+                    <button type="button" class="btn btn-primary btn-sm" disabled="@(Busy || option.Versions.Any(version => AlongOf(version) is null))" @onclick="() => FixAsync(file, option)">
                         @(Busy ? _step : option.Changes.Count == 1 ? "Yes, it holds both: fix it" : $"Yes, it holds both: fix {option.Changes.Count} files")
                     </button>
                     <button type="button" class="btn btn-secondary btn-sm" disabled="@Busy" @onclick="() => _open = null">Cancel</button>
@@ -270,6 +337,7 @@ else if (_result is not null)
     {
         _open = IdOf(file);
         _pick = 0;
+        _along.Clear();
         _message = null;
     }
 
@@ -289,7 +357,7 @@ else if (_result is not null)
         });
 
     private Task FixAsync(DoubleEpisode file, DoubleEpisodeOption option) =>
-        RunAsync("Fixing...", async () => await Doubles.FixAsync(file, option));
+        RunAsync("Fixing...", async () => await Doubles.FixAsync(file, option, option.Versions.Where(version => AlongOf(version) is not null).ToDictionary(version => version.Id, version => AlongOf(version)!.Value)));
 
     private Task RenameAsync(OldEpisodeNames season) =>
         RunAsync("Renaming...", async () => await Doubles.RenameAsync(season));
