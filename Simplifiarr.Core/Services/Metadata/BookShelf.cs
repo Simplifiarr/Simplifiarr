@@ -138,6 +138,14 @@ public static partial class BookShelf
         return books;
     }
 
+    /// <summary>The id a book file has here: the file, or its folder when it's in a Calibre library.</summary>
+    public static string IdOf(string file) =>
+        System.IO.Path.GetDirectoryName(file) is { } folder &&
+        System.IO.Path.GetDirectoryName(System.IO.Path.GetDirectoryName(folder)) is { } library &&
+        Calibre.IsLibrary(library)
+            ? folder
+            : file;
+
     /// <summary>One book again, by its review list id (its folder, or its file); null when it isn't there any more.</summary>
     public static async Task<BookRecord?> ReadOneAsync(string path, ICalibre calibre, CancellationToken cancellationToken)
     {

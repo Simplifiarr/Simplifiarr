@@ -1,0 +1,168 @@
+@using Simplifiarr.Core.Models
+@using Simplifiarr.Core.Services
+
+@inject IMusicEditorService Editor
+
+@* A music artist's name, on Covers: it's on each of their albums, so saving changes them all. *@
+@if (Renamed is { } renamed)
+{
+    <div class="alert @(renamed.Problems.Count == 0 ? "alert-success" : "alert-warning")" role="status">
+        @if (renamed.Folders.Count > 0)
+        {
+            <span>
+                <strong>@RenamedFrom</strong> is now <strong>@RenamedTo</strong> on @Count(renamed.Folders.Count).
+                Pictures are looked for by the new name.
+            </span>
+            <button type="button" class="btn btn-link btn-sm" disabled="@(Disabled || _saving)" @onclick="UndoAsync">Undo</button>
+        }
+        else
+        {
+            <span>The name wasn't changed.</span>
+        }
+        @foreach (var problem in renamed.Problems.Take(10))
+        {
+            <div class="cell-note">@problem</div>
+        }
+        @if (renamed.Problems.Count > 10)
+        {
+            <div class="cell-note">and @(renamed.Problems.Count - 10) more.</div>
+        }
+    </div>
+}
+
+@if (Editing)
+{
+    <form class="panel p-3 mb-4" @onsubmit="SaveAsync">
+        <label class="form-label" for="artist-name">Artist name</label>
+        <div class="d-flex flex-wrap gap-2">
+            <input id="artist-name"
+                   class="form-control fill-row"
+                   autocomplete="off"
+                   list="artist-names"
+                   disabled="@_saving"
+                   @bind="_typed"
+                   @bind:event="oninput" />
+            <button type="submit" class="btn btn-primary" disabled="@(Disabled || _saving || !Differs || Albums.Count == 0)">
+                @(_saving ? "Saving..." : $"Save on {Count(Albums.Count)}")
+            </button>
+            <button type="button" class="btn btn-secondary" disabled="@_saving" @onclick="OnClose">Cancel</button>
+        </div>
+        <datalist id="artist-names">
+            @foreach (var name in Library)
+            {
+                <option value="@name"></option>
+            }
+        </datalist>
+        <SuggestionChips Items="@ArtistNames.Suggest(Name, FoundAs, Library)" OnPick="@((string value) => _typed = value)" Disabled="_saving" />
+        <div class="cell-note mt-2">
+            Use the name of an artist you already have to put these albums with theirs. For two artists, put a ; between them.
+        </div>
+        @if (_problem is not null)
+        {
+            <div class="cell-note status-warn mt-1" role="status">@_problem</div>
+        }
+    </form>
+}
+
+@code
+{
+    [Parameter, EditorRequired] public string Name { get; set; } = string.Empty;
+
+    /// <summary>Every album of theirs: the name is saved on each.</summary>
+    [Parameter, EditorRequired] public IReadOnlyList<CoverItem> Albums { get; set; } = [];
+
+    [Parameter] public bool Editing { get; set; }
+
+    [Parameter] public IReadOnlyList<string> Library { get; set; } = [];
+
+    [Parameter] public IReadOnlyList<string> FoundAs { get; set; } = [];
+
+    /// <summary>The rename just made, if one was.</summary>
+    [Parameter] public ArtistRename? Renamed { get; set; }
+
+    [Parameter] public string RenamedFrom { get; set; } = string.Empty;
+
+    [Parameter] public string RenamedTo { get; set; } = string.Empty;
+
+    [Parameter] public bool Disabled { get; set; }
+
+    [Parameter] public EventCallback<(ArtistRename Result, string From, string To)> OnRenamed { get; set; }
+
+    /// <summary>After an undo, with what it did.</summary>
+    [Parameter] public EventCallback<string> OnUndone { get; set; }
+
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private string _typed = string.Empty;
+    private string? _for;
+    private string? _problem;
+    private bool _saving;
+
+    private bool Differs =>
+        !string.IsNullOrWhiteSpace(_typed) && _typed.Trim() != Name;
+
+    protected override void OnParametersSet()
+    {
+        if (_for != Name)
+        {
+            _for = _typed = Name;
+            _problem = null;
+        }
+    }
+
+    private static string Count(int albums) =>
+        $"{albums} album{(albums == 1 ? "" : "s")}";
+
+    private async Task SaveAsync()
+    {
+        if (_saving || !Differs)
+        {
+            return;
+        }
+
+        var (from, to) = (Name, string.Join("; ", ArtistNames.Split(_typed)));
+
+        _saving = true;
+        _problem = null;
+
+        try
+        {
+            var result = await Editor.RenameArtistAsync(Albums.Select(album => new ArtistAlbum(album.Id, album.Path, album.Creator)).ToList(), to);
+
+            await OnRenamed.InvokeAsync((result, from, to));
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or HttpRequestException or TaskCanceledException or IOException or UnauthorizedAccessException)
+        {
+            _problem = $"Saving stopped: {exception.Message}";
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+
+    private async Task UndoAsync()
+    {
+        if (_saving || Renamed?.UndoId is not { } id)
+        {
+            return;
+        }
+
+        _saving = true;
+
+        try
+        {
+            var problems = await Editor.UndoAsync(id);
+
+            await OnUndone.InvokeAsync(problems.Count == 0 ? "The name is back as it was." : $"Not everything could be put back: {string.Join(" ", problems.Take(5))}");
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or HttpRequestException or TaskCanceledException or IOException or UnauthorizedAccessException)
+        {
+            _problem = $"Undoing stopped: {exception.Message}";
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+}

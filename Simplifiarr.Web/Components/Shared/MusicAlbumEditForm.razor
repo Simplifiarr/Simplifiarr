@@ -122,7 +122,7 @@
 
             <div class="d-flex flex-wrap gap-2 align-items-center mt-3">
                 <button type="submit" class="btn btn-primary btn-sm" disabled="@(_saving || writable.Count == 0)">
-                    @(_saving ? "Saving..." : "Save")
+                    @(_checking ? "Looking it up again..." : _saving ? "Saving..." : "Save")
                 </button>
                 <button type="button" class="btn btn-secondary btn-sm" disabled="@_saving" @onclick="OnClose">Close</button>
                 @if (_message is not null)
@@ -145,6 +145,9 @@
 
     [Parameter] public EventCallback<MetadataReview?> OnSaved { get; set; }
 
+    /// <summary>As soon as the tags are saved, before the album is looked up again (which can take a while).</summary>
+    [Parameter] public EventCallback OnWritten { get; set; }
+
     [Parameter] public EventCallback OnClose { get; set; }
 
     private sealed class Row(string path, MusicTags original, string? cantWrite)
@@ -163,6 +166,7 @@
     private List<string> _problems = [];
     private bool _ok;
     private bool _saving;
+    private bool _checking;
     private string? _loaded;
     private MusicSuggestions? _suggestions;
     private CancellationTokenSource? _lookup;
@@ -320,6 +324,9 @@
 
             // What's in the files now, then looked up again by it.
             await ReadAsync();
+            _checking = true;
+            await OnWritten.InvokeAsync();
+            StateHasChanged();
 
             MetadataReview? again = null;
 
@@ -341,6 +348,7 @@
         }
         finally
         {
+            _checking = false;
             _saving = false;
         }
     }

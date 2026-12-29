@@ -103,6 +103,7 @@ public class MusicTagTargetTests : TempFolderTest
         var item = jellyfin.Items["track"];
         Assert.AreEqual("Pier", item["Name"]!.GetValue<string>());
         Assert.AreEqual("Low Tide", item["Artists"]![0]!.GetValue<string>());
+        Assert.AreEqual("Low Tide", item["ArtistItems"]![0]!["Name"]!.GetValue<string>(), "The one Jellyfin reads a track's artists from.");
         Assert.AreEqual("Harbour Lights", item["Album"]!.GetValue<string>());
         Assert.IsTrue(item["LockData"]!.GetValue<bool>(), "Locked, so a scan doesn't read the old tags back.");
 

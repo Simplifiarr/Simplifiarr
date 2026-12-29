@@ -18,7 +18,10 @@ public enum MetadataDecisionKind
     DidntStick,
 
     /// <summary>Edited by hand, and still not found (or still needing a look).</summary>
-    Edited
+    Edited,
+
+    /// <summary>The field was typed in by hand: no other value is offered while it has that one.</summary>
+    Typed
 }
 
 /// <summary>
@@ -88,6 +91,16 @@ public sealed class MetadataDecisions
         Save(kind, item, change.Field, ChangeKey(item.Id, change), what,
             string.Join(", ", change.New.Take(3).Select(value => value.Replace(MetadataFields.CastSeparator.ToString(), " as "))) + (change.New.Count > 3 ? $" and {change.New.Count - 3} more" : string.Empty));
 
+    /// <summary>
+    /// A field typed in by hand: while it still has that value, a check
+    /// doesn't offer another one for it.
+    /// </summary>
+    public void RecordTyped(MetadataKind kind, string itemId, string name, string field, IReadOnlyList<string> value) =>
+        Save(kind, new MetadataItem { Id = itemId, Kind = kind, Name = name, Path = itemId }, field, TypedKey(itemId, field, value), MetadataDecisionKind.Typed, string.Join("; ", value));
+
+    private static string TypedKey(string itemId, string field, IEnumerable<string> value) =>
+        Hash($"typed\n{Path.TrimEndingDirectorySeparator(itemId).ToLowerInvariant()}\n{field}\n{Values(value)}");
+
     public void RecordItem(MetadataKind kind, MetadataReview review, MetadataDecisionKind what) =>
         Save(kind, review.Item, string.Empty, ItemKey(review), what, review.Problem ?? (review.Match == MetadataMatch.None ? "Not found" : string.Empty));
 
@@ -145,6 +158,11 @@ public sealed class MetadataDecisions
 
             foreach (var change in review.Changes)
             {
+                if (byKey.ContainsKey(TypedKey(review.Item.Id, change.Field, change.Now)))
+                {
+                    continue;
+                }
+
                 if (!byKey.TryGetValue(ChangeKey(review.Item.Id, change), out var decision))
                 {
                     left.Add(change);

@@ -21,7 +21,34 @@ public sealed class MusicEditorUndo
     public string Name { get; set; } = string.Empty;
 
     public List<MetadataUndoTags> Tracks { get; set; } = [];
+
+    /// <summary>Every album folder it changed, when that's more than <see cref="Folder"/>.</summary>
+    public List<string> Folders { get; set; } = [];
+
+    /// <summary>Albums whose artist was set in Jellyfin itself.</summary>
+    public List<MusicEditorUndoAlbum> Albums { get; set; } = [];
 }
+
+/// <summary>An album's artists in Jellyfin before a rename.</summary>
+public sealed class MusicEditorUndoAlbum
+{
+    public string Id { get; set; } = string.Empty;
+
+    public List<string> Artists { get; set; } = [];
+
+    public string? MusicBrainzArtist { get; set; }
+
+    public bool Locked { get; set; }
+}
+
+/// <summary>An album to rename the artist of: its id in Jellyfin, its folder, and the artist Jellyfin shows.</summary>
+public sealed record ArtistAlbum(string Id, string Folder, string Artist);
+
+/// <summary>What renaming an artist did.</summary>
+/// <param name="Folders">The albums that have the new name.</param>
+/// <param name="UndoId">Puts it back; null when nothing was changed.</param>
+/// <param name="Artist">The artist in Jellyfin under the new name, if it could be asked.</param>
+public sealed record ArtistRename(IReadOnlyList<string> Folders, IReadOnlyList<string> Problems, string? UndoId, CoverItem? Artist);
 
 public interface IMusicEditorService
 {
@@ -36,6 +63,13 @@ public interface IMusicEditorService
     /// from what it has. Seeding tracks are left alone. Returns the problems.
     /// </summary>
     Task<IReadOnlyList<string>> SaveAsync(string folder, IReadOnlyList<(string Path, MusicTags Tags)> edited);
+
+    /// <summary>
+    /// Gives these albums' artist another name: the album artist, and the
+    /// artist of each track that is theirs alone or lists them. "One; Two"
+    /// makes it two artists. One undo puts it all back.
+    /// </summary>
+    Task<ArtistRename> RenameArtistAsync(IReadOnlyList<ArtistAlbum> albums, string name);
 
     IReadOnlyList<MusicEditorUndo> Undos { get; }
 
@@ -133,9 +167,7 @@ public sealed class MusicEditorService : IMusicEditorService
         var toJellyfin = await _tagTarget.ToJellyfinAsync();
 
         return await Task.Run(() =>
-            // The album's own folder and disc folders: not other albums below it.
-            Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories)
-                .Where(file => MusicFormats.IsAudio(Path.GetExtension(file)) && MusicAnalyzer.InAlbum(folder, Path.GetDirectoryName(file) ?? folder))
+            TracksIn(folder)
                 .Select(file =>
                 {
                     var tags = _tagTarget.Read(file);
@@ -204,25 +236,253 @@ public sealed class MusicEditorService : IMusicEditorService
 
         if (undo.Tracks.Count > 0)
         {
-            lock (_sync)
-            {
-                var undos = LoadUndos();
-                undos.Insert(0, undo);
-
-                if (undos.Count > UndosKept)
-                {
-                    undos.RemoveRange(UndosKept, undos.Count - UndosKept);
-                }
-
-                JsonFileStore.Save(_undoFile, undos, indented: true);
-            }
+            Keep(undo);
 
             AppLog.Info($"Music editor: saved the tags of {undo.Tracks.Count} track(s) in {folder}.");
-            await TellJellyfinAsync(folder);
+            await TellJellyfinAsync([folder]);
+
+            // An album artist Jellyfin hasn't met: it's there from now on, to give a picture.
+            foreach (var artist in writes
+                .Where(write => write.Parts.HasFlag(MusicTagParts.AlbumArtist) && !left.ContainsKey(write.Path))
+                .SelectMany(write => ArtistNames.Split(write.Tags.AlbumArtist ?? string.Empty))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Take(5))
+            {
+                await ArtistAsync(artist);
+            }
         }
 
         return problems;
     }
+
+    private void Keep(MusicEditorUndo undo)
+    {
+        lock (_sync)
+        {
+            var undos = LoadUndos();
+            undos.Insert(0, undo);
+
+            if (undos.Count > UndosKept)
+            {
+                undos.RemoveRange(UndosKept, undos.Count - UndosKept);
+            }
+
+            JsonFileStore.Save(_undoFile, undos, indented: true);
+        }
+    }
+
+    public async Task<ArtistRename> RenameArtistAsync(IReadOnlyList<ArtistAlbum> albums, string name)
+    {
+        var names = ArtistNames.Split(name);
+
+        if (names.Count == 0)
+        {
+            return new ArtistRename([], ["Type the artist's name first."], null, null);
+        }
+
+        var wanted = string.Join("; ", names);
+        var problems = new List<string>();
+        var writes = new List<(string Path, MusicTags Tags, MusicTagParts Parts, MusicTags Old)>();
+        var read = new List<(ArtistAlbum Album, List<string> Tracks)>();
+        var unwritable = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var toJellyfin = await _tagTarget.ToJellyfinAsync();
+        var seeding = await SeedingCheck.CreateAsync(_torrents);
+
+        foreach (var album in albums)
+        {
+            List<(string Path, MusicTags Tags)> tracks;
+
+            try
+            {
+                tracks = await Task.Run(() => TracksIn(album.Folder).Select(file => (file, _tagTarget.Read(file))).ToList());
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                problems.Add($"{FolderName(album.Folder)}: its folder couldn't be read, so it was left alone.");
+
+                continue;
+            }
+
+            if (tracks.Count == 0)
+            {
+                problems.Add($"{FolderName(album.Folder)}: it has no tracks.");
+
+                continue;
+            }
+
+            // An artist's loose tracks can be by several: then only this one's
+            // are renamed. When no track names them (Jellyfin got the name
+            // elsewhere), the album is still theirs, so every track is.
+            var listed = tracks.Any(track => ArtistNames.Replace(track.Tags.AlbumArtist, album.Artist, wanted) is not null);
+
+            foreach (var (path, now) in tracks)
+            {
+                if (MusicTagTarget.CantWrite(toJellyfin, path, now, seeding.Check(path).State) is { } why)
+                {
+                    problems.Add($"{Path.GetFileName(path)}: {why}.");
+                    unwritable.Add(path);
+
+                    continue;
+                }
+
+                var tags = now.Copy();
+
+                tags.AlbumArtist =
+                    ArtistNames.Replace(now.AlbumArtist, album.Artist, wanted) ??
+                    (listed && !string.IsNullOrWhiteSpace(now.AlbumArtist) ? now.AlbumArtist : wanted);
+                tags.Artist = ArtistNames.Replace(now.Artist, album.Artist, wanted) ?? now.Artist;
+
+                // Another artist's MusicBrainz id would bring their picture back.
+                if (CoverNames.Normalize(album.Artist) != CoverNames.Normalize(wanted))
+                {
+                    if (tags.AlbumArtist != now.AlbumArtist) tags.MbAlbumArtistId = null;
+                    if (tags.Artist != now.Artist) tags.MbArtistId = null;
+                }
+
+                var parts = MusicTagTarget.Differs(now, tags);
+
+                if (parts != MusicTagParts.None)
+                {
+                    writes.Add((path, tags, parts, now));
+                }
+            }
+
+            read.Add((album, tracks.Select(track => track.Path).ToList()));
+        }
+
+        var left = await _tagTarget.WriteAsync(writes.Select(write => (write.Path, write.Tags, write.Parts)).ToList(), seeding);
+
+        problems.AddRange(left.Select(pair => $"{Path.GetFileName(pair.Key)}: {pair.Value}"));
+
+        var written = writes.Where(write => !left.ContainsKey(write.Path)).ToList();
+        var paths = written.Select(write => write.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var undo = new MusicEditorUndo
+        {
+            Name = $"{albums.FirstOrDefault()?.Artist} renamed to {wanted}",
+            Tracks = written.Select(write => new MetadataUndoTags { Path = write.Path, Parts = write.Parts, Old = write.Old }).ToList()
+        };
+        var done = new List<string>();
+
+        foreach (var (album, tracks) in read)
+        {
+            var changed = tracks.Any(paths.Contains);
+
+            // Tracks that keep the old name would bring it back, so the album keeps it too.
+            if (!tracks.Any(track => left.ContainsKey(track) || unwritable.Contains(track)))
+            {
+                try
+                {
+                    if (await NameInJellyfinAsync(album, wanted, keep: toJellyfin || !changed) is { } before)
+                    {
+                        undo.Albums.Add(before);
+                        changed = true;
+                    }
+                }
+                catch (Exception exception) when (exception is InvalidOperationException or HttpRequestException or TaskCanceledException)
+                {
+                    problems.Add($"{FolderName(album.Folder)}: Jellyfin couldn't be told ({exception.Message}).");
+                }
+            }
+
+            if (changed)
+            {
+                done.Add(album.Folder);
+            }
+        }
+
+        CoverItem? artist = null;
+
+        if (done.Count > 0)
+        {
+            undo.Folder = done[0];
+            undo.Folders = done;
+            Keep(undo);
+
+            AppLog.Info($"Music editor: an artist was renamed on {done.Count} album(s), {undo.Tracks.Count} track(s).");
+            await TellJellyfinAsync(done);
+
+            foreach (var one in Enumerable.Reverse(names))
+            {
+                artist = await ArtistAsync(one, respell: true);
+            }
+        }
+
+        return new ArtistRename(done, problems, done.Count > 0 ? undo.Id : null, artist);
+    }
+
+    /// <summary>
+    /// Sets an album's artist in Jellyfin when it still shows the old one: it
+    /// may have it from a site rather than from the tracks. Returns what it
+    /// had; null when there was nothing to change. <paramref name="keep"/>
+    /// locks it, for a name the files don't bring by themselves.
+    /// </summary>
+    private async Task<MusicEditorUndoAlbum?> NameInJellyfinAsync(ArtistAlbum album, string wanted, bool keep)
+    {
+        if (_jellyfin is null || album.Id.Length == 0 || await _jellyfin.GetItemJsonAsync(album.Id) is not { } json)
+        {
+            return null;
+        }
+
+        var before = MusicTagTarget.AlbumArtistsOf(json);
+        var now = string.Join("; ", before.Artists);
+
+        // Sent with its tracks already.
+        if (ArtistNames.Replace(now, album.Artist, wanted) is not { } renamed || renamed == now)
+        {
+            return null;
+        }
+
+        var sameArtist = CoverNames.Normalize(album.Artist) == CoverNames.Normalize(wanted);
+
+        await _jellyfin.UpdateItemAsync(album.Id, MusicTagTarget.WithAlbumArtists(json, renamed, sameArtist ? before.MusicBrainzArtist : null, before.Locked || keep));
+
+        before.Id = album.Id;
+
+        return before;
+    }
+
+    /// <summary>
+    /// The artist in Jellyfin, made if it's new; null when it can't be asked.
+    /// <paramref name="respell"/>: Jellyfin finds one that differs only in
+    /// case or accents, which then gets the new spelling.
+    /// </summary>
+    private async Task<CoverItem?> ArtistAsync(string name, bool respell = false)
+    {
+        if (_jellyfin is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            var artist = await _jellyfin.GetArtistAsync(name);
+
+            if (respell && artist is not null && artist.Name != name &&
+                CoverNames.Normalize(artist.Name) == CoverNames.Normalize(name) &&
+                await _jellyfin.GetItemJsonAsync(artist.Id) is { } json)
+            {
+                await _jellyfin.UpdateItemAsync(artist.Id, MusicTagTarget.Named(json, name));
+
+                return artist with { Name = name, Creator = name };
+            }
+
+            return artist;
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or HttpRequestException or TaskCanceledException)
+        {
+            AppLog.Info($"Jellyfin wasn't asked for a renamed artist: {exception.Message}");
+
+            return null;
+        }
+    }
+
+    private static string FolderName(string folder) =>
+        Path.GetFileName(Path.TrimEndingDirectorySeparator(folder));
+
+    // The album's own folder and disc folders: not other albums below it.
+    private static IEnumerable<string> TracksIn(string folder) =>
+        Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories)
+            .Where(file => MusicFormats.IsAudio(Path.GetExtension(file)) && MusicAnalyzer.InAlbum(folder, Path.GetDirectoryName(file) ?? folder));
 
     public IReadOnlyList<MusicEditorUndo> Undos
     {
@@ -260,6 +520,21 @@ public sealed class MusicEditorService : IMusicEditorService
 
         problems.AddRange(left.Select(pair => $"{Path.GetFileName(pair.Key)}: {pair.Value}"));
 
+        foreach (var album in undo.Albums)
+        {
+            try
+            {
+                if (_jellyfin is not null && await _jellyfin.GetItemJsonAsync(album.Id) is { } json)
+                {
+                    await _jellyfin.UpdateItemAsync(album.Id, MusicTagTarget.WithAlbumArtists(json, string.Join("; ", album.Artists), album.MusicBrainzArtist, album.Locked));
+                }
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or HttpRequestException or TaskCanceledException)
+            {
+                problems.Add($"An album's artist couldn't be put back in Jellyfin ({exception.Message}).");
+            }
+        }
+
         if (problems.Count == 0)
         {
             lock (_sync)
@@ -270,7 +545,7 @@ public sealed class MusicEditorService : IMusicEditorService
             }
         }
 
-        await TellJellyfinAsync(undo.Folder);
+        await TellJellyfinAsync(undo.Folders.Count > 0 ? undo.Folders : [undo.Folder]);
 
         return problems;
     }
@@ -537,7 +812,7 @@ public sealed class MusicEditorService : IMusicEditorService
     private List<MusicEditorUndo> LoadUndos() =>
         _undos ??= JsonFileStore.Load<List<MusicEditorUndo>>(_undoFile) ?? [];
 
-    private async Task TellJellyfinAsync(string folder)
+    private async Task TellJellyfinAsync(IReadOnlyList<string> folders)
     {
         // A fix sent to Jellyfin is there already; only changed files need reading again.
         if (_jellyfin is null || await _tagTarget.ToJellyfinAsync())
@@ -547,11 +822,11 @@ public sealed class MusicEditorService : IMusicEditorService
 
         try
         {
-            await _jellyfin.FoldersChangedAsync([folder]);
+            await _jellyfin.FoldersChangedAsync(folders);
         }
         catch (InvalidOperationException exception)
         {
-            AppLog.Info($"Jellyfin wasn't told about {folder}: {exception.Message}");
+            AppLog.Info($"Jellyfin wasn't told about {folders.Count} changed album(s): {exception.Message}");
         }
     }
 }

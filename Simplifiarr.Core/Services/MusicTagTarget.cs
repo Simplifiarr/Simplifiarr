@@ -586,7 +586,7 @@ public sealed class MusicTagTarget
         var item = JsonNode.Parse(itemJson)!.AsObject();
 
         if (parts.HasFlag(MusicTagParts.Title) && !string.IsNullOrWhiteSpace(tags.Title)) item["Name"] = tags.Title;
-        if (parts.HasFlag(MusicTagParts.Artist)) item["Artists"] = Names(tags.Artist);
+        if (parts.HasFlag(MusicTagParts.Artist)) SetArtists(item, tags.Artist);
         if (parts.HasFlag(MusicTagParts.AlbumArtist)) SetAlbumArtists(item, tags.AlbumArtist);
         if (parts.HasFlag(MusicTagParts.Album)) item["Album"] = tags.Album;
         if (parts.HasFlag(MusicTagParts.Track)) item["IndexNumber"] = tags.Track;
@@ -625,6 +625,52 @@ public sealed class MusicTagTarget
         return item.ToJsonString();
     }
 
+    /// <summary>An album's artists as Jellyfin has them, and whether it's locked.</summary>
+    public static MusicEditorUndoAlbum AlbumArtistsOf(string itemJson)
+    {
+        var item = JsonNode.Parse(itemJson)!.AsObject();
+
+        return new MusicEditorUndoAlbum
+        {
+            Artists =
+                (item["AlbumArtists"] as JsonArray ?? [])
+                    .Select(artist => artist?["Name"]?.GetValue<string>() ?? string.Empty)
+                    .Where(name => name.Length > 0)
+                    .ToList(),
+            MusicBrainzArtist = (item["ProviderIds"] as JsonObject)?["MusicBrainzAlbumArtist"]?.GetValue<string>(),
+            Locked = IsLocked(itemJson)
+        };
+    }
+
+    /// <summary>The album with these artists ("One; Two" is two), their MusicBrainz id (none takes it off), locked or not.</summary>
+    public static string WithAlbumArtists(string itemJson, string artists, string? musicBrainzArtist, bool locked)
+    {
+        var item = JsonNode.Parse(itemJson)!.AsObject();
+        SetAlbumArtists(item, artists);
+
+        var ids = item["ProviderIds"] as JsonObject ?? new JsonObject();
+        ids.Remove("MusicBrainzAlbumArtist");
+
+        if (!string.IsNullOrWhiteSpace(musicBrainzArtist))
+        {
+            ids["MusicBrainzAlbumArtist"] = musicBrainzArtist;
+        }
+
+        item["ProviderIds"] = ids;
+        item["LockData"] = locked;
+
+        return item.ToJsonString();
+    }
+
+    /// <summary>The item with another name.</summary>
+    public static string Named(string itemJson, string name)
+    {
+        var item = JsonNode.Parse(itemJson)!.AsObject();
+        item["Name"] = name;
+
+        return item.ToJsonString();
+    }
+
     /// <summary>"Rock; Pop" as Jellyfin's list of names.</summary>
     private static JsonArray Names(string? value) =>
         new((value ?? string.Empty)
@@ -632,6 +678,14 @@ public sealed class MusicTagTarget
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .Select(name => (JsonNode?)JsonValue.Create(name))
             .ToArray());
+
+    // Jellyfin takes a track's artists from "ArtistItems" and never reads
+    // "Artists" back, so only setting that one changed nothing.
+    private static void SetArtists(JsonObject item, string? artist)
+    {
+        item["Artists"] = Names(artist);
+        item["ArtistItems"] = new JsonArray(Names(artist).Select(name => (JsonNode?)new JsonObject { ["Name"] = name!.GetValue<string>() }).ToArray());
+    }
 
     private static void SetAlbumArtists(JsonObject item, string? albumArtist)
     {

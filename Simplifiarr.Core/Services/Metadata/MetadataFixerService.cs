@@ -83,6 +83,9 @@ public interface IMetadataFixerService
     /// <summary>Looks one item up again, by an id someone picked when given.</summary>
     Task<MetadataReview> RecheckAsync(MetadataKind kind, string itemId, string? chosenId, bool edited = false);
 
+    /// <summary>These albums' artist was typed in by hand: a check doesn't offer another while they have it.</summary>
+    void KeepAlbumArtist(IReadOnlyList<string> folders, string artist);
+
     /// <summary>What was decided about a tab's items, newest first.</summary>
     IReadOnlyList<MetadataDecision> Decisions(MetadataKind kind);
 
@@ -1727,6 +1730,16 @@ public partial class MetadataFixerService : IMetadataFixerService
 
     public IReadOnlyList<MetadataDecision> Decisions(MetadataKind kind) =>
         _decisions.For(kind);
+
+    public void KeepAlbumArtist(IReadOnlyList<string> folders, string artist)
+    {
+        foreach (var folder in folders)
+        {
+            _decisions.RecordTyped(MetadataKind.Music, folder, Path.GetFileName(Path.TrimEndingDirectorySeparator(folder)), MetadataFields.AlbumArtist, [artist]);
+        }
+
+        Changed?.Invoke();
+    }
 
     public void Forget(MetadataKind kind, string decisionId)
     {

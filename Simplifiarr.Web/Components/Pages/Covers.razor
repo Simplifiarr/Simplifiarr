@@ -5,8 +5,10 @@
 
 @using Simplifiarr.Core.Models
 @using Simplifiarr.Core.Services
+@using Simplifiarr.Core.Services.Metadata
 
 @inject ICoverService CoverService
+@inject IMetadataFixerService Fixer
 @inject IPictureChanges Changes
 @inject IHistoryService History
 @inject ISettingsService SettingsService
@@ -26,7 +28,14 @@
 
     <PageHeader Title="@_open.Name"
                 Subtitle="@($"{(isArtist ? (_open.Kind == CoverKind.Author ? "Author picture" : "Artist picture") : Byline(_open))}{(isArtist || Byline(_open).Length > 0 ? " · " : "")}Click {(isArtist ? "a picture" : "a cover")} to use it.")">
-        <button type="button" class="btn btn-secondary" disabled="@_isAdding" @onclick="() => _open = null">
+        @if (CanEdit(_open))
+        {
+            <button type="button" class="btn btn-secondary" disabled="@_isAdding" aria-expanded="@_editing" @onclick="() => _editing = !_editing">
+                <i class="bi bi-pencil" aria-hidden="true"></i>
+                @(_open.Kind == CoverKind.Artist ? "Edit name" : "Edit details")
+            </button>
+        }
+        <button type="button" class="btn btn-secondary" disabled="@_isAdding" @onclick="CloseOpen">
             <i class="bi bi-arrow-left" aria-hidden="true"></i>
             Back
         </button>
@@ -46,6 +55,23 @@
                 Next
                 <i class="bi bi-chevron-right" aria-hidden="true"></i>
             </button>
+        </div>
+    }
+
+    @if (_open.Kind == CoverKind.Artist)
+    {
+        @RenameForm(_open.Name, AlbumsOf(_open.Name))
+    }
+    else if (_editing && _open.Kind == CoverKind.Album)
+    {
+        <div class="mb-4">
+            <MusicAlbumEditForm @key="_open.Id" Folder="@_open.Path" OnWritten="EditedAsync" OnClose="() => _editing = false" />
+        </div>
+    }
+    else if (_editing && _open.Kind == CoverKind.Book)
+    {
+        <div class="mb-4">
+            <MetadataEditForm @key="_open.Id" Kind="MetadataKind.Books" ItemId="@BookShelf.IdOf(_open.Path)" OnSaved="_ => EditedAsync()" OnClose="() => _editing = false" />
         </div>
     }
 
@@ -176,12 +202,24 @@ else if (_creator is not null && Creators().FirstOrDefault(creator => creator.Na
     var missingHere = chosen.Titles.Count(item => !item.HasCover);
 
     <PageHeader Title="@chosen.Name"
-                Subtitle="@($"{Count(chosen.Titles.Count, KindLabel(_kind, plural: false))}{(missingHere > 0 ? $" · {missingHere} without a cover" : "")} · Click one to change its cover.")">
-        <button type="button" class="btn btn-secondary" @onclick="() => _creator = null">
+                Subtitle="@($"{Count(chosen.Titles.Count, KindLabel(_kind, plural: false))}{(missingHere > 0 ? $" · {missingHere} without a cover" : "")} · Click one to change its cover{(_kind == CoverKind.Audiobook ? "" : " or details")}.")">
+        @if (_kind == CoverKind.Album && chosen.Titles.Any(item => item.Creator.Length > 0))
+        {
+            <button type="button" class="btn btn-secondary" aria-expanded="@_editing" @onclick="() => _editing = !_editing">
+                <i class="bi bi-pencil" aria-hidden="true"></i>
+                Edit name
+            </button>
+        }
+        <button type="button" class="btn btn-secondary" @onclick="CloseCreator">
             <i class="bi bi-arrow-left" aria-hidden="true"></i>
             Back
         </button>
     </PageHeader>
+
+    @if (_kind == CoverKind.Album)
+    {
+        @RenameForm(chosen.Name, chosen.Titles)
+    }
 
     @if (chosen.Titles.Any(item => item.Creator.Length > 0))
     {
@@ -1094,6 +1132,7 @@ else
     private Task OpenCreatorAsync(string name)
     {
         _creator = name;
+        StopEditing();
 
         return Task.CompletedTask;
     }
@@ -1156,7 +1195,7 @@ else
     /// that hasn't been done. <paramref name="fresh"/>: a new look at one
     /// picked to change, so what was done to it before isn't shown.
     /// </summary>
-    private async Task OpenAsync(CoverItem item, bool fresh, IReadOnlyList<CoverItem> list)
+    private async Task OpenAsync(CoverItem item, bool fresh, IReadOnlyList<CoverItem> list, bool again = false)
     {
         // Kept as it was when opened: adding a cover can take a title off the list behind it.
         _steps = list;
@@ -1164,17 +1203,29 @@ else
         _open = item;
         _link = string.Empty;
 
+        // Gone on with under a new name: what was just done stays said.
+        if (!again)
+        {
+            StopEditing();
+        }
+
         if (fresh)
         {
             _results.Remove(item.Id);
         }
 
-        if (_found.ContainsKey(item.Id))
+        await LookAsync(item, again);
+    }
+
+    /// <summary>Looks for one's choices; <paramref name="again"/>: even if they were found before, as its name has changed.</summary>
+    private async Task LookAsync(CoverItem item, bool again)
+    {
+        if (!again && _found.ContainsKey(item.Id))
         {
             return;
         }
 
-        if (CoverService.Found(item.Id) is { } kept)
+        if (!again && CoverService.Found(item.Id) is { } kept)
         {
             _found[item.Id] = kept;
 
@@ -1196,6 +1247,172 @@ else
 
         // Kept even if another was opened meanwhile, for when it's opened again.
         _found[item.Id] = found;
+    }
+
+    // ------------------------------------------------- Names and details
+
+    /// <summary>The open one's name or details are being edited.</summary>
+    private bool _editing;
+
+    /// <summary>The rename just made, to say so and offer to undo it.</summary>
+    private ArtistRename? _renamed;
+    private string _renamedFrom = string.Empty;
+    private string _renamedTo = string.Empty;
+
+    /// <summary>What undoing a rename did.</summary>
+    private string? _undone;
+
+    // Audiobooks have no details form yet, and an author's name is on each book.
+    private static bool CanEdit(CoverItem item) =>
+        item.Kind == CoverKind.Artist || item.Kind is CoverKind.Album or CoverKind.Book && item.Path.Length > 0;
+
+    private List<CoverItem> AlbumsOf(string artist) =>
+        (_all.GetValueOrDefault(CoverKind.Album) ?? [])
+            .Where(album => album.Creator.Length > 0 && CoverNames.Normalize(album.Creator) == CoverNames.Normalize(artist))
+            .ToList();
+
+    private RenderFragment RenameForm(string name, List<CoverItem> albums) => __builder =>
+    {
+        @if (_undone is not null)
+        {
+            <div class="alert alert-info" role="status">@_undone</div>
+        }
+
+        @if (_editing || _renamed is not null)
+        {
+            <ArtistNameForm Name="@name"
+                            Albums="albums"
+                            Editing="_editing"
+                            Library="@(_artists.Select(artist => artist.Name).ToList())"
+                            FoundAs="@FoundAs(name)"
+                            Renamed="_renamed"
+                            RenamedFrom="@_renamedFrom"
+                            RenamedTo="@_renamedTo"
+                            Disabled="_isAdding"
+                            OnRenamed="RenamedAsync"
+                            OnUndone="UndoneAsync"
+                            OnClose="() => _editing = false" />
+        }
+    };
+
+    /// <summary>The names an artist's pictures were found under (not Jellyfin's own search, which gives none).</summary>
+    private List<string> FoundAs(string name) =>
+        _artists.FirstOrDefault(artist => CoverNames.Normalize(artist.Name) == CoverNames.Normalize(name)) is { } artist &&
+        _found.GetValueOrDefault(artist.Id) is { } found
+            ? found.Options.Where(option => option.Source is "Deezer" or "Wikipedia").Select(option => option.FoundAs).ToList()
+            : [];
+
+    private async Task RenamedAsync((ArtistRename Result, string From, string To) renamed)
+    {
+        var (result, from, to) = renamed;
+
+        _editing = result.Folders.Count == 0;
+        _undone = null;
+        (_renamed, _renamedFrom, _renamedTo) = (result, from, to);
+
+        if (result.Folders.Count > 0)
+        {
+            try
+            {
+                Fixer.KeepAlbumArtist(result.Folders, to);
+            }
+            catch (IOException)
+            {
+                // Only what a later check offers: the name is saved.
+            }
+
+            await ShowArtistAsync(ArtistNames.Split(to)[0], result.Artist);
+        }
+    }
+
+    private async Task UndoneAsync(string message)
+    {
+        _renamed = null;
+        _undone = message;
+
+        await ShowArtistAsync(_renamedFrom, null);
+    }
+
+    /// <summary>
+    /// Goes on with the artist under the name they have now: the lists read
+    /// again, and pictures looked for by the new name.
+    /// </summary>
+    private async Task ShowArtistAsync(string to, CoverItem? artist)
+    {
+        await LoadAsync(keepMissing: true);
+
+        // Jellyfin can take a moment to list a new artist; it's already there to give a picture.
+        if (artist is not null && _artists.All(entry => entry.Id != artist.Id))
+        {
+            _artists.Add(artist);
+        }
+
+        var now = _artists.FirstOrDefault(entry => entry.Name == to) ?? artist ??
+                  _artists.FirstOrDefault(entry => CoverNames.Normalize(entry.Name) == CoverNames.Normalize(to));
+
+        if (_creator is not null)
+        {
+            _creator = Creators().FirstOrDefault(creator => creator.Name == to)?.Name;
+        }
+
+        if (now is not null)
+        {
+            _found.Remove(now.Id);
+        }
+
+        if (_open is not { Kind: CoverKind.Artist } open)
+        {
+            return;
+        }
+
+        if (now is null)
+        {
+            _open = null;
+
+            return;
+        }
+
+        // In the old one's place, so Previous and Next go on from there.
+        var steps = _steps.Where(step => step.Id == open.Id || step.Id != now.Id).Select(step => step.Id == open.Id ? now : step).ToList();
+
+        await OpenAsync(now, fresh: true, steps, again: true);
+    }
+
+    /// <summary>After an album's or book's details were saved: shown as Jellyfin has it now, and looked for again by them.</summary>
+    private async Task EditedAsync()
+    {
+        await LoadAsync(keepMissing: true);
+
+        if (_open is not { } open)
+        {
+            return;
+        }
+
+        if (_creator is not null)
+        {
+            _creator = GroupName(open);
+        }
+
+        // Not waited for: the form says what was saved meanwhile.
+        _found.Remove(open.Id);
+        _ = InvokeAsync(async () =>
+        {
+            await LookAsync(open, again: true);
+            StateHasChanged();
+        });
+    }
+
+    private void CloseCreator()
+    {
+        _creator = null;
+        StopEditing();
+    }
+
+    private void StopEditing()
+    {
+        _editing = false;
+        _renamed = null;
+        _undone = null;
     }
 
     // ---------------------------------------------------- Previous / Next
@@ -1298,6 +1515,12 @@ else
     /// <summary>Nothing found because a site didn't answer, rather than because there's nothing.</summary>
     private static bool DidntAnswer(CoverSuggestion suggestion) =>
         suggestion.Options.Count == 0 && suggestion.Notes.Count > 0;
+
+    private void CloseOpen()
+    {
+        _open = null;
+        StopEditing();
+    }
 
     private void LookAgain(CoverItem item)
     {

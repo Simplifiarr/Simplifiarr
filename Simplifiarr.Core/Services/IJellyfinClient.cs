@@ -280,6 +280,14 @@ public interface IJellyfinClient
         Models.CoverKind kind);
 
     /// <summary>
+    /// The music artist with this name. Jellyfin makes one when it has none
+    /// yet, so a name just given to an album can have a picture straight
+    /// away. Null when it can't be asked for by its name.
+    /// </summary>
+    Task<Models.CoverItem?> GetArtistAsync(
+        string name);
+
+    /// <summary>
     /// The cover each of these items has now, as Jellyfin's tag for it
     /// (which changes when the picture does); items without one are left out.
     /// </summary>

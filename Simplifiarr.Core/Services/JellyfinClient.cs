@@ -692,6 +692,24 @@ public class JellyfinClient : IJellyfinClient
         return items;
     }
 
+    public async Task<Models.CoverItem?> GetArtistAsync(
+        string name)
+    {
+        // Jellyfin doesn't read a "/" in an address back as one: it would
+        // make an artist with "%2F" in the name.
+        if (string.IsNullOrWhiteSpace(name) || name.Contains('/') || name.Contains('\\') || name.Trim('.', ' ').Length == 0)
+        {
+            return null;
+        }
+
+        using var document =
+            await SendAsync(HttpMethod.Get, $"/Artists/{Uri.EscapeDataString(name.Trim())}");
+
+        return document is null || document.RootElement.ValueKind != JsonValueKind.Object
+            ? null
+            : CoverItemOf(document.RootElement, Models.CoverKind.Artist);
+    }
+
     public async Task<IReadOnlyDictionary<string, string>> CoverTagsAsync(
         IReadOnlyCollection<string> itemIds)
     {
