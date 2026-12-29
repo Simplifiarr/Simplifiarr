@@ -13,16 +13,16 @@ public class SplitShowFindTests
     [TestMethod]
     public void A_show_on_two_drives_is_found_and_Sonarrs_folder_is_suggested()
     {
-        var folders = new[] { @"M:\TV\Pier", @"N:\TV\Pier (2019)", @"N:\TV\Gulls (2019)", @"M:\TV\Gulls (1975)", @"M:\TV\Shore", @"M:\TV2\Shore" };
-        var sonarr = new Dictionary<string, ArrItem>(StringComparer.OrdinalIgnoreCase) { [@"N:\TV\Pier (2019)"] = new("Sonarr", 4, "Pier", @"N:\TV\Pier (2019)") };
+        var folders = new[] { @"R:\TV\Pier", @"S:\TV\Pier (2019)", @"S:\TV\Gulls (2019)", @"R:\TV\Gulls (1975)", @"R:\TV\Shore", @"R:\TV2\Shore" };
+        var sonarr = new Dictionary<string, ArrItem>(StringComparer.OrdinalIgnoreCase) { [@"S:\TV\Pier (2019)"] = new("Sonarr", 4, "Pier", @"S:\TV\Pier (2019)") };
 
         var found = SeasonCleanupService.FindAcrossDrives(StorageKinds.Tv, folders, sonarr, Describe);
         var pier = found.Single();
 
         Assert.AreEqual(StorageKinds.Tv, pier.Kind);
         Assert.AreEqual("Pier", pier.Name, "Gulls (2019) and Gulls (1975) are two shows; two Shores on one drive aren't split across drives.");
-        CollectionAssert.AreEqual(new[] { @"M:\TV\Pier", @"N:\TV\Pier (2019)" }, pier.Folders.Select(folder => folder.Path).ToList());
-        Assert.AreEqual(@"N:\TV\Pier (2019)", pier.Suggested.Path, "The folder Sonarr uses, so its next episode goes on being in the right place.");
+        CollectionAssert.AreEqual(new[] { @"R:\TV\Pier", @"S:\TV\Pier (2019)" }, pier.Folders.Select(folder => folder.Path).ToList());
+        Assert.AreEqual(@"S:\TV\Pier (2019)", pier.Suggested.Path, "The folder Sonarr uses, so its next episode goes on being in the right place.");
     }
 
     [TestMethod]
@@ -32,10 +32,10 @@ public class SplitShowFindTests
             new SplitTitle(
                 StorageKinds.Music,
                 "Pier",
-                [new TitleFolderInfo(@"M:\Music\Pier", @"M:\", 3, 100, false), new TitleFolderInfo(@"N:\Music\Pier", @"N:\", 9, 50, false)],
+                [new TitleFolderInfo(@"R:\Music\Pier", @"R:\", 3, 100, false), new TitleFolderInfo(@"S:\Music\Pier", @"S:\", 9, 50, false)],
                 null);
 
-        Assert.AreEqual(@"N:\Music\Pier", split.Suggested.Path, "The artist's folder with the most tracks.");
+        Assert.AreEqual(@"S:\Music\Pier", split.Suggested.Path, "The artist's folder with the most tracks.");
     }
 
     [TestMethod]
@@ -50,8 +50,8 @@ public class SplitShowFindTests
                 StorageKinds.Music,
                 "Pier",
                 [
-                    new TitleFolderInfo(@"M:\Music\Pier", @"M:\", firstTracks, 100, false, firstSeeding),
-                    new TitleFolderInfo(@"N:\Music\Pier", @"N:\", secondTracks, 50, false, secondSeeding)
+                    new TitleFolderInfo(@"R:\Music\Pier", @"R:\", firstTracks, 100, false, firstSeeding),
+                    new TitleFolderInfo(@"S:\Music\Pier", @"S:\", secondTracks, 50, false, secondSeeding)
                 ],
                 null);
 

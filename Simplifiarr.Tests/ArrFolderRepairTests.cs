@@ -31,7 +31,7 @@ public class ArrFolderRepairTests
     [TestMethod]
     public void A_moved_folder_is_found_by_its_name()
     {
-        var problem = Find(Movie(1, "The Breakwater", 2025, @"C:\Media\Movies\The Breakwater (2025)")).Single();
+        var problem = Find(Movie(1, "The Breakwater", 2025, @"C:\Shelf\Movies\The Breakwater (2025)")).Single();
 
         Assert.AreEqual(@"O:\Movies\The Breakwater (2025)", problem.FoundFolder);
     }
@@ -39,7 +39,7 @@ public class ArrFolderRepairTests
     [TestMethod]
     public void A_renamed_folder_is_found_by_title_and_year()
     {
-        var problem = Find(Movie(1, "Night Shift", 2021, @"C:\Media\Movies\Night Shift (2021)")).Single();
+        var problem = Find(Movie(1, "Night Shift", 2021, @"C:\Shelf\Movies\Night Shift (2021)")).Single();
 
         Assert.AreEqual(@"F:\Holiday\Night Shift 2021", problem.FoundFolder);
     }
@@ -50,7 +50,7 @@ public class ArrFolderRepairTests
         var problems =
             Find(
                 Movie(1, "Harbour", 2019, @"O:\Movies\Harbour (2019)"),
-                Movie(2, "Harbour", 2019, @"C:\Media\Movies\Harbour (2019)"));
+                Movie(2, "Harbour", 2019, @"C:\Shelf\Movies\Harbour (2019)"));
 
         var problem = problems.Single();
 
@@ -61,7 +61,7 @@ public class ArrFolderRepairTests
     [TestMethod]
     public void Two_possible_folders_are_left_for_you()
     {
-        var problem = Find(Movie(1, "Twin", 2020, @"C:\Media\Movies\Twin (2020)")).Single();
+        var problem = Find(Movie(1, "Twin", 2020, @"C:\Shelf\Movies\Twin (2020)")).Single();
 
         Assert.IsFalse(problem.CanFix);
         Assert.AreEqual(2, problem.Matches);
@@ -73,7 +73,7 @@ public class ArrFolderRepairTests
         var problems =
             Find(
                 Movie(1, "Gone For Good", 2006, @"F:\Holiday\Gone For Good (2006)"),
-                new ArrItem("Radarr", 2, "Next Summer", @"C:\Media\Movies\Next Summer (2027)", 2027, Monitored: true, Upcoming: true));
+                new ArrItem("Radarr", 2, "Next Summer", @"C:\Shelf\Movies\Next Summer (2027)", 2027, Monitored: true, Upcoming: true));
 
         var problem = problems.Single();
 
@@ -86,7 +86,7 @@ public class ArrFolderRepairTests
     public void A_monitored_title_with_nothing_on_disk_is_waiting_not_broken()
     {
         var waiting = new ArrItem("Sonarr", 3, "Static Dreams", @"E:\TV\Static Dreams (2017)", 2017, Monitored: true);
-        var moved = new ArrItem("Radarr", 4, "The Breakwater", @"C:\Media\Movies\The Breakwater (2025)", 2025, Monitored: true);
+        var moved = new ArrItem("Radarr", 4, "The Breakwater", @"C:\Shelf\Movies\The Breakwater (2025)", 2025, Monitored: true);
 
         var problem = Find(waiting, moved).Single();
 
@@ -119,7 +119,7 @@ public class ArrFolderRepairTests
             Movie(2, "Harbour", 2019, @"O:\Movies\Harbour (2019)")
         };
 
-        Assert.AreEqual(1, ArrPathService.FindStale(items, @"C:\Media\Movies\The Breakwater (2025)", Existing.Contains)?.Id);
+        Assert.AreEqual(1, ArrPathService.FindStale(items, @"C:\Shelf\Movies\The Breakwater (2025)", Existing.Contains)?.Id);
 
         // Harbour's own folder is still there, so it isn't the one being moved.
         Assert.IsNull(ArrPathService.FindStale(items, @"E:\movies\Harbour (2019)", Existing.Contains));

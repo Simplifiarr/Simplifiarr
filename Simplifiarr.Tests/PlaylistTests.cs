@@ -10,7 +10,7 @@ public class PlaylistTests : TempFolderTest
     private static readonly DateTime Now = new(2026, 6, 1, 12, 0, 0, DateTimeKind.Utc);
 
     private static JellyfinTrack Track(string id, string title, string artist = "Low Tide", string album = "Harbour Lights", string[]? genres = null, int? year = 2020, int? number = 1, int daysOld = 100) =>
-        new(id, $@"M:\Music\{artist}\{album}\{number:00} {title}.flac", title, artist, artist, album, genres ?? ["Ambient"], year, 1, number, Now.AddDays(-daysOld));
+        new(id, $@"R:\Music\{artist}\{album}\{number:00} {title}.flac", title, artist, artist, album, genres ?? ["Ambient"], year, 1, number, Now.AddDays(-daysOld));
 
     private static readonly IReadOnlyList<JellyfinTrack> Library =
     [
@@ -77,7 +77,7 @@ public class PlaylistTests : TempFolderTest
     [TestMethod]
     public void A_track_added_by_hand_is_found_again_after_its_file_moved()
     {
-        var entry = new PlaylistTrackRef(@"M:\Music\Old Place\Gulls.flac", "Gulls", "Gulls");
+        var entry = new PlaylistTrackRef(@"R:\Music\Old Place\Gulls.flac", "Gulls", "Gulls");
 
         Assert.AreEqual("3", PlaylistService.Find(entry, Library)?.Id);
 

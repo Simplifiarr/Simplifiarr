@@ -9,7 +9,7 @@ namespace Simplifiarr.Tests;
 [TestClass]
 public class SplitAlbumTests
 {
-    private const string Root = @"M:\Music";
+    private const string Root = @"R:\Music";
 
     private static MusicTrack Track(string relative, string title, int track, int? disc = null) =>
         new()
@@ -87,8 +87,8 @@ public class MusicBrainzMatcherTests
     private static MusicTrack Track(string file, string? title, int? track = null) =>
         new()
         {
-            Path = Path.Combine(@"M:\Music\Low Tide\Harbour Lights", file),
-            Folder = @"M:\Music\Low Tide\Harbour Lights",
+            Path = Path.Combine(@"R:\Music\Low Tide\Harbour Lights", file),
+            Folder = @"R:\Music\Low Tide\Harbour Lights",
             Extension = Path.GetExtension(file),
             Tags = new MusicTags { Title = title, Artist = "Low tide", Album = "Harbour Lights", Track = track }
         };

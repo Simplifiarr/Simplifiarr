@@ -12,7 +12,7 @@ public class MetadataDecisionTests : TempFolderTest
             Id = id,
             Kind = MetadataKind.Movies,
             Name = "Harbour Lights",
-            Path = $@"M:\Movies\{id}",
+            Path = $@"R:\Movies\{id}",
             Current = genre is null ? [] : new Dictionary<string, List<string>> { [MetadataFields.Genres] = [genre] }
         };
 

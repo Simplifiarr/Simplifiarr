@@ -445,8 +445,8 @@ public class MoviePromotionCandidateService
             return null;
         }
 
-        // Downloads can sit inside a library folder (C:\Media\Torrents
-        // under C:\Media), so a name there never counts as the library's.
+        // Downloads can sit inside a library folder (C:\Shelf\Torrents
+        // under C:\Shelf), so a name there never counts as the library's.
         return NativeHardlinks.GetLinkPaths(path)
             .FirstOrDefault(name =>
                 !downloadRoots.Any(root => PathContainment.IsPathUnderRoot(name, root)) &&

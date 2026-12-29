@@ -291,13 +291,13 @@ public class MediaCatalogServiceTests : TempFolderTest
 public class PathContainmentTests
 {
     [TestMethod]
-    [DataRow(@"C:\Media\Movies\A\a.mkv", @"C:\Media\Movies", true)]
-    [DataRow(@"C:\Media\Movies", @"C:\Media\Movies\", true)]
-    [DataRow(@"c:\media\movies\a.mkv", @"C:\Media\Movies", true)]
-    [DataRow(@"C:\Media\Movies2\a.mkv", @"C:\Media\Movies", false)]
-    [DataRow(@"C:\Media\a.mkv", @"C:\Media\Movies", false)]
-    [DataRow(@"C:\Media\Movies\a.mkv", "", false)]
-    [DataRow("", @"C:\Media\Movies", false)]
+    [DataRow(@"C:\Shelf\Movies\A\a.mkv", @"C:\Shelf\Movies", true)]
+    [DataRow(@"C:\Shelf\Movies", @"C:\Shelf\Movies\", true)]
+    [DataRow(@"c:\shelf\movies\a.mkv", @"C:\Shelf\Movies", true)]
+    [DataRow(@"C:\Shelf\Movies2\a.mkv", @"C:\Shelf\Movies", false)]
+    [DataRow(@"C:\Shelf\a.mkv", @"C:\Shelf\Movies", false)]
+    [DataRow(@"C:\Shelf\Movies\a.mkv", "", false)]
+    [DataRow("", @"C:\Shelf\Movies", false)]
     public void IsPathUnderRoot(string path, string root, bool expected)
     {
         Assert.AreEqual(expected, PathContainment.IsPathUnderRoot(path, root));

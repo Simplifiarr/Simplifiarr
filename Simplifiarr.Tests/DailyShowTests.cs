@@ -34,9 +34,9 @@ public class DailyShowTests
     public void Two_days_of_a_daily_show_are_two_episodes_and_one_day_twice_is_one()
     {
         var parser = new ReleaseParser();
-        var first = CopiesService.VideoIdentity(parser, @"M:\TV\Night Pier Tonight\Season 31\Night.Pier.Tonight.2026.11.30.Low.Tide.720p.WEB.mkv", false);
-        var second = CopiesService.VideoIdentity(parser, @"M:\TV\Night Pier Tonight\Season 31\Night.Pier.Tonight.2026.12.01.Shore.720p.WEB.mkv", false);
-        var again = CopiesService.VideoIdentity(parser, @"N:\Downloads\Night.Pier.Tonight.2026.11.30.Low.Tide.1080p.WEB.mkv", false);
+        var first = CopiesService.VideoIdentity(parser, @"R:\TV\Night Pier Tonight\Season 31\Night.Pier.Tonight.2026.11.30.Low.Tide.720p.WEB.mkv", false);
+        var second = CopiesService.VideoIdentity(parser, @"R:\TV\Night Pier Tonight\Season 31\Night.Pier.Tonight.2026.12.01.Shore.720p.WEB.mkv", false);
+        var again = CopiesService.VideoIdentity(parser, @"S:\Downloads\Night.Pier.Tonight.2026.11.30.Low.Tide.1080p.WEB.mkv", false);
 
         Assert.IsNotNull(first);
         Assert.AreNotEqual(first, second);
@@ -51,7 +51,7 @@ public class DailyShowTests
             Id = "e",
             Kind = MetadataKind.Tv,
             Name = "Low Tide",
-            Path = @"M:\TV\Night Pier Tonight\Season 31\Night.Pier.Tonight.2026.11.30.Low.Tide.720p.WEB.mkv",
+            Path = @"R:\TV\Night Pier Tonight\Season 31\Night.Pier.Tonight.2026.11.30.Low.Tide.720p.WEB.mkv",
             Level = MetadataLevel.Episode,
             Season = 31,
             Episode = 25

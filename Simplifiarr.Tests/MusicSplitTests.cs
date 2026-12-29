@@ -9,8 +9,8 @@ namespace Simplifiarr.Tests;
 [TestClass]
 public class MusicSplitPlannerTests
 {
-    private const string Root = @"M:\Music";
-    private const string Folder = @"M:\Music\Low Tide\Harbour Lights";
+    private const string Root = @"R:\Music";
+    private const string Folder = @"R:\Music\Low Tide\Harbour Lights";
 
     private static MusicTrack Track(string file, string title, int number, string album = "Harbour Lights") =>
         new()
@@ -68,15 +68,15 @@ public class MusicSplitPlannerTests
         Assert.IsTrue(stays.Tracks.All(track => !track.Moves));
 
         var moved = split.Releases[1];
-        Assert.AreEqual(@"M:\Music\Low Tide\Yesterday (2023)", moved.Folder);
-        Assert.AreEqual(@"M:\Music\Low Tide\Yesterday (2023)\03 Yesterday.flac", moved.Tracks.Single().NewPath);
+        Assert.AreEqual(@"R:\Music\Low Tide\Yesterday (2023)", moved.Folder);
+        Assert.AreEqual(@"R:\Music\Low Tide\Yesterday (2023)\03 Yesterday.flac", moved.Tracks.Single().NewPath);
         Assert.AreEqual(MusicTrackMatchedBy.Sound, moved.Tracks.Single().By);
         Assert.AreEqual("Yesterday", moved.Tracks.Single().New.Album, "A moved track gets its release's album, whatever the rules, or it'd still show on the old one.");
         Assert.AreEqual(1, moved.Tracks.Single().New.Track);
 
         var sort = split.ToSort.Single();
         Assert.AreEqual(tracks[3].Path, sort.Path);
-        Assert.AreEqual(@"M:\Music Sort\Low Tide\Harbour Lights\04 Still So Far.flac", sort.NewPath);
+        Assert.AreEqual(@"R:\Music Sort\Low Tide\Harbour Lights\04 Still So Far.flac", sort.NewPath);
         Assert.IsTrue(split.AnythingToDo);
     }
 

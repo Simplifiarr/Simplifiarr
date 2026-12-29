@@ -9,7 +9,7 @@ namespace Simplifiarr.Tests;
 [TestClass]
 public class MusicAnalyzerTests
 {
-    private const string Root = @"M:\Music";
+    private const string Root = @"R:\Music";
 
     private static MusicTrack Track(string relative, string? album, string? artist = "Low Tide", int? track = null, string? albumArtist = null, string? year = null, long size = 5_000_000)
     {
@@ -378,13 +378,13 @@ public class MusicAnalyzerTests
 
         var tracks = new[]
         {
-            On(@"M:\Music", @"Low Tide\Harbour Lights (2019)\01 Pier.flac", 1),
-            On(@"M:\Music", @"Low Tide\Harbour Lights (2019)\02 Gulls.flac", 2),
-            On(@"N:\Music", @"Low Tide\Harbour Lights (2019)\01 Pier.flac", 1),
-            On(@"N:\Music", @"Low Tide\Harbour Lights (2019)\03 Dunes.flac", 3)
+            On(@"R:\Music", @"Low Tide\Harbour Lights (2019)\01 Pier.flac", 1),
+            On(@"R:\Music", @"Low Tide\Harbour Lights (2019)\02 Gulls.flac", 2),
+            On(@"S:\Music", @"Low Tide\Harbour Lights (2019)\01 Pier.flac", 1),
+            On(@"S:\Music", @"Low Tide\Harbour Lights (2019)\03 Dunes.flac", 3)
         };
 
-        var issues = MusicAnalyzer.Analyze([@"M:\Music", @"N:\Music"], tracks, [], []);
+        var issues = MusicAnalyzer.Analyze([@"R:\Music", @"S:\Music"], tracks, [], []);
 
         Assert.IsFalse(issues.Any(issue => issue.Moves.Any(move => Path.GetPathRoot(move.From) != Path.GetPathRoot(move.To))), "Nothing moves between drives.");
         Assert.IsFalse(issues.Any(issue => issue.Kind == MusicIssueKind.Duplicate));
@@ -620,13 +620,13 @@ public class MusicFileTests : TempFolderTest
     [TestMethod]
     public void Converted_files_go_where_the_mode_says()
     {
-        var source = @"M:\Music\Low Tide\Harbour Lights\01 Pier.flac";
+        var source = @"R:\Music\Low Tide\Harbour Lights\01 Pier.flac";
 
-        Assert.AreEqual(@"M:\Music\Low Tide\Harbour Lights\01 Pier.mp3",
-            MusicConvertService.TargetPath(new MusicConvertRequest(source, @"M:\Music", MusicConvertFormat.Mp3V0, MusicConvertMode.Replace, null)));
+        Assert.AreEqual(@"R:\Music\Low Tide\Harbour Lights\01 Pier.mp3",
+            MusicConvertService.TargetPath(new MusicConvertRequest(source, @"R:\Music", MusicConvertFormat.Mp3V0, MusicConvertMode.Replace, null)));
 
         Assert.AreEqual(@"P:\Phone\Low Tide\Harbour Lights\01 Pier.m4a",
-            MusicConvertService.TargetPath(new MusicConvertRequest(source, @"M:\Music", MusicConvertFormat.Aac256, MusicConvertMode.OtherFolder, @"P:\Phone")));
+            MusicConvertService.TargetPath(new MusicConvertRequest(source, @"R:\Music", MusicConvertFormat.Aac256, MusicConvertMode.OtherFolder, @"P:\Phone")));
     }
 
     [TestMethod]

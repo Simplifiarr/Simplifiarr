@@ -23,8 +23,8 @@ public class BookPartsTests
         var output = """
             Integration status: True
             [
-              {"authors": "Low Tide & Shore", "comments": "A quiet book.", "cover": "M:\\Books\\Low Tide\\Harbour Lights (7)\\cover.jpg",
-               "formats": ["M:\\Books\\Low Tide\\Harbour Lights (7)\\Harbour Lights - Low Tide.epub"], "id": 7,
+              {"authors": "Low Tide & Shore", "comments": "A quiet book.", "cover": "R:\\Books\\Low Tide\\Harbour Lights (7)\\cover.jpg",
+               "formats": ["R:\\Books\\Low Tide\\Harbour Lights (7)\\Harbour Lights - Low Tide.epub"], "id": 7,
                "identifiers": {"isbn": "9780306406157"}, "pubdate": "2019-05-01T12:00:00+00:00", "publisher": "Night Pier Press",
                "series": "Harbour", "series_index": 2.0, "tags": ["Fiction", "Sea"], "title": "Harbour Lights"},
               {"authors": "Unknown", "id": 8, "title": "Gulls", "pubdate": "0101-01-01T00:00:00+00:00", "tags": []}
@@ -99,8 +99,8 @@ public class BookPartsTests
     {
         Assert.AreEqual(("Harbour Lights", "Low Tide"), BookShelf.FromName("Harbour Lights - Low Tide"));
         Assert.AreEqual(("Harbour Lights", (string?)null), BookShelf.FromName("Harbour Lights"));
-        Assert.AreEqual(289, BookShelf.CalibreIdOf(@"M:\Books\Low Tide\Harbour Lights (289)"));
-        Assert.IsNull(BookShelf.CalibreIdOf(@"M:\Books\Low Tide\Harbour Lights"));
+        Assert.AreEqual(289, BookShelf.CalibreIdOf(@"R:\Books\Low Tide\Harbour Lights (289)"));
+        Assert.IsNull(BookShelf.CalibreIdOf(@"R:\Books\Low Tide\Harbour Lights"));
     }
 
     [TestMethod]

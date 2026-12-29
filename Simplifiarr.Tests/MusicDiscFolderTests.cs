@@ -7,7 +7,7 @@ namespace Simplifiarr.Tests;
 [TestClass]
 public class MusicDiscFolderTests
 {
-    private const string Artist = @"M:\Music\Low Tide";
+    private const string Artist = @"R:\Music\Low Tide";
 
     private static MusicTrack Track(string folder, string file, string title, int track, int? disc = null) =>
         new()

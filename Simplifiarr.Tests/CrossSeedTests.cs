@@ -919,7 +919,7 @@ public class CrossSeedTests : TempFolderTest
         Directory.CreateDirectory(data);
 
         var file = Path.Combine(data, "cross-seed-library-scan.json");
-        File.WriteAllText(file, """{"What":"TV","State":1,"Items":[{"Path":"M:\\TV\\Night Shift\\Season 01","Root":"M:\\TV"}],"Next":0}""");
+        File.WriteAllText(file, """{"What":"TV","State":1,"Items":[{"Path":"R:\\TV\\Night Shift\\Season 01","Root":"R:\\TV"}],"Next":0}""");
 
         Assert.IsNull(Library(data).CrossSeed.LibraryScan);
         Assert.IsFalse(File.Exists(file));
@@ -930,9 +930,9 @@ public class CrossSeedTests : TempFolderTest
     {
         const string json = """
             {"page":1,"pageSize":1000,"totalRecords":3,"records":[
-              {"eventType":"grabbed","sourceTitle":"Harbour.Lights.2019.1080p.BluRay.x264-GROUP","downloadId":"ABC123","date":"2026-01-02T03:04:05Z","data":{"indexer":"Test indexer"},"movie":{"path":"M:\\Movies\\Harbour Lights"}},
-              {"eventType":"episodeFileRenamed","sourceTitle":"Season 01\\Night.Shift.S01E01.1080p.WEB-GROUP.mkv","date":"2026-01-02T03:04:05Z","data":{},"series":{"path":"M:\\TV\\Night Shift"},"episode":{"seasonNumber":1}},
-              {"eventType":"downloadFailed","sourceTitle":"Gulls.2020","date":"2026-01-02T03:04:05Z","data":{},"movie":{"path":"M:\\Movies\\Gulls"}}
+              {"eventType":"grabbed","sourceTitle":"Harbour.Lights.2019.1080p.BluRay.x264-GROUP","downloadId":"ABC123","date":"2026-01-02T03:04:05Z","data":{"indexer":"Test indexer"},"movie":{"path":"R:\\Movies\\Harbour Lights"}},
+              {"eventType":"episodeFileRenamed","sourceTitle":"Season 01\\Night.Shift.S01E01.1080p.WEB-GROUP.mkv","date":"2026-01-02T03:04:05Z","data":{},"series":{"path":"R:\\TV\\Night Shift"},"episode":{"seasonNumber":1}},
+              {"eventType":"downloadFailed","sourceTitle":"Gulls.2020","date":"2026-01-02T03:04:05Z","data":{},"movie":{"path":"R:\\Movies\\Gulls"}}
             ]}
             """;
 
@@ -942,7 +942,7 @@ public class CrossSeedTests : TempFolderTest
         Assert.HasCount(2, grabs, "A failed download isn't a release you have.");
         Assert.AreEqual("Harbour.Lights.2019.1080p.BluRay.x264-GROUP", grabs[0].ReleaseName);
         Assert.AreEqual("ABC123", grabs[0].TorrentHash);
-        Assert.AreEqual(@"M:\Movies\Harbour Lights", grabs[0].Folder);
+        Assert.AreEqual(@"R:\Movies\Harbour Lights", grabs[0].Folder);
         Assert.AreEqual("Night.Shift.S01E01.1080p.WEB-GROUP", grabs[1].ReleaseName, "A renamed file's old name, without its folder or extension.");
         Assert.AreEqual(1, grabs[1].Season);
     }

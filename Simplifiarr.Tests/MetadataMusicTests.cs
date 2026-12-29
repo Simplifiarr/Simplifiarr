@@ -65,7 +65,7 @@ public class MusicIdTagTests : TempFolderTest
 [TestClass]
 public class MusicAlbumPlannerTests
 {
-    private const string Folder = @"M:\Music\Low Tide\Harbour Lights";
+    private const string Folder = @"R:\Music\Low Tide\Harbour Lights";
 
     private static MusicTrack Track(string file, MusicTags tags) =>
         new()
@@ -74,7 +74,7 @@ public class MusicAlbumPlannerTests
             Folder = Folder,
             Extension = Path.GetExtension(file),
             SizeBytes = 5_000_000,
-            LibraryRoot = @"M:\Music",
+            LibraryRoot = @"R:\Music",
             Tags = tags
         };
 
@@ -1406,7 +1406,7 @@ public class MusicNameTests
     [TestMethod]
     public void Without_tags_the_folders_name_is_used_before_the_folder_above_it()
     {
-        var folder = Path.Combine(@"M:\Music\NA", "Low Tide - Harbour Lights (2019)");
+        var folder = Path.Combine(@"R:\Music\NA", "Low Tide - Harbour Lights (2019)");
         var track = new MusicTrack { Path = Path.Combine(folder, "01 - Pier.flac"), Folder = folder, Extension = ".flac", Tags = new MusicTags() };
 
         Assert.AreEqual(("Low Tide", "Harbour Lights", "2019"), MusicAlbumLookup.Guess([track], folder), "Not \"NA\", the folder it's kept in.");
@@ -1415,9 +1415,9 @@ public class MusicNameTests
     [TestMethod]
     public void A_track_without_tags_is_known_by_its_file_names_title()
     {
-        Assert.AreEqual("Pier", MusicAnalyzer.TitleFromFileName(@"M:\x\01 - Pier.flac"));
-        Assert.AreEqual("Pier", MusicAnalyzer.TitleFromFileName(@"M:\x\01. Pier.mp3"));
-        Assert.AreEqual("Pier", MusicAnalyzer.TitleFromFileName(@"M:\x\01 - Low Tide - Pier.mp3"));
-        Assert.AreEqual("Pier", MusicAnalyzer.TitleFromFileName(@"M:\x\Pier.mp3"));
+        Assert.AreEqual("Pier", MusicAnalyzer.TitleFromFileName(@"R:\x\01 - Pier.flac"));
+        Assert.AreEqual("Pier", MusicAnalyzer.TitleFromFileName(@"R:\x\01. Pier.mp3"));
+        Assert.AreEqual("Pier", MusicAnalyzer.TitleFromFileName(@"R:\x\01 - Low Tide - Pier.mp3"));
+        Assert.AreEqual("Pier", MusicAnalyzer.TitleFromFileName(@"R:\x\Pier.mp3"));
     }
 }

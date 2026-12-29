@@ -71,9 +71,9 @@ public class LogRedactorTests
     [TestMethod]
     public void A_short_title_is_only_replaced_as_a_whole_word()
     {
-        var text = new LogRedactor([], titles: ["Rent", "Music"]).Clean(@"Torrent client added Rent to C:\Media\Music\Musicals");
+        var text = new LogRedactor([], titles: ["Rent", "Music"]).Clean(@"Torrent client added Rent to C:\Shelf\Music\Musicals");
 
-        Assert.AreEqual(@"Torrent client added [title] to C:\Media\[title]\Musicals", text);
+        Assert.AreEqual(@"Torrent client added [title] to C:\Shelf\[title]\Musicals", text);
     }
 
     [TestMethod]

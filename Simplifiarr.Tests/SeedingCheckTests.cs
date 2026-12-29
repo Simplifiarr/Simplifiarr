@@ -92,7 +92,7 @@ public class SeedingCheckTests : TempFolderTest
                 [new MbMedium(1, "CD", [new MbTrack(1, "Something Else", "Low Tide"), new MbTrack(2, "Different", "Low Tide"), new MbTrack(3, "Nope", "Low Tide")])]);
 
         MusicTrack Track(string file, string? title, int track) =>
-            new() { Path = @"M:\Music\" + file, Folder = @"M:\Music", Extension = ".mp3", Tags = new MusicTags { Title = title, Track = track } };
+            new() { Path = @"R:\Music\" + file, Folder = @"R:\Music", Extension = ".mp3", Tags = new MusicTags { Title = title, Track = track } };
 
         var match = MusicBrainzMatcher.Match([Track("01.mp3", "Pier", 1), Track("02.mp3", "Gulls", 2), Track("03.mp3", null, 3)], release);
 

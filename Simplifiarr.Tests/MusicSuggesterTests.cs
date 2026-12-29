@@ -6,7 +6,7 @@ namespace Simplifiarr.Tests;
 [TestClass]
 public class MusicSuggesterTests
 {
-    private static readonly string Folder = Path.Combine("M:", "Music", "Low Tide", "Low Tide - Harbour Lights (2019)");
+    private static readonly string Folder = Path.Combine("R:", "Music", "Low Tide", "Low Tide - Harbour Lights (2019)");
 
     private static MusicTrack Track(string relative, MusicTags? tags = null) =>
         new()

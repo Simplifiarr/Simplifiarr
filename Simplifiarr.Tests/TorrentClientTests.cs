@@ -107,16 +107,16 @@ public class TorrentClientTests
         var web = new SettingsOnly($"{{\"save_path_changed_tmm_enabled\":{(relocates ? "true" : "false")}}}");
         var client = new QbittorrentClient(new HttpClient(web), new DriveSettings(new SimplifiarrSettings { TorrentClientUrl = _url }));
 
-        Assert.IsNull(await client.SetDefaultSavePathAsync("N:/Torrents"));
+        Assert.IsNull(await client.SetDefaultSavePathAsync("S:/Torrents"));
 
         CollectionAssert.AreEqual(
             relocates
                 ? new[]
                 {
-                    "json={\"save_path_changed_tmm_enabled\":false,\"save_path\":\"N:/Torrents\"}",
+                    "json={\"save_path_changed_tmm_enabled\":false,\"save_path\":\"S:/Torrents\"}",
                     "json={\"save_path_changed_tmm_enabled\":true}"
                 }
-                : ["json={\"save_path\":\"N:/Torrents\"}"],
+                : ["json={\"save_path\":\"S:/Torrents\"}"],
             web.Sent);
     }
 

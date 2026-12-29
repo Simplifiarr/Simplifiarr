@@ -51,8 +51,8 @@ public sealed record TitleFolderInfo(
 }
 
 /// <summary>
-/// One title with a folder on more than one drive's library ("M:\TV\Pier"
-/// and "N:\TV\Pier"; an artist's, an author's, a film's): what's in it is
+/// One title with a folder on more than one drive's library ("R:\TV\Pier"
+/// and "S:\TV\Pier"; an artist's, an author's, a film's): what's in it is
 /// split between drives, and Sonarr, Radarr or Lidarr only knows one of
 /// the folders.
 /// </summary>

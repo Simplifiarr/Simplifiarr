@@ -7,7 +7,7 @@ namespace Simplifiarr.Tests;
 [TestClass]
 public class MusicAlbumGroupsTests
 {
-    private const string Root = @"M:\Music";
+    private const string Root = @"R:\Music";
 
     private static MusicTrack Track(string relative, string album, string artist, int? track = null, string? albumArtist = null, string? year = null, int? disc = null, string? release = null)
     {

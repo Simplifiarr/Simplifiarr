@@ -17,7 +17,7 @@ public class SettingsServiceTests : TempFolderTest
 
         var old = Path.Combine(Folder, "old", "settings.json");
         Directory.CreateDirectory(Path.GetDirectoryName(old)!);
-        File.WriteAllText(old, """{ "MusicConvertOutputFolder": "M:\\Out" }""");
+        File.WriteAllText(old, """{ "MusicConvertOutputFolder": "R:\\Out" }""");
 
         Assert.IsTrue((await new SettingsService(old).GetSettingsAsync()).ShowAdvancedTools, "An update hides nothing.");
     }
@@ -26,12 +26,12 @@ public class SettingsServiceTests : TempFolderTest
     public async Task Each_caller_gets_its_own_copy()
     {
         var service = new SettingsService(SettingsPath);
-        await service.SaveSettingsAsync(new SimplifiarrSettings { MusicConvertOutputFolder = "M:\\Out" });
+        await service.SaveSettingsAsync(new SimplifiarrSettings { MusicConvertOutputFolder = "R:\\Out" });
 
         var first = await service.GetSettingsAsync();
         first.MusicConvertOutputFolder = "changed, not saved";
 
-        Assert.AreEqual("M:\\Out", (await service.GetSettingsAsync()).MusicConvertOutputFolder);
+        Assert.AreEqual("R:\\Out", (await service.GetSettingsAsync()).MusicConvertOutputFolder);
     }
 
     [TestMethod]
@@ -45,7 +45,7 @@ public class SettingsServiceTests : TempFolderTest
         await service.UpdateAsync(settings => settings.MetadataNoticeHidden = true);
 
         // The first page saves only what it changes.
-        var output = "M:\\Pier";
+        var output = "R:\\Pier";
         await service.UpdateAsync(settings => settings.MusicConvertOutputFolder = output);
 
         var now = await service.GetSettingsAsync();
@@ -62,18 +62,18 @@ public class SettingsServiceTests : TempFolderTest
         await service.SaveSettingsAsync(new SimplifiarrSettings());
         await service.GetSettingsAsync();
 
-        var edited = new SimplifiarrSettings { MusicConvertOutputFolder = "M:\\By hand" };
+        var edited = new SimplifiarrSettings { MusicConvertOutputFolder = "R:\\By hand" };
         File.WriteAllText(SettingsPath, JsonSerializer.Serialize(edited));
         File.SetLastWriteTimeUtc(SettingsPath, DateTime.UtcNow.AddMinutes(1));
 
-        Assert.AreEqual("M:\\By hand", (await service.GetSettingsAsync()).MusicConvertOutputFolder);
+        Assert.AreEqual("R:\\By hand", (await service.GetSettingsAsync()).MusicConvertOutputFolder);
     }
 
     [TestMethod]
     public async Task Settings_locked_for_a_moment_are_never_swapped_for_the_defaults()
     {
         var service = new SettingsService(SettingsPath);
-        await service.SaveSettingsAsync(new SimplifiarrSettings { MusicConvertOutputFolder = "M:\\Real" });
+        await service.SaveSettingsAsync(new SimplifiarrSettings { MusicConvertOutputFolder = "R:\\Real" });
         await service.GetSettingsAsync();
 
         // Something holds the file without sharing it, and it has changed.
@@ -81,7 +81,7 @@ public class SettingsServiceTests : TempFolderTest
 
         using (new FileStream(SettingsPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
         {
-            Assert.AreEqual("M:\\Real", (await service.GetSettingsAsync()).MusicConvertOutputFolder);
+            Assert.AreEqual("R:\\Real", (await service.GetSettingsAsync()).MusicConvertOutputFolder);
         }
     }
 
