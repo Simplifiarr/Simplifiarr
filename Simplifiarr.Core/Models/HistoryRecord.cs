@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Simplifiarr.Core.Models;
 
 public class HistoryRecord
@@ -28,4 +30,12 @@ public class HistoryRecord
 
     public string Message { get; set; } =
         string.Empty;
+
+    /// <summary>For a lost title that was fixed: all an undo needs.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public LostTitleRepair? LostTitle { get; set; }
+
+    /// <summary>For an undo: the record it undid.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? UndoOf { get; set; }
 }

@@ -124,4 +124,33 @@ public class ArrFolderRepairTests
         // Harbour's own folder is still there, so it isn't the one being moved.
         Assert.IsNull(ArrPathService.FindStale(items, @"E:\movies\Harbour (2019)", Existing.Contains));
     }
+
+    [TestMethod]
+    public void A_monitored_title_with_files_on_record_and_no_folder_is_listed_but_never_removable()
+    {
+        var lost = new ArrItem("Sonarr", 5, "Tide Tables", @"Q:\Shows\Tide Tables", 2022, Monitored: true, FilesOnRecord: 12);
+
+        var problem = Find(lost).Single();
+
+        Assert.IsTrue(problem.IsLost);
+        Assert.IsFalse(problem.CanRemove, "Removing it would throw away what is known about files that may still be in the downloads.");
+        StringAssert.Contains(problem.Note, "12 file(s)");
+    }
+
+    [TestMethod]
+    public void A_title_on_a_drive_that_is_off_is_not_listed()
+    {
+        var problems =
+            ArrFolderRepair.Find(
+                StorageKinds.Movies,
+                [
+                    Movie(1, "Gone For Good", 2006, @"Q:\Movies\Gone For Good (2006)"),
+                    new ArrItem("Radarr", 2, "Tide Tables", @"Q:\Movies\Tide Tables (2022)", 2022, Monitored: true, FilesOnRecord: 1)
+                ],
+                [],
+                Existing.Contains,
+                driveIsConnected: path => !path.StartsWith('Q'));
+
+        Assert.IsEmpty(problems);
+    }
 }

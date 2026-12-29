@@ -6,6 +6,7 @@
 @using Simplifiarr.Core.Utilities
 
 @inject IHistoryService HistoryService
+@inject ILostTitlesService LostTitles
 
 <PageTitle>History - Simplifiarr</PageTitle>
 
@@ -33,7 +34,8 @@
             <strong>Permanently delete all @_records.Count.ToString("N0") history record(s)?</strong>
             This cannot be undone. It also resets "Space saved" on Home, and
             Quarantine will no longer know where its files came from, so they
-            can't be restored to their original place.
+            can't be restored to their original place. Fixed lost titles can no longer be
+            undone.
         </Message>
     </BatchConfirmBanner>
 }
@@ -162,6 +164,25 @@ else
                                         <code>@record.QuarantinePath</code>
                                     }
                                 </details>
+
+                                @if (_undoable.Contains(record.Id))
+                                {
+                                    @if (_confirmingUndo == record.Id)
+                                    {
+                                        <div class="cell-note mt-1 text-wrap mw-22rem">
+                                            Points @record.LostTitle!.Source back at @record.LostTitle.OldFolder and takes the files out of the
+                                            library folder. The downloads stay as they are.
+                                        </div>
+                                        <div class="cell-actions mt-1">
+                                            <button type="button" class="btn btn-primary btn-sm" disabled="@_undoing" @onclick="() => UndoAsync(record)">@(_undoing ? "Undoing..." : "Yes, undo")</button>
+                                            <button type="button" class="btn btn-secondary btn-sm" disabled="@_undoing" @onclick="() => _confirmingUndo = null">Cancel</button>
+                                        </div>
+                                    }
+                                    else
+                                    {
+                                        <button type="button" class="btn btn-secondary btn-sm mt-1" disabled="@_undoing" @onclick="() => _confirmingUndo = record.Id">Undo...</button>
+                                    }
+                                }
                             </td>
                         </tr>
                     }
@@ -207,6 +228,8 @@ else
             record.ActionType == HistoryActionType.SeedMoved),
         new("titles", "Titles moved or deleted", record =>
             record.ActionType is HistoryActionType.TitleMoved or HistoryActionType.TitleDeleted or HistoryActionType.SeasonMerged),
+        new("lost", "Lost titles", record =>
+            record.ActionType is HistoryActionType.LostTitleFixed or HistoryActionType.LostTitleUndone or HistoryActionType.EmptyLibraryKept),
         new("music", "Music", record =>
             record.ActionType is HistoryActionType.MusicTidied or HistoryActionType.MusicConverted or HistoryActionType.MusicTagged),
         new("covers", "Covers", record =>
@@ -245,12 +268,43 @@ else
         }
     }
 
-    protected override async Task OnInitializedAsync()
+    private HashSet<Guid> _undoable = [];
+    private Guid? _confirmingUndo;
+    private bool _undoing;
+
+    private async Task UndoAsync(HistoryRecord record)
+    {
+        _undoing = true;
+
+        try
+        {
+            var outcome = await LostTitles.UndoAsync(record.Id);
+
+            _statusMessage = $"{record.FileName}: {outcome.Message}";
+            await LoadAsync();
+        }
+        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or IOException or UnauthorizedAccessException)
+        {
+            _statusMessage = $"Couldn't undo {record.FileName}: {exception.Message}";
+        }
+        finally
+        {
+            _undoing = false;
+            _confirmingUndo = null;
+        }
+    }
+
+    protected override Task OnInitializedAsync() =>
+        LoadAsync();
+
+    private async Task LoadAsync()
     {
         _records =
             (await HistoryService.GetHistoryAsync())
                 .OrderByDescending(record => record.TimestampUtc)
                 .ToList();
+
+        _undoable = _records.Where(record => record.LostTitle is not null && LostTitlesService.CanUndo(record, _records)).Select(record => record.Id).ToHashSet();
 
         _spaceFreedBytes =
             _records
@@ -289,6 +343,7 @@ else
             await HistoryService.ClearHistoryAsync();
 
             _records = [];
+            _undoable = [];
             _spaceFreedBytes = 0;
             _confirmingClear = false;
 
@@ -354,6 +409,12 @@ else
                 record.Success ? "Metadata fixed" : "Metadata partly fixed",
             HistoryActionType.MetadataUndone =>
                 record.Success ? "Metadata fix undone" : "Couldn't undo a metadata fix",
+            HistoryActionType.LostTitleFixed =>
+                record.Success ? "Lost title brought back" : record.LostTitle is null ? "Couldn't bring back a lost title" : "Lost title linked, not confirmed",
+            HistoryActionType.LostTitleUndone =>
+                "Lost title fix undone",
+            HistoryActionType.EmptyLibraryKept =>
+                record.Success ? "Emptied library folder kept for Jellyfin" : "Couldn't keep an emptied library folder",
             _ => record.ActionType.ToString()
         };
 }

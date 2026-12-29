@@ -383,6 +383,12 @@ public class SimplifiarrSettings
     public bool StorageAutoMove { get; set; }
 
     /// <summary>
+    /// After each scan, fix the lost titles that are certain by itself. Off
+    /// by default. Set on the Folder Fixer page.
+    /// </summary>
+    public bool FixLostTitles { get; set; }
+
+    /// <summary>
     /// Detailed logging (every call to the other apps, every decision) is
     /// on until then. It turns itself off so the log doesn't grow for ever.
     /// </summary>

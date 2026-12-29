@@ -19,4 +19,10 @@ public class LibraryTarget
     /// this drive's library. A hardlink can't reach it, so nothing is offered.
     /// </summary>
     public string? KeptElsewhere { get; set; }
+
+    /// <summary>
+    /// Set when the folder Sonarr or Radarr has for it, outside this drive's
+    /// library, is gone: the target is in this drive's library instead.
+    /// </summary>
+    public string? GoneFolder { get; set; }
 }

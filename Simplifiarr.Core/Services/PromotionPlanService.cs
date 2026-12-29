@@ -98,6 +98,8 @@ public class PromotionPlanService
                 action.ActionType == MediaActionType.Promote && noLinks is null,
             Reason =
                 noLinks is not null ? $"{noLinks}, so it can't be linked into the library there."
+                : target.GoneFolder is not null
+                    ? $"{release.IdentifiedBy} keeps this in {target.GoneFolder}, which is gone, so it goes in the library on the download's own drive. To bring the whole title back and tell {release.IdentifiedBy}, use Lost titles in Folder Fixer instead."
                 : existingAsset is null ? action.Reason : $"Catalog match: {existingAsset.Title}"
         };
     }

@@ -618,6 +618,12 @@ public class JellyfinClient : IJellyfinClient
             await SendRawAsync(HttpMethod.Post, "/Library/Media/Updated", content);
     }
 
+    public async Task ScanLibrariesAsync()
+    {
+        using var _ =
+            await SendRawAsync(HttpMethod.Post, "/Library/Refresh", null);
+    }
+
     public async Task SwapImagesAsync(
         string itemId,
         string imageType,

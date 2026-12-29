@@ -228,6 +228,32 @@ public class LibraryTargetTests : TempFolderTest
     }
 
     [TestMethod]
+    public async Task A_show_whose_folder_on_another_drive_is_gone_goes_in_the_downloads_own_library()
+    {
+        var elsewhere = Path.Combine(Folder, "elsewhere");
+        var release = Episode();
+
+        release.IdentifiedBy = "Sonarr";
+        release.KnownFolder = Path.Combine(elsewhere, "Night Shift (2024)");
+        release.SeasonFolderName = "Season 01";
+
+        // The library folder is there and the show's isn't.
+        Directory.CreateDirectory(elsewhere);
+
+        var target = await _resolver.ResolveAsync(release, Source);
+
+        Assert.IsNull(target.KeptElsewhere);
+        Assert.AreEqual(release.KnownFolder, target.GoneFolder);
+        Assert.AreEqual(Path.Combine(_tv, "Night Shift (2024)", "Season 01"), target.TargetDirectory);
+
+        // With a file in it, it's kept there as before.
+        Directory.CreateDirectory(release.KnownFolder);
+        File.WriteAllText(Path.Combine(release.KnownFolder, "one.mkv"), "x");
+
+        Assert.AreEqual(release.KnownFolder, (await _resolver.ResolveAsync(release, Source)).KeptElsewhere);
+    }
+
+    [TestMethod]
     public async Task A_known_show_goes_into_its_folder_and_existing_season_folder()
     {
         var showFolder = Path.Combine(_tv, "Night Shift (2024)");

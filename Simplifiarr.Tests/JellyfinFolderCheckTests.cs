@@ -51,4 +51,32 @@ public class JellyfinFolderCheckTests
 
         Assert.AreEqual(SetupStatus.Skipped, elsewhere.Single().Status);
     }
+
+    private static Task<List<SetupCheck>> CheckEmptyAsync(string root, string[] listed) =>
+        JellyfinFolderCheck.CheckAsync(
+            [new JellyfinLibrary("tv", "Shows", [Path.Combine(root, "a"), Path.Combine(root, "b")])],
+            _ => true,
+            _ => Task.FromResult<int?>(null),
+            folder => folder == Path.Combine(root, "a"),
+            () => Task.FromResult<IReadOnlyList<string>>(listed));
+
+    [TestMethod]
+    public async Task An_empty_folder_jellyfin_still_lists_titles_in_is_pointed_out()
+    {
+        var root = Path.GetTempPath();
+
+        var check =
+            (await CheckEmptyAsync(root,
+                [Path.Combine(root, "a", "Tide Tables"), Path.Combine(root, "a", "Tide Tables", "Season 01", "one.mkv"), Path.Combine(root, "b", "Harbour Lights", "one.mkv")]))
+            .Single(entry => entry.Id == "jellyfin-empty");
+
+        Assert.AreEqual(SetupStatus.Manual, check.Status);
+        StringAssert.Contains(check.Detail, "1 title(s) in it: Tide Tables.");
+        Assert.DoesNotContain("Harbour Lights", check.Detail);
+
+        // Empty with nothing listed in it is how a new library starts.
+        check = (await CheckEmptyAsync(root, [Path.Combine(root, "b", "Harbour Lights", "one.mkv")])).Single(entry => entry.Id == "jellyfin-empty");
+
+        Assert.AreEqual(SetupStatus.Ok, check.Status);
+    }
 }

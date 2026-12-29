@@ -189,7 +189,13 @@ public sealed class StackSetupService : IStackSetupService
 
         try
         {
-            return await JellyfinFolderCheck.CheckAsync(await _jellyfin.GetLibrariesAsync(), Directory.Exists, _jellyfin.CountInLibraryAsync);
+            return await JellyfinFolderCheck.CheckAsync(await _jellyfin.GetLibrariesAsync(), Directory.Exists, _jellyfin.CountInLibraryAsync,
+                TitleFolderState.IsEmptyLibrary,
+                async () =>
+                [
+                    .. (await _jellyfin.GetFileItemsAsync("Series")).Select(show => show.Path),
+                    .. (await _jellyfin.GetLibraryItemsAsync()).Select(item => item.Path)
+                ]);
         }
         catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or JsonException or InvalidOperationException)
         {

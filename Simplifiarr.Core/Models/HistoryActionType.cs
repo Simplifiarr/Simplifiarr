@@ -26,6 +26,9 @@ public enum HistoryActionType
     MusicTagged,
     CoverAdded,
     MetadataFixed,
-    MetadataUndone
+    MetadataUndone,
+    LostTitleFixed,
+    LostTitleUndone,
+    EmptyLibraryKept
 }
 

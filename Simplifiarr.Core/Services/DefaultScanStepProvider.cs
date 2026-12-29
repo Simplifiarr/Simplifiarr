@@ -31,7 +31,8 @@ public class DefaultScanStepProvider
         IRollingMovieService rollingMovies,
         IDownloadsDriveCheck downloadsDrive,
         IPlaylistService? playlists = null,
-        ISeedCheckService? seedCheck = null)
+        ISeedCheckService? seedCheck = null,
+        ILostTitlesService? lostTitles = null)
     {
         var steps = new List<ScanStep>
         {
@@ -121,6 +122,13 @@ public class DefaultScanStepProvider
                 "Applying Rolling Movies rules",
                 rollingMovies.RunAsync)
         ];
+
+        // Titles whose folder is gone while their downloads are still there.
+        // First, so no rule runs on a title that is about to come back.
+        if (lostTitles is not null)
+        {
+            _finishing = [new FinishingStep("Looking for lost titles", lostTitles.RunAfterScanAsync), .. _finishing];
+        }
 
         // Rules playlists that keep themselves up to date take in new music.
         if (playlists is not null)

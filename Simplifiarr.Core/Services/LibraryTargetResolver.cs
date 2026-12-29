@@ -79,19 +79,29 @@ public class LibraryTargetResolver
         }
 
         // Sonarr or Radarr already has it: their folder, or nothing if
-        // that folder isn't in this drive's library.
+        // that folder isn't in this drive's library. When that folder is
+        // gone, one of the same name in this drive's library.
+        string? gone = null;
+
         if (!string.IsNullOrWhiteSpace(release.KnownFolder) &&
             !PathContainment.IsPathUnderRoot(release.KnownFolder, libraryRoot))
         {
-            return new LibraryTarget
+            if (!TitleFolderState.IsGone(release.KnownFolder))
             {
-                IsTv = release.IsTv,
-                KeptElsewhere = release.KnownFolder
-            };
+                return new LibraryTarget
+                {
+                    IsTv = release.IsTv,
+                    KeptElsewhere = release.KnownFolder
+                };
+            }
+
+            gone = release.KnownFolder;
         }
 
         var titleFolder =
-            !string.IsNullOrWhiteSpace(release.KnownFolder)
+            gone is not null
+                ? Path.Combine(libraryRoot, TitleFolderState.NameOf(gone))
+            : !string.IsNullOrWhiteSpace(release.KnownFolder)
                 ? release.KnownFolder
                 : Path.Combine(
                     libraryRoot,
@@ -130,7 +140,8 @@ public class LibraryTargetResolver
             TargetDirectory = targetDirectory,
             TargetFilePath = targetFilePath,
             DirectoryExists = Directory.Exists(targetDirectory),
-            FileExists = File.Exists(targetFilePath)
+            FileExists = File.Exists(targetFilePath),
+            GoneFolder = gone
         };
     }
 

@@ -16,11 +16,16 @@ public sealed record ArrFolderProblem(
     /// Nothing of it is on disk anywhere Simplifiarr can see, so the entry
     /// can only be removed.
     /// </summary>
-    public bool CanRemove => FoundFolder is null && Matches == 0;
+    public bool CanRemove => FoundFolder is null && Matches == 0 && !IsLost;
+
+    /// <summary>Its app wants it and says it has files, but the folder is gone: see Lost titles.</summary>
+    public bool IsLost => Matches == 0 && Item is { Monitored: true, FilesOnRecord: > 0 };
 
     public string Note =>
         FoundFolder is not null
             ? "Found in your libraries"
+            : IsLost
+                ? $"{Item.Source} says it has {Item.FilesOnRecord} file(s), but its folder is {(FolderIsEmpty ? "empty" : "gone")}"
             : Matches > 1
                 ? $"{Matches} folders could be it; fix it in {Item.Source}"
                 : (FolderIsEmpty
@@ -28,7 +33,7 @@ public sealed record ArrFolderProblem(
                       : "Not found in any library folder or root folder") +
                   (Item.Monitored ? $". It is monitored, so {Item.Source} may still be looking for it" : string.Empty);
 
-    // (A monitored entry with nothing found anywhere isn't listed at all: see ArrFolderRepair.Find.)
+    // (A monitored entry with no files on record isn't listed at all: see ArrFolderRepair.Find.)
 }
 
 /// <summary>
@@ -43,7 +48,8 @@ public static class ArrFolderRepair
         IReadOnlyList<ArrItem> items,
         IReadOnlyList<StorageTitle> libraryTitles,
         Func<string, bool> folderExists,
-        Func<string, bool>? folderHasFiles = null)
+        Func<string, bool>? folderHasFiles = null,
+        Func<string, bool>? driveIsConnected = null)
     {
         // A folder another item already uses is never offered.
         var claimed =
@@ -94,10 +100,16 @@ public static class ArrFolderRepair
                         .ToList();
             }
 
-            // Monitored with nothing on disk anywhere: Radarr or Sonarr is
-            // still waiting to download it (often a Seerr request). Not a
-            // problem, and removing it would lose the request.
-            if (item.Monitored && matches.Count == 0)
+            // Its drive is off, so nothing can be said about its folder.
+            if (matches.Count == 0 && driveIsConnected?.Invoke(item.Path) == false)
+            {
+                continue;
+            }
+
+            // Monitored, with no files on record and nothing on disk: Radarr
+            // or Sonarr is still waiting to download it (often a Seerr
+            // request). Not a problem, and removing it would lose the request.
+            if (item.Monitored && item.FilesOnRecord == 0 && matches.Count == 0)
             {
                 continue;
             }

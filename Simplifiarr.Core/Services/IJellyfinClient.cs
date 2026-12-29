@@ -129,7 +129,8 @@ public sealed record JellyfinImage(
 /// The few Jellyfin calls Simplifiarr makes. Reads list what Jellyfin has;
 /// the only things ever written are collections, what is in them, an
 /// item's pictures (poster, backdrop, logo...) and, from the Metadata
-/// Fixer, an item's metadata - never a library, a file or a user.
+/// Fixer, an item's metadata - never a library, a file or a user. It is
+/// also asked to look at folders again.
 /// </summary>
 public interface IJellyfinClient
 {
@@ -307,6 +308,10 @@ public interface IJellyfinClient
 
     /// <summary>The folders Jellyfin's libraries are made of.</summary>
     Task<IReadOnlyList<string>> GetLibraryFoldersAsync();
+
+    /// <summary>Asks Jellyfin to scan every library now, like its own "Scan all libraries".</summary>
+    Task ScanLibrariesAsync() =>
+        Task.CompletedTask;
 
     /// <summary>Its libraries, each with the folders it reads.</summary>
     Task<IReadOnlyList<JellyfinLibrary>> GetLibrariesAsync();

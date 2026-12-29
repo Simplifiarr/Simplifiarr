@@ -16,7 +16,23 @@ public sealed record ArrItem(
     bool Monitored = false,
     bool Upcoming = false,
     bool Airing = false,
-    DateTime? AddedUtc = null);
+    DateTime? AddedUtc = null,
+    int FilesOnRecord = 0);
+
+/// <summary>A file Radarr or Sonarr says it has, on disk or not, and what is in it.</summary>
+public sealed record ArrRecordedFile(
+    string RelativePath,
+    long SizeBytes,
+    int? Season,
+    IReadOnlyList<int> Episodes,
+    IReadOnlyList<DateOnly> AirDates)
+{
+    /// <summary>"S01E02", or the file's name for a movie.</summary>
+    public string Label =>
+        Season is { } season && Episodes.Count > 0
+            ? $"S{season:00}" + string.Concat(Episodes.Order().Select(episode => $"E{episode:00}"))
+            : System.IO.Path.GetFileName(RelativePath.Replace('\\', '/'));
+}
 
 /// <summary>
 /// Finds which Radarr movie or Sonarr show owns a folder, and tells it the
@@ -49,6 +65,24 @@ public interface IArrPathService
 
     /// <summary>Asks the app to look at the item's files again. Failure is not an error.</summary>
     Task RescanAsync(string kind, ArrItem item);
+
+    /// <summary>
+    /// The files the app says this item has, whether or not they are on
+    /// disk. Throws when the app can't be asked. Movies and TV only.
+    /// </summary>
+    Task<IReadOnlyList<ArrRecordedFile>> GetRecordedFilesAsync(string kind, ArrItem item) =>
+        Task.FromResult<IReadOnlyList<ArrRecordedFile>>([]);
+
+    /// <summary>
+    /// Has the app look at the item's files again and waits until it has.
+    /// False when it couldn't be asked, failed or took too long.
+    /// </summary>
+    async Task<bool> RescanAndWaitAsync(string kind, ArrItem item)
+    {
+        await RescanAsync(kind, item);
+
+        return true;
+    }
 
     /// <summary>How music folders are named: Lidarr's naming settings, or its defaults when Lidarr isn't set up or doesn't answer.</summary>
     Task<MusicLayout> GetMusicLayoutAsync() => Task.FromResult(MusicLayout.Default);
@@ -184,10 +218,132 @@ public class ArrPathService : IArrPathService
                     entry.TryGetProperty("added", out var added) && added.ValueKind == JsonValueKind.String &&
                     DateTime.TryParse(added.GetString(), null, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out var addedUtc)
                         ? addedUtc
-                        : null));
+                        : null,
+                    FilesOnRecord(entry)));
         }
 
         return items;
+    }
+
+    // Sonarr counts a show's files; Radarr says whether the movie has one.
+    private static int FilesOnRecord(JsonElement entry)
+    {
+        if (entry.TryGetProperty("statistics", out var statistics) && statistics.ValueKind == JsonValueKind.Object &&
+            Number(statistics, "episodeFileCount") is > 0 and var episodes)
+        {
+            return episodes;
+        }
+
+        return entry.TryGetProperty("hasFile", out var hasFile) && hasFile.ValueKind == JsonValueKind.True ? 1 : 0;
+    }
+
+    private static int Number(JsonElement element, string name) =>
+        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number ? value.GetInt32() : 0;
+
+    public async Task<IReadOnlyList<ArrRecordedFile>> GetRecordedFilesAsync(string kind, ArrItem item)
+    {
+        if (kind is not (StorageKinds.Movies or StorageKinds.Tv) || await AppForAsync(kind) is not { } app)
+        {
+            return [];
+        }
+
+        async Task<JsonDocument> Read(string relative)
+        {
+            using var response = await SendAsync(app, HttpMethod.Get, relative);
+
+            return response.IsSuccessStatusCode
+                ? JsonDocument.Parse(await response.Content.ReadAsStringAsync())
+                : throw new HttpRequestException($"{app.Name} answered {(int)response.StatusCode} when asked for the files of {item.Title}.");
+        }
+
+        using var files = await Read(kind == StorageKinds.Tv ? $"/api/v3/episodefile?seriesId={item.Id}" : $"/api/v3/moviefile?movieId={item.Id}");
+        using var episodes = kind == StorageKinds.Tv ? await Read($"/api/v3/episode?seriesId={item.Id}") : null;
+
+        // One file can hold several episodes.
+        var byFile =
+            (episodes is null ? [] : episodes.RootElement.EnumerateArray().ToList())
+                .Where(episode => Number(episode, "episodeFileId") > 0)
+                .ToLookup(episode => Number(episode, "episodeFileId"));
+
+        return files.RootElement.EnumerateArray()
+            .Select(file =>
+            {
+                var held = byFile[Number(file, "id")].ToList();
+
+                return new ArrRecordedFile(
+                    file.TryGetProperty("relativePath", out var path) && path.ValueKind == JsonValueKind.String ? path.GetString()! : string.Empty,
+                    file.TryGetProperty("size", out var size) && size.ValueKind == JsonValueKind.Number ? size.GetInt64() : 0,
+                    kind == StorageKinds.Tv ? Number(file, "seasonNumber") : null,
+                    held.Select(episode => Number(episode, "episodeNumber")).ToList(),
+                    held.Select(episode => episode.TryGetProperty("airDate", out var aired) && aired.ValueKind == JsonValueKind.String &&
+                                           DateOnly.TryParseExact(aired.GetString(), "yyyy-MM-dd", out var date) ? date : (DateOnly?)null)
+                        .OfType<DateOnly>()
+                        .ToList());
+            })
+            .ToList();
+    }
+
+    /// <summary>How long a rescan may take before it counts as not confirmed.</summary>
+    public static TimeSpan RescanTimeout { get; set; } = TimeSpan.FromMinutes(3);
+
+    public static TimeSpan RescanPoll { get; set; } = TimeSpan.FromSeconds(2);
+
+    public async Task<bool> RescanAndWaitAsync(string kind, ArrItem item)
+    {
+        if (kind is not (StorageKinds.Movies or StorageKinds.Tv) || await AppForAsync(kind) is not { } app)
+        {
+            return false;
+        }
+
+        // The plain rescan: a refresh skips the disk when the app is set to
+        // never rescan after one.
+        var command =
+            kind == StorageKinds.Tv
+                ? new JsonObject { ["name"] = "RescanSeries", ["seriesId"] = item.Id }
+                : new JsonObject { ["name"] = "RescanMovie", ["movieId"] = item.Id };
+
+        try
+        {
+            using var started = await SendAsync(app, HttpMethod.Post, "/api/v3/command", command.ToJsonString());
+
+            if (!started.IsSuccessStatusCode)
+            {
+                return false;
+            }
+
+            using var answer = JsonDocument.Parse(await started.Content.ReadAsStringAsync());
+            var id = Number(answer.RootElement, "id");
+            var waited = System.Diagnostics.Stopwatch.StartNew();
+
+            while (waited.Elapsed < RescanTimeout)
+            {
+                using var response = await SendAsync(app, HttpMethod.Get, $"/api/v3/command/{id}");
+
+                if (!response.IsSuccessStatusCode)
+                {
+                    return false;
+                }
+
+                using var state = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+
+                switch (state.RootElement.TryGetProperty("status", out var status) ? status.GetString() : null)
+                {
+                    case "completed":
+                        return true;
+                    case "queued" or "started":
+                        await Task.Delay(RescanPoll);
+                        break;
+                    default:
+                        return false;
+                }
+            }
+        }
+        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            AppLog.Warn($"Couldn't wait for {app.Name} to rescan {item.Title}.", exception);
+        }
+
+        return false;
     }
 
     public async Task<string?> SetFolderAsync(string kind, ArrItem item, string newFolderPath, string newLibraryPath)

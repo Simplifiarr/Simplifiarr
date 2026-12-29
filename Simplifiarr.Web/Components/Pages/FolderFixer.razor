@@ -10,12 +10,149 @@
 @inject IStorageMoveService Moves
 @inject IArrPathService ArrPaths
 @inject ISeasonCleanupService SeasonCleanup
+@inject ILostTitlesService LostTitles
+@inject ISettingsService SettingsService
+@inject IScanCoordinator Scans
 
 <PageTitle>Folder Fixer - Simplifiarr</PageTitle>
 
 <PageHeader Title="Folder Fixer"
-            Subtitle="Folders that are out of step: Radarr and Sonarr entries pointing at a folder that's gone, seasons split across two folders, titles split across drives, and folders with nothing in them but pictures." />
+            Subtitle="Folders that are out of step: titles whose folder is gone while their downloads are still there, Radarr and Sonarr entries pointing at a folder that's gone, seasons split across two folders, titles split across drives, and folders with nothing in them but pictures." />
 
+<h2 class="section-title">Lost titles</h2>
+<p class="cell-note">
+    Movies and shows Radarr or Sonarr say have files, but whose folder is gone or empty. Where the finished downloads are still on a
+    drive, Fix gives them a second name in the library on that drive (nothing is copied, and seeding carries on), points Radarr or
+    Sonarr there and checks it has every file. Nothing is downloaded or deleted, and each fix can be undone in <a href="history">History</a>.
+</p>
+<div class="toolbar">
+    <div class="toolbar-summary">
+        @if (_lost is null)
+        {
+            <text>Not looked for yet. Every scan looks for them.</text>
+        }
+        else
+        {
+            <text><strong>@_lost.Titles.Count</strong> found · looked @_lost.CheckedUtc.ToLocalTime().ToString("g")</text>
+        }
+    </div>
+    <div class="toolbar-actions">
+        <button type="button" class="btn btn-secondary btn-sm" disabled="@LostBusy" @onclick="FindLostAsync">
+            @(_lostStep ?? "Look for lost titles")
+        </button>
+        @if (_lost?.Titles.Count(title => title.CanFix) is > 1 and var fixableLost)
+        {
+            <button type="button" class="btn btn-primary btn-sm" disabled="@LostBusy" @onclick="() => FixLostAsync(_lost.Titles.Where(title => title.CanFix).ToList())">
+                Fix all (@fixableLost)
+            </button>
+        }
+    </div>
+</div>
+
+<div class="form-check form-switch mb-3">
+    <input class="form-check-input" type="checkbox" role="switch" id="fix-lost-titles" checked="@_fixLostTitles" @onchange="SetFixLostTitlesAsync" />
+    <label class="form-check-label" for="fix-lost-titles">Fix lost titles by itself</label>
+    <div class="cell-note">
+        After each scan, fixes only what is certain: every file has exactly one finished download, the new folder doesn't exist yet, and
+        every drive is on. Anything else stays listed here with the reason.
+    </div>
+</div>
+
+@if (_lostMessage is not null)
+{
+    <div class="alert @(_lostOk ? "alert-success" : "alert-warning")" role="status">@_lostMessage</div>
+}
+
+@if (_lost is not null)
+{
+    @if (_lost.DrivesOff.Count > 0)
+    {
+        <div class="alert alert-info">Not checked, because the drive is off: @string.Join(", ", _lost.DrivesOff). Titles on a drive that is off are never counted as lost.</div>
+    }
+
+    @foreach (var problem in _lost.Problems)
+    {
+        <div class="alert alert-warning">@problem</div>
+    }
+
+    @if (_lost.Titles.Count > 0)
+    {
+        <div class="table-scroll">
+            <table class="table">
+                <thead>
+                    <tr>
+                        <th>Title</th>
+                        <th>Points at (@(_lost.Titles.Any(title => title.FolderIsEmpty) ? "gone or empty" : "gone"))</th>
+                        <th>What can be done</th>
+                        <th></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var title in _lost.Titles)
+                    {
+                        <tr @key="(title.Kind, title.ItemId)">
+                            <td>
+                                <div class="file-name">@title.Title @(title.Year is { } year ? $"({year})" : null)</div>
+                                <div class="cell-note">@title.Source · @title.FilesOnRecord file(s) on record</div>
+                            </td>
+                            <td><code>@title.OldFolder</code></td>
+                            <td>
+                                @if (title.CanFix)
+                                {
+                                    <div>All @title.Files.Count file(s) found. They'd be linked into <code>@title.NewFolder</code></div>
+                                    @if (title.OnlyByHand is not null)
+                                    {
+                                        <div class="cell-note">@title.OnlyByHand</div>
+                                    }
+                                }
+                                else
+                                {
+                                    <span class="status-warn">Can't be fixed here</span>
+                                    <div class="cell-note">@title.Reason</div>
+                                }
+
+                                @if (title.Files.Count > 0)
+                                {
+                                    <details>
+                                        <summary>Downloads found (@title.Files.Count)</summary>
+                                        @foreach (var file in title.Files)
+                                        {
+                                            <div><code>@file.DownloadPath</code> <span class="cell-note">@SizeFormatter.FormatBytes(file.SizeBytes)</span></div>
+                                        }
+                                    </details>
+                                }
+                            </td>
+                            <td>
+                                @if (title.CanFix)
+                                {
+                                    <button type="button" class="btn btn-primary btn-sm" disabled="@LostBusy" @onclick="() => FixLostAsync([title])">Fix</button>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+
+    @foreach (var library in _lost.Emptied)
+    {
+        <div class="alert alert-info mt-3 d-flex flex-wrap justify-content-between align-items-center gap-2" @key="library.Path">
+            <div>
+                <code>@library.Path</code> is empty now, and Jellyfin skips an empty folder, so it still lists what was there.
+                @(library.Waiting is null
+                    ? "No title points there any more, so it's safe to put a .keep file in it and have Jellyfin scan."
+                    : $"It has to stay empty for now. {library.Waiting}")
+            </div>
+            @if (library.Waiting is null)
+            {
+                <button type="button" class="btn btn-secondary btn-sm" disabled="@LostBusy" @onclick="FinishEmptiedAsync">Finish</button>
+            }
+        </div>
+    }
+}
+
+<section class="section mt-5">
 <h2 class="section-title">Radarr and Sonarr folders</h2>
 <p class="cell-note">
     Movies and shows Radarr or Sonarr point at a folder that no longer exists, usually because the folder was moved by hand.
@@ -116,6 +253,8 @@
         </table>
     </div>
 }
+
+</section>
 
 <section class="section">
     <h2 class="section-title">Split seasons and titles</h2>
@@ -558,8 +697,22 @@
         _confirmShow = null;
     }
 
-    protected override void OnInitialized() =>
+    protected override void OnInitialized()
+    {
         Moves.Changed += OnMovesChanged;
+        Scans.Changed += OnScanChanged;
+    }
+
+    // A scan looks for lost titles too.
+    private void OnScanChanged() =>
+        _ = InvokeAsync(() =>
+        {
+            if (!LostBusy && !ReferenceEquals(_lost, LostTitles.Last))
+            {
+                _lost = LostTitles.Last;
+                StateHasChanged();
+            }
+        });
 
     private void OnMovesChanged() =>
         _ = InvokeAsync(() =>
@@ -569,8 +722,69 @@
             StateHasChanged();
         });
 
-    public void Dispose() =>
+    public void Dispose()
+    {
         Moves.Changed -= OnMovesChanged;
+        Scans.Changed -= OnScanChanged;
+    }
+
+    private LostTitlesResult? _lost;
+    private bool _fixLostTitles;
+    private string? _lostStep;
+    private string? _lostMessage;
+    private bool _lostOk;
+
+    private bool LostBusy => _lostStep is not null;
+
+    private async Task RunLostAsync(string step, Func<Task> work)
+    {
+        _lostStep = step;
+        _lostMessage = null;
+
+        try
+        {
+            await work();
+        }
+        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException or IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            _lostOk = false;
+            _lostMessage = $"That didn't work: {exception.Message}";
+        }
+        finally
+        {
+            _lostStep = null;
+            _lost = LostTitles.Last;
+        }
+    }
+
+    private Task FindLostAsync() =>
+        RunLostAsync("Looking...", async () =>
+        {
+            var found = await LostTitles.FindAsync();
+
+            _lostOk = found.Problems.Count == 0;
+            _lostMessage = found is { Titles.Count: 0, Problems.Count: 0 } ? "No lost titles: every movie and show with files on record has its folder." : null;
+        });
+
+    private Task FixLostAsync(List<LostTitle> titles) =>
+        RunLostAsync("Fixing...", async () => ShowOutcomes(await LostTitles.FixAsync(titles)));
+
+    private Task FinishEmptiedAsync() =>
+        RunLostAsync("Finishing...", async () => ShowOutcomes(await LostTitles.FinishEmptiedAsync()));
+
+    private void ShowOutcomes(IReadOnlyList<LostTitleOutcome> outcomes)
+    {
+        _lostOk = outcomes.All(outcome => outcome.Succeeded);
+        _lostMessage = outcomes.Count == 0 ? "Nothing needed doing." : string.Join(" ", outcomes.Select(outcome => outcome.Succeeded ? outcome.Message : $"{outcome.Title}: {outcome.Message}"));
+    }
+
+    private async Task SetFixLostTitlesAsync(ChangeEventArgs change)
+    {
+        var on = change.Value is true;
+
+        await SettingsService.UpdateAsync(settings => settings.FixLostTitles = on);
+        _fixLostTitles = on;
+    }
 
     private async Task FindSplitSeasonsAsync()
     {
@@ -674,15 +888,28 @@
                         await ArrPaths.GetAllAsync(kind),
                         candidates,
                         Directory.Exists,
-                        folder => Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Any()));
+                        folder => Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Any(),
+                        TitleFolderState.DriveIsConnected));
             }
+
+            // A title that lost its folder but has files on record is looked
+            // for in the downloads too, and listed under Lost titles.
+            _lost = await LostTitles.FindAsync();
+
+            bool IsListedAsLost(ArrFolderProblem problem) =>
+                !problem.CanFix &&
+                _lost.Titles.Any(title => title.Kind == problem.Kind && title.ItemId == problem.Item.Id && (problem.IsLost || title.Files.Count > 0));
+
+            var lostToo = problems.RemoveAll(IsListedAsLost);
 
             _arrProblems = problems;
             _arrOk = true;
             _arrMessage =
-                problems.Count == 0
-                    ? "Every movie and show in Radarr and Sonarr points at a folder that exists."
-                    : $"{problems.Count} point at a folder that's gone; {problems.Count(problem => problem.CanFix)} were found in your libraries.";
+                (problems.Count > 0
+                    ? $"{problems.Count} point at a folder that's gone; {problems.Count(problem => problem.CanFix)} were found in your libraries."
+                    : lostToo > 0 ? string.Empty
+                    : "Every movie and show in Radarr and Sonarr points at a folder that exists, or is on a drive that is off.") +
+                (lostToo > 0 ? $" {lostToo} with files on record are under Lost titles above." : string.Empty);
         }
         catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
         {
@@ -783,6 +1010,10 @@
     // root folders are added when checking.
     private List<StorageTitle> _titles = [];
 
-    protected override async Task OnInitializedAsync() =>
+    protected override async Task OnInitializedAsync()
+    {
+        _lost = LostTitles.Last;
+        _fixLostTitles = (await SettingsService.GetSettingsAsync()).FixLostTitles;
         _titles = (await StorageService.GetDrivesAsync()).SelectMany(drive => drive.Titles).ToList();
+    }
 }

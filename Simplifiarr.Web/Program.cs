@@ -109,6 +109,7 @@ builder.Services.AddSingleton<IStorageService>(services => new StorageService(
     services.GetRequiredService<ITorrentClient>(),
     services.GetRequiredService<IArrPathService>()));
 builder.Services.AddHttpClient<IArrPathService, ArrPathService>();
+builder.Services.AddSingleton<ILostTitlesService, LostTitlesService>();
 builder.Services.AddTransient<ISeasonCleanupService, SeasonCleanupService>();
 builder.Services.AddHttpClient<ISeerrClient, SeerrClient>();
 builder.Services.AddSingleton<IWatchHistoryService, WatchHistoryService>();
