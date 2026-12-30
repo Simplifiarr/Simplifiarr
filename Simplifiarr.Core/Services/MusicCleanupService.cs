@@ -839,6 +839,8 @@ public sealed class MusicCleanupService : IMusicCleanupService
         // between, in the card's place.
         if (batch is null && AlreadyThere(issue, already) is { } choice && Result is not null)
         {
+            // One card for the same tracks, however often Tidy is pressed.
+            Result.Issues.RemoveAll(other => other.Key == choice.Key);
             Result.Issues.Add(choice);
             Changed?.Invoke();
         }
@@ -874,7 +876,7 @@ public sealed class MusicCleanupService : IMusicCleanupService
         return new MusicIssue
         {
             Kind = MusicIssueKind.Folder,
-            Key = "already|" + hereFolder,
+            Key = "already|" + here[0],
             Title = $"{pairs.Count} track(s) are already in \"{Path.GetFileName(thereFolder)}\"",
             Detail = same
                 ? "Tidy couldn't move them: a track of the same name and size is already there. Keep one copy; the other goes to Quarantine."

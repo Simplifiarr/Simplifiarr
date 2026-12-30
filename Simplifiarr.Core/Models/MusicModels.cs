@@ -123,7 +123,7 @@ public sealed class MusicIssue
 {
     public MusicIssueKind Kind { get; init; }
 
-    /// <summary>Stays the same between scans, for ignoring and keeping a selection.</summary>
+    /// <summary>Stays the same between scans, for keeping a selection. No two may share one: the page fails on a repeat.</summary>
     public string Key { get; init; } = string.Empty;
 
     public string Title { get; init; } = string.Empty;

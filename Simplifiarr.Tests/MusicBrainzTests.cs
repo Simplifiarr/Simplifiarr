@@ -79,6 +79,41 @@ public class SplitAlbumTests
         Assert.IsTrue(issues.Any(issue => issue.Kind == MusicIssueKind.Duplicate && issue.Key.StartsWith("album|")));
         Assert.IsFalse(issues.Any(issue => issue.Key.StartsWith("split|")));
     }
+
+    [TestMethod]
+    public void The_same_album_split_and_twice_in_two_libraries_gives_every_card_its_own_key()
+    {
+        static MusicTrack In(string root, string folder, string title, int track) =>
+            new()
+            {
+                Path = Path.Combine(root, "Low Tide", folder, $"0{track}.mp3"),
+                Folder = Path.Combine(root, "Low Tide", folder),
+                Extension = ".mp3",
+                SizeBytes = 5_000_000,
+                LibraryRoot = root,
+                Tags = new MusicTags { Title = title, Artist = "Low Tide", Album = "Harbour Lights", Track = track }
+            };
+
+        string[] roots = [Path.Combine("one", "Music"), Path.Combine("two", "Music")];
+
+        var tracks =
+            roots.SelectMany(root => new[]
+            {
+                In(root, "Harbour Lights", "Pier", 1),
+                In(root, "Harbour Lights", "Gulls", 2),
+                In(root, "Harbour Lights", "Tide", 3),
+                In(root, "Harbour Lights copy", "Pier", 1),
+                In(root, "Harbour Lights copy", "Gulls", 2),
+                In(root, "Harbour Lights extra", "Dunes", 4),
+                In(root, "Harbour Lights extra", "Kelp", 5)
+            }).ToList();
+
+        var issues = MusicAnalyzer.Analyze(roots, tracks, [], []);
+
+        Assert.AreEqual(2, issues.Count(issue => issue.Key.StartsWith("split|")));
+        Assert.AreEqual(2, issues.Count(issue => issue.Key.StartsWith("album|")));
+        Assert.AreEqual(issues.Count, issues.Select(issue => issue.Key).Distinct().Count(), "The Music page can't open when two cards share a key.");
+    }
 }
 
 [TestClass]

@@ -567,7 +567,7 @@ public static partial class MusicAnalyzer
                 new MusicIssue
                 {
                     Kind = MusicIssueKind.Duplicate,
-                    Key = "album|" + main.Name,
+                    Key = $"album|{main.Name}|{main.Tracks[0].LibraryRoot}",
                     Title = $"{albumLabel} is here {copies.Count} times",
                     Detail = "These copies have mostly the same tracks. Keep the best (lossless, then the most tracks) and send the others to Quarantine.",
                     Folder = main.Folder,
@@ -708,7 +708,7 @@ public static partial class MusicAnalyzer
             new MusicIssue
             {
                 Kind = MusicIssueKind.Folder,
-                Key = "split|" + albumKey,
+                Key = $"split|{albumKey}|{main.Tracks[0].LibraryRoot}",
                 Title = $"{albumLabel} is split across {parts.Count + 1} folders",
                 Detail =
                     $"{string.Join("; ", new[] { main }.Concat(parts).Select(Describe))}. They're different tracks of one album, so tidying moves them into \"{RelativeTo(main.Tracks[0].LibraryRoot, home)}\"" +
