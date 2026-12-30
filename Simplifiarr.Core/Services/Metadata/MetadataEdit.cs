@@ -92,6 +92,17 @@ public static class MetadataEdit
 
             var values = Values(field, text, bareSource);
 
+            // "3x11" is written as S03E11, and what can't be read isn't a change.
+            if (field.Key == MetadataFields.Number)
+            {
+                if (EpisodeNumbers.Parse(text) is not { } numbers)
+                {
+                    continue;
+                }
+
+                values = [EpisodeNumbers.Code(numbers.Season, numbers.Episode)];
+            }
+
             // Ids are only ever added or replaced, so a box emptied of one isn't a change.
             if (field.Key == MetadataFields.Ids)
             {

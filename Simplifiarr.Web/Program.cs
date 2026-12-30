@@ -111,6 +111,7 @@ builder.Services.AddSingleton<IStorageService>(services => new StorageService(
 builder.Services.AddHttpClient<IArrPathService, ArrPathService>();
 builder.Services.AddSingleton<ILostTitlesService, LostTitlesService>();
 builder.Services.AddHttpClient<ISonarrMatchClient, SonarrMatchClient>();
+builder.Services.AddHttpClient<ISonarrEpisodeLists, SonarrEpisodeLists>();
 builder.Services.AddSingleton<IDoubleEpisodeService, DoubleEpisodeService>();
 builder.Services.AddTransient<ISeasonCleanupService, SeasonCleanupService>();
 builder.Services.AddHttpClient<ISeerrClient, SeerrClient>();
@@ -209,7 +210,8 @@ builder.Services.AddSingleton<IMetadataFixerService>(services =>
         musicBrainz: services.GetRequiredService<IMusicBrainzClient>(),
         // Deezer first: it allows far more requests than Apple.
         musicBackups: [services.GetRequiredService<DeezerMusicClient>(), services.GetRequiredService<AppleMusicClient>()],
-        listener: services.GetRequiredService<MusicListener>());
+        listener: services.GetRequiredService<MusicListener>(),
+        sonarrLists: services.GetRequiredService<ISonarrEpisodeLists>());
 });
 
 var app = builder.Build();

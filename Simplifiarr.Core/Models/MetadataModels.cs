@@ -44,6 +44,9 @@ public static class MetadataFields
     public const string Backdrop = "fanart";
     public const string Aired = "aired";
 
+    /// <summary>An episode's season and number, as "S03E11".</summary>
+    public const string Number = "number";
+
     /// <summary>Not a field: what an undo record says when a film was moved to the Movies library.</summary>
     public const string Moved = "moved";
 
@@ -96,6 +99,7 @@ public static class MetadataFields
 
     public static readonly IReadOnlyList<MetadataField> Episode =
     [
+        new(Number, "Season and episode"),
         new(Title, "Title"),
         new(Plot, "Plot"),
         new(Aired, "Aired"),
@@ -268,6 +272,36 @@ public sealed class MetadataItem
     /// <summary>The last episode in the file, when one file holds several (S02E12E13).</summary>
     public int? EpisodeEnd { get; init; }
 
+    /// <summary>
+    /// Set once the fixer worked out which episode the file is, whatever the
+    /// server has: <see cref="Season"/> and <see cref="Episode"/> are then that one's.
+    /// </summary>
+    public ListedNumber? Known { get; init; }
+
+    /// <summary>A show's: the order the server lists its episodes in ("absolute", "dvd"); blank for the usual one.</summary>
+    public string DisplayOrder { get; init; } = string.Empty;
+
+    /// <summary>The same episode with the season and number it really has.</summary>
+    public MetadataItem As(int season, int episode, ListedNumber known) =>
+        new()
+        {
+            Id = Id,
+            Kind = Kind,
+            Name = Name,
+            Year = Year,
+            Path = Path,
+            Level = Level,
+            SeriesId = SeriesId,
+            SeriesName = SeriesName,
+            Season = season,
+            Episode = episode,
+            Known = known,
+            SeriesIds = SeriesIds,
+            Current = Current,
+            LockedInServer = LockedInServer,
+            LockedFields = LockedFields
+        };
+
     public bool IsMultiEpisode => EpisodeEnd is { } end && Episode is { } first && end > first;
 
     /// <summary>
@@ -301,6 +335,11 @@ public sealed class MetadataItem
     /// <summary>The id it has from one source ("tmdb", "imdb"), or blank.</summary>
     public string IdFrom(string source) => MetadataIds.Get(Get(MetadataFields.Ids), source);
 }
+
+/// <summary>What an episode's list says of it, for finding it at a site that numbers it otherwise.</summary>
+/// <param name="Aired">"yyyy-MM-dd", or blank.</param>
+/// <param name="Replace">The details it has now are another episode's, so none of them is to go by.</param>
+public sealed record ListedNumber(string TvdbId, string Aired, int? Absolute, bool Replace);
 
 public static class MetadataIds
 {

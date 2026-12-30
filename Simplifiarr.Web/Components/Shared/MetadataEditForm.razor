@@ -171,6 +171,7 @@
             },
             MetadataFields.Cast => "One per line: Name, or Name|Role",
             MetadataFields.Aired => "2024-02-22",
+            MetadataFields.Number => "S03E11",
             MetadataFields.Year => "2024",
             MetadataFields.Rating => "7.5",
             MetadataFields.BookSeries => "Series name #2",
@@ -197,6 +198,14 @@
         {
             _ok = false;
             _message = $"These aren't ids it can read: {string.Join(", ", unread)}. Use source:id, such as tmdb:603.";
+
+            return;
+        }
+
+        if (_typed.TryGetValue(MetadataFields.Number, out var number) && !string.IsNullOrWhiteSpace(number) && EpisodeNumbers.Parse(number) is null)
+        {
+            _ok = false;
+            _message = $"\"{number.Trim()}\" isn't a season and episode it can read. Use S03E11 or 3x11.";
 
             return;
         }

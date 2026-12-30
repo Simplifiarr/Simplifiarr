@@ -285,11 +285,20 @@ public class TmdbTvSource : IMetadataSource
 
     private async Task<MetadataFound?> EpisodeAsync(MetadataItem item, IReadOnlyList<string> ids, SimplifiarrSettings settings, CancellationToken cancellationToken)
     {
-        if (item.Season is not { } season || item.Episode is not { } number)
+        // Named by the day it aired, a daily show's episode may have no number at all.
+        var aired =
+            item.Known is { Aired.Length: > 0 } known ? known.Aired
+            : item.EpisodeCode.Length == 0 && MetadataPlanner.AirDateIn(Path.GetFileNameWithoutExtension(item.Path)) is { } date ? date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+            : null;
+
+        if (item.EpisodeCode.Length == 0 && aired is null)
         {
             return null;
         }
 
+        var season = item.Season ?? 0;
+        var number = item.Episode ?? 0;
+        var byId = false;
         var key = settings.TmdbApiKey.Trim();
         var language = TmdbMovieSource.Language(settings);
 
@@ -312,6 +321,7 @@ public class TmdbTvSource : IMetadataSource
                 show = foundShow;
                 season = s.GetInt32();
                 number = n.GetInt32();
+                byId = true;
             }
         }
 
@@ -325,11 +335,26 @@ public class TmdbTvSource : IMetadataSource
             return null;
         }
 
+        // TMDB often puts a show's seasons together, or splits them otherwise:
+        // the day it aired tells which of its episodes this is.
+        if (!byId && aired is not null && season < 1900)
+        {
+            if (item.EpisodeCode.Length == 0 || !await AiredAsync(show, season, number, aired, key, language, cancellationToken))
+            {
+                if (await ByAirDateAsync(show, int.Parse(aired[..4], CultureInfo.InvariantCulture), aired, key, language, cancellationToken) is not { } dated)
+                {
+                    return new MetadataFound { Source = Name, Match = MetadataMatch.None };
+                }
+
+                (season, number) = dated;
+            }
+        }
+
         // A season named by its year ("Season 1980") isn't a season TMDB
         // has: the episode is found by the day it aired instead.
         if (season >= 1900)
         {
-            if (await ByAirDateAsync(show, season, item.Get(MetadataFields.Aired).FirstOrDefault(), key, language, cancellationToken) is not { } dated)
+            if (await ByAirDateAsync(show, season, aired ?? item.Get(MetadataFields.Aired).FirstOrDefault(), key, language, cancellationToken) is not { } dated)
             {
                 return null;
             }
@@ -361,19 +386,45 @@ public class TmdbTvSource : IMetadataSource
 
         var values = EpisodeValues(episode);
 
+        // For one without a number of its own, TMDB's is the best there is.
+        if (item.EpisodeCode.Length == 0)
+        {
+            values[MetadataFields.Number] = [EpisodeNumbers.Code(season, number)];
+        }
+
         return new MetadataFound
         {
             Source = Name,
             Match = MetadataMatch.Exact,
-            FoundAs = $"{item.EpisodeCode} {TmdbClient.Text(episode, "name")}".Trim(),
+            FoundAs = $"{(item.EpisodeCode.Length > 0 ? item.EpisodeCode : EpisodeNumbers.Code(season, number))} {TmdbClient.Text(episode, "name")}",
             Link = $"https://www.themoviedb.org/tv/{Uri.EscapeDataString(show)}/season/{season}/episode/{number}",
             Values = values
         };
     }
 
+    /// <summary>Whether TMDB's episode with this number aired around that day (or it doesn't say when).</summary>
+    private async Task<bool> AiredAsync(string show, int season, int number, string aired, string key, string language, CancellationToken cancellationToken)
+    {
+        if (await _tmdb.GetAsync($"/tv/{Uri.EscapeDataString(show)}/season/{season}?language={Uri.EscapeDataString(language)}", key, cancellationToken) is not { } json)
+        {
+            return false;
+        }
+
+        using var document = JsonDocument.Parse(json);
+
+        var episode =
+            TmdbClient.Array(document.RootElement, "episodes")
+                .FirstOrDefault(entry => entry.TryGetProperty("episode_number", out var value) && value.ValueKind == JsonValueKind.Number && value.GetInt32() == number);
+
+        return episode.ValueKind == JsonValueKind.Object &&
+               (!DateOnly.TryParse(TmdbClient.Text(episode, "air_date"), CultureInfo.InvariantCulture, out var there) ||
+                !DateOnly.TryParse(aired, CultureInfo.InvariantCulture, out var here) ||
+                Math.Abs(there.DayNumber - here.DayNumber) <= 3);
+    }
+
     /// <summary>
     /// TMDB's season and episode for one that aired on <paramref name="aired"/>
-    /// ("yyyy-MM-dd"), looking only in the seasons that aired around
+    /// ("yyyy-MM-dd"), looking only in the last seasons begun by
     /// <paramref name="year"/>. Null when it isn't found.
     /// </summary>
     private async Task<(int Season, int Episode)?> ByAirDateAsync(string show, int year, string? aired, string key, string language, CancellationToken cancellationToken)
@@ -393,7 +444,7 @@ public class TmdbTvSource : IMetadataSource
                     .Where(entry =>
                         entry.TryGetProperty("season_number", out var number) && number.ValueKind == JsonValueKind.Number &&
                         TmdbClient.Text(entry, "air_date") is { Length: >= 4 } date &&
-                        int.TryParse(date[..4], out var started) && started >= year - 1 && started <= year)
+                        int.TryParse(date[..4], out var started) && started <= year)
                     .Select(entry => entry.GetProperty("season_number").GetInt32())
                     .OrderByDescending(number => number)
                     .Take(3)

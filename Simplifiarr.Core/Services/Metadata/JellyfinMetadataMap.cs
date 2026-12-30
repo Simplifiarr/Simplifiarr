@@ -70,6 +70,11 @@ public static class JellyfinMetadataMap
         Set(MetadataFields.Rating, Number(item, "CommunityRating") is { } rating ? [rating.ToString("0.0", CultureInfo.InvariantCulture)] : []);
         Set(MetadataFields.Aired, [DateOnlyText(Text(item, "PremiereDate"))]);
 
+        if (level == MetadataLevel.Episode && Number(item, "ParentIndexNumber") is { } inSeason && Number(item, "IndexNumber") is { } numbered)
+        {
+            Set(MetadataFields.Number, [EpisodeNumbers.Code((int)inSeason, (int)numbered)]);
+        }
+
         var people = Objects(item, "People").ToList();
 
         foreach (var (field, type) in PersonTypes)
@@ -125,6 +130,7 @@ public static class JellyfinMetadataMap
             Season = Number(item, "ParentIndexNumber") is { } season ? (int)season : null,
             Episode = Number(item, "IndexNumber") is { } episode ? (int)episode : null,
             EpisodeEnd = Number(item, "IndexNumberEnd") is { } end ? (int)end : null,
+            DisplayOrder = Text(item, "DisplayOrder"),
             Current = current,
             LockedInServer = item.TryGetProperty("LockData", out var lockData) && lockData.ValueKind == JsonValueKind.True,
             LockedFields = locked
@@ -163,6 +169,10 @@ public static class JellyfinMetadataMap
                 case MetadataFields.Aired when DateTime.TryParseExact(first, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var aired):
                     item["PremiereDate"] = aired.ToString("yyyy-MM-dd'T'00:00:00.0000000'Z'", CultureInfo.InvariantCulture);
                     item["ProductionYear"] = aired.Year;
+                    break;
+                case MetadataFields.Number when EpisodeNumbers.Parse(first) is { } numbers:
+                    item["ParentIndexNumber"] = numbers.Season;
+                    item["IndexNumber"] = numbers.Episode;
                     break;
                 case MetadataFields.Tagline:
                     item["Taglines"] = new JsonArray(JsonValue.Create(first));

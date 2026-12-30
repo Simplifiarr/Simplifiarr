@@ -68,7 +68,7 @@ public sealed partial class OmdbSource : IMetadataSource
     public async Task<MetadataFound?> LookupAsync(MetadataItem item, IReadOnlyList<string> ids, SimplifiarrSettings settings, string? chosenId, CancellationToken cancellationToken)
     {
         var key = settings.OmdbApiKey.Trim();
-        var own = Imdb(chosenId) ?? Imdb(MetadataIds.Get(ids, "imdb")) ?? Imdb(item.IdFrom("imdb"));
+        var own = Imdb(chosenId) ?? Imdb(MetadataIds.Get(ids, "imdb")) ?? (item.Known?.Replace == true ? null : Imdb(item.IdFrom("imdb")));
 
         JsonElement? answer = null;
         using var holder = new Holder();

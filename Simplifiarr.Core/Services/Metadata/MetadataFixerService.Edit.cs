@@ -96,6 +96,13 @@ public partial class MetadataFixerService
 
         var result = await ApplyAsync(kind, [new MetadataApply(review, changes.Select(change => change.Field).ToHashSet())]);
         var saved = result.Fixed > 0;
+
+        // A season and episode typed in stand, whatever the file is called.
+        if (saved && changes.FirstOrDefault(change => change.Field == MetadataFields.Number) is { } number)
+        {
+            _decisions.RecordTyped(kind, item.Id, item.DisplayName, MetadataFields.Number, number.New);
+        }
+
         var message = saved
             ? "Saved. Undo it under Recent changes."
             : $"Not all of it went through: {string.Join(" ", result.Problems)}";

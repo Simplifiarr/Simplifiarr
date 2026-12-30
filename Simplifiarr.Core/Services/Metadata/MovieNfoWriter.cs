@@ -145,6 +145,10 @@ public static class MovieNfoWriter
                 case MetadataFields.Rating:
                     Replace(movie, Element(change.Field), [new XElement(Element(change.Field), change.New.FirstOrDefault() ?? string.Empty)]);
                     break;
+                case MetadataFields.Number when EpisodeNumbers.Parse(change.New.FirstOrDefault()) is { } numbers:
+                    Replace(movie, "season", [new XElement("season", numbers.Season)]);
+                    Replace(movie, "episode", [new XElement("episode", numbers.Episode)]);
+                    break;
                 case MetadataFields.Genres:
                     Replace(movie, "genre", change.New.Select(value => new XElement("genre", value)));
                     break;

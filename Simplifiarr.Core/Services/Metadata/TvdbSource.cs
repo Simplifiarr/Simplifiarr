@@ -388,6 +388,32 @@ public class TvdbSource : IMetadataSource
         return values;
     }
 
+    /// <summary>A show's episodes with their numbers; null when TVDB isn't set up, or has none.</summary>
+    public async Task<EpisodeList?> EpisodeListAsync(string show, SimplifiarrSettings settings, CancellationToken cancellationToken)
+    {
+        if (NotReady(settings) is not null || show.Length == 0)
+        {
+            return null;
+        }
+
+        static int? Whole(JsonElement entry, string property) =>
+            entry.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.Number ? value.GetInt32() : null;
+
+        var episodes =
+            (await EpisodesAsync(show, settings, cancellationToken))
+                .Where(entry => Whole(entry, "seasonNumber") is not null && Whole(entry, "number") is not null)
+                .Select(entry => new ListedEpisode(
+                    Whole(entry, "seasonNumber")!.Value,
+                    Whole(entry, "number")!.Value,
+                    Whole(entry, "absoluteNumber") is > 0 and var running ? running : null,
+                    Text(entry, "aired"),
+                    Number(entry, "id"),
+                    Text(entry, "name")))
+                .ToList();
+
+        return episodes.Count == 0 ? null : new EpisodeList(Name, false, episodes);
+    }
+
     /// <summary>Every episode of a show (its usual order), in the chosen language when TVDB has it.</summary>
     private async Task<List<JsonElement>> EpisodesAsync(string show, SimplifiarrSettings settings, CancellationToken cancellationToken)
     {

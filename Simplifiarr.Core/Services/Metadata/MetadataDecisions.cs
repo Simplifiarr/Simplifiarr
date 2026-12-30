@@ -98,6 +98,17 @@ public sealed class MetadataDecisions
     public void RecordTyped(MetadataKind kind, string itemId, string name, string field, IReadOnlyList<string> value) =>
         Save(kind, new MetadataItem { Id = itemId, Kind = kind, Name = name, Path = itemId }, field, TypedKey(itemId, field, value), MetadataDecisionKind.Typed, string.Join("; ", value));
 
+    /// <summary>Whether this value of a field was typed in by hand.</summary>
+    public bool IsTyped(MetadataKind kind, string itemId, string field, IReadOnlyList<string> value)
+    {
+        lock (_sync)
+        {
+            var key = TypedKey(itemId, field, value);
+
+            return Load().Any(decision => decision.Kind == kind && decision.What == MetadataDecisionKind.Typed && decision.Key == key);
+        }
+    }
+
     private static string TypedKey(string itemId, string field, IEnumerable<string> value) =>
         Hash($"typed\n{Path.TrimEndingDirectorySeparator(itemId).ToLowerInvariant()}\n{field}\n{Values(value)}");
 

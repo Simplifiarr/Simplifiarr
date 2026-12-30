@@ -204,6 +204,9 @@ public partial class MetadataFixerService : IMetadataFixerService
     /// <summary>Knows tracks by their sound (AcoustID), when a key is set.</summary>
     private readonly MusicListener? _listener;
     private readonly ICalibre _calibre;
+
+    /// <summary>Knows which episode each file is, when Sonarr is set up.</summary>
+    private readonly ISonarrEpisodeLists? _sonarrLists;
     private readonly string _musicTagCache;
     private readonly MusicTagTarget _tagTarget;
     private readonly string _lockedFile;
@@ -229,8 +232,10 @@ public partial class MetadataFixerService : IMetadataFixerService
         IMusicBrainzClient? musicBrainz = null,
         IEnumerable<IMusicAlbumSource>? musicBackups = null,
         ICalibre? calibre = null,
-        MusicListener? listener = null)
+        MusicListener? listener = null,
+        ISonarrEpisodeLists? sonarrLists = null)
     {
+        _sonarrLists = sonarrLists;
         _listener = listener;
         _calibre = calibre ?? new Calibre();
         _torrents = torrents;
@@ -412,6 +417,8 @@ public partial class MetadataFixerService : IMetadataFixerService
             var episodes = items.Where(item => item.Level == MetadataLevel.Episode).ToList();
             var shows = parents.Where(item => item.Level == MetadataLevel.Series).ToDictionary(item => item.Id);
             var contexts = new ConcurrentDictionary<string, Task<SeriesContext>>();
+            var files = episodes.ToLookup(item => item.SeriesId, item => item.Path);
+            var numbering = new NumberingRun(this, settings, cancellationToken);
 
             state.Total = items.Count;
             Changed?.Invoke();
@@ -467,15 +474,29 @@ public partial class MetadataFixerService : IMetadataFixerService
                     return;
                 }
 
+                NumberedEpisode? numbered = null;
+
+                if (shows.TryGetValue(episode.SeriesId, out var show))
+                {
+                    (episode, numbered) = await NumberAsync(episode, show, numbering, () => ContextOf(show), () => Task.FromResult<IReadOnlyList<string>>([.. files[show.Id]]));
+                }
+
+                if (numbered?.IsSeveral == true)
+                {
+                    Complete();
+
+                    return;
+                }
+
                 // A film kept among the episodes: offered a move to Movies instead.
-                if (await FilmReviewAsync(episode, settings, token) is { } film)
+                if (numbered?.Episode is null && await FilmReviewAsync(episode, settings, token) is { } film)
                 {
                     reviews.Add(film);
 
                     return;
                 }
 
-                if (MetadataPlanner.Needed(episode, rules, MetadataFields.Episode).Count == 0)
+                if (!IsWanted(episode, numbered, rules))
                 {
                     Complete();
 
@@ -484,19 +505,19 @@ public partial class MetadataFixerService : IMetadataFixerService
 
                 // An episode of a show that isn't found (or isn't listed) is left
                 // out: the show's own card says it wasn't found.
-                if (!shows.TryGetValue(episode.SeriesId, out var show))
+                if (show is null)
                 {
                     return;
                 }
 
-                var context = await contexts.GetOrAdd(show.Id, _ => ContextAsync(show, rules, sources, settings, ChosenFor(kind, show.Path) ?? FolderIds.Disagreeing(show), token));
+                var context = await ContextOf(show);
 
                 if (context.Match == MetadataMatch.None)
                 {
                     return;
                 }
 
-                if (await EpisodeReviewAsync(episode, context, rules, sources, settings, token) is { } review)
+                if (await EpisodeReviewAsync(episode, numbered, context, rules, sources, settings, token) is { } review)
                 {
                     reviews.Add(review);
                 }
@@ -504,6 +525,9 @@ public partial class MetadataFixerService : IMetadataFixerService
                 {
                     Complete();
                 }
+
+                Task<SeriesContext> ContextOf(MetadataItem of) =>
+                    contexts.GetOrAdd(of.Id, _ => ContextAsync(of, rules, sources, settings, ChosenFor(kind, of.Path) ?? FolderIds.Disagreeing(of), token));
             });
 
             state.Reviews = Screened(
@@ -595,6 +619,7 @@ public partial class MetadataFixerService : IMetadataFixerService
     /// <summary>What would change on one episode; null when nothing would. Never surer than its show.</summary>
     private static async Task<MetadataReview?> EpisodeReviewAsync(
         MetadataItem episode,
+        NumberedEpisode? numbered,
         SeriesContext context,
         MetadataKindRules rules,
         IReadOnlyList<IMetadataSource> sources,
@@ -605,6 +630,11 @@ public partial class MetadataFixerService : IMetadataFixerService
 
         var (review, _) = await ReviewAsync(episode, rules, MetadataFields.Episode, sources, settings, null, cancellationToken);
 
+        if (numbered?.Episode is not null)
+        {
+            review = Numbered(review, numbered, rules);
+        }
+
         // Specials are often missing from the sources: not worth listing.
         if (review.Changes.Count == 0 && review.Problem is null && (review.Match != MetadataMatch.None || episode.Season == 0))
         {
@@ -613,11 +643,22 @@ public partial class MetadataFixerService : IMetadataFixerService
 
         if (review.Problem is not null)
         {
-            return review;
+            // Never surer than its show, whatever else needs a look.
+            return context.Match == MetadataMatch.Unsure && review.Match != MetadataMatch.None ? With(review, MetadataMatch.Unsure, $"Its show's match is a guess. {review.Problem}") : review;
         }
 
         if (review.Match == MetadataMatch.None)
         {
+            if (episode.EpisodeCode.Length == 0)
+            {
+                return With(
+                    review,
+                    MetadataMatch.None,
+                    numbered is { Why.Length: > 0 }
+                        ? $"{numbered.Why} Type its season and episode in with Edit..."
+                        : "Jellyfin has no season and episode for it, and its file name doesn't say which it is. Type them in with Edit...");
+            }
+
             var names = string.Join(" or ", sources.Where(source => source.IsMatcher).Select(source => source.Name));
 
             return With(
@@ -637,12 +678,20 @@ public partial class MetadataFixerService : IMetadataFixerService
             doubts.Add("Its show's match is a guess.");
         }
 
-        if (!MetadataPlanner.FileNameHasEpisode(episode))
+        if (numbered is { Episode: null, Why.Length: > 0 })
+        {
+            doubts.Add(numbered.Why);
+        }
+        else if (numbered is null && !MetadataPlanner.FileNameHasEpisode(episode))
         {
             doubts.Add($"Its file name doesn't say it's {episode.EpisodeCode}, so check Jellyfin numbered it right (a film kept in the show's folder gets numbered this way).");
         }
 
-        if (review.Found.FirstOrDefault(found => found.Source == review.MatchSource) is { } matched &&
+        // Once it's worked out which episode it is (or it was found by the day
+        // it aired, having no number), what it has now proves nothing.
+        if (numbered?.Episode is null &&
+            episode.EpisodeCode.Length > 0 &&
+            review.Found.FirstOrDefault(found => found.Source == review.MatchSource) is { } matched &&
             MetadataPlanner.EpisodeDoubt(episode, matched) is { } doubt)
         {
             doubts.Add(doubt);
@@ -1026,8 +1075,13 @@ public partial class MetadataFixerService : IMetadataFixerService
             var show = await ItemAsync(item.SeriesId, kind) ?? throw new InvalidOperationException("Jellyfin doesn't have this episode's show any more.");
             var context = await ContextAsync(show, rules, sources, settings, ChosenFor(kind, show.Path) ?? FolderIds.Disagreeing(show), CancellationToken.None);
 
+            (item, var numbered) = await NumberAsync(item, show, new NumberingRun(this, settings, CancellationToken.None), () => Task.FromResult(context), async () => [.. (await EpisodesToEditAsync(show.Id)).Select(other => other.Path)]);
+
             item.SeriesIds = context.Ids;
-            review = (await ReviewAsync(item, rules, MetadataFields.Episode, sources, settings, null, CancellationToken.None)).Review;
+
+            review =
+                (numbered?.Episode is null ? null : await EpisodeReviewAsync(item, numbered, context, rules, sources, settings, CancellationToken.None))
+                ?? (await ReviewAsync(item, rules, MetadataFields.Episode, sources, settings, null, CancellationToken.None)).Review;
         }
         else
         {
@@ -1046,10 +1100,12 @@ public partial class MetadataFixerService : IMetadataFixerService
             {
                 var context = new SeriesContext(ids, review.Match);
                 var locked = Locked(kind);
+                var numbering = new NumberingRun(this, settings, CancellationToken.None);
+                var all = (await _jellyfin.GetMetadataItemsAsync("Episode", item.Id)).Select(element => JellyfinMetadataMap.FromJellyfin(element, kind)).ToList();
 
-                foreach (var element in await _jellyfin.GetMetadataItemsAsync("Episode", item.Id))
+                foreach (var listed in all)
                 {
-                    var episode = JellyfinMetadataMap.FromJellyfin(element, kind);
+                    var episode = listed;
 
                     if (episode.Id.Length == 0 ||
                         episode.Path.Length == 0 ||
@@ -1059,19 +1115,26 @@ public partial class MetadataFixerService : IMetadataFixerService
                         continue;
                     }
 
-                    if (await FilmReviewAsync(episode, settings, CancellationToken.None) is { } film)
+                    (episode, var numbered) = await NumberAsync(episode, item, numbering, () => Task.FromResult(context), () => Task.FromResult<IReadOnlyList<string>>([.. all.Select(other => other.Path)]));
+
+                    if (numbered?.IsSeveral == true)
+                    {
+                        continue;
+                    }
+
+                    if (numbered?.Episode is null && await FilmReviewAsync(episode, settings, CancellationToken.None) is { } film)
                     {
                         episodes.Add(film);
 
                         continue;
                     }
 
-                    if (MetadataPlanner.Needed(episode, rules, MetadataFields.Episode).Count == 0)
+                    if (!IsWanted(episode, numbered, rules))
                     {
                         continue;
                     }
 
-                    if (await EpisodeReviewAsync(episode, context, rules, sources, settings, CancellationToken.None) is { } found)
+                    if (await EpisodeReviewAsync(episode, numbered, context, rules, sources, settings, CancellationToken.None) is { } found)
                     {
                         episodes.Add(found);
                     }
@@ -1167,9 +1230,16 @@ public partial class MetadataFixerService : IMetadataFixerService
         // the ids it has, which may be another title's: the site it's from
         // is asked first, and the others only by the ids that one gives.
         var byId = item.Kind is MetadataKind.Tv or MetadataKind.Movies && item.Level != MetadataLevel.Episode && chosenId?.Contains(MetadataFields.IdSeparator) == true;
-        var needed = MetadataPlanner.Needed(item, rules, fields, chosen: byId).Select(field => field.Key).ToHashSet();
+        // An episode whose details are another's has every field looked up anew, by none of the ids it has.
+        var replace = item.Known?.Replace == true;
+        var needed = MetadataPlanner.Needed(item, rules, fields, chosen: byId || replace).Select(field => field.Key).ToHashSet();
         var found = new List<MetadataFound>();
-        var ids = byId ? [chosenId!] : item.Get(MetadataFields.Ids).ToList();
+        var ids = byId ? [chosenId!] : replace ? [] : item.Get(MetadataFields.Ids).ToList();
+
+        if (item.Known is { TvdbId.Length: > 0 } known && MetadataIds.Get(ids, "tvdb").Length == 0)
+        {
+            ids.Add(MetadataIds.Make("tvdb", known.TvdbId));
+        }
 
         // Its own ids, found locally, fill in any it hasn't, so it's looked
         // up by id rather than by name: a folder's "[tvdbid-81189]", the
@@ -1245,7 +1315,7 @@ public partial class MetadataFixerService : IMetadataFixerService
                 if (result.Match != MetadataMatch.None)
                 {
                     matched = true;
-                    result.Chosen = byId;
+                    result.Chosen = byId || replace;
 
                     // Later sources look the title up by the ids found so far.
                     ids.AddRange(result.Values.GetValueOrDefault(MetadataFields.Ids) ?? []);

@@ -13,8 +13,8 @@ namespace Simplifiarr.Core.Services.Metadata;
 /// 2.5 seconds, keeps every answer on disk for a week, downloads the title
 /// list at most once a day, and stops for an hour if AniDB complains. A
 /// show is only looked up when it already has an AniDB id or its name
-/// matches exactly one anime; an episode only in season 1, which is how
-/// AniDB numbers a series.
+/// matches exactly one anime; an episode by its number in season 1, or its
+/// running number, which is how AniDB numbers a series.
 /// </summary>
 public partial class AniDbSource : IMetadataSource
 {
@@ -127,8 +127,9 @@ public partial class AniDbSource : IMetadataSource
 
     private async Task<MetadataFound?> EpisodeAsync(MetadataItem item, SimplifiarrSettings settings, CancellationToken cancellationToken)
     {
-        if (item.Season != 1 ||
-            item.Episode is not { } number ||
+        // AniDB counts a long show through, so a later season's episode is
+        // found by its running number, provided the day it aired agrees.
+        if ((item.Season == 1 ? item.Episode : item.Known?.Absolute) is not { } number ||
             MetadataIds.Get(item.SeriesIds, "anidb") is not { Length: > 0 } aid ||
             await AnimeAsync(aid, settings, cancellationToken) is not { } anime)
         {
@@ -144,6 +145,17 @@ public partial class AniDbSource : IMetadataSource
                     found == number);
 
         if (episode is null)
+        {
+            return null;
+        }
+
+        var agrees =
+            DateOnly.TryParse(item.Known?.Aired, CultureInfo.InvariantCulture, out var here) &&
+            DateOnly.TryParse((string?)episode.Element("airdate"), CultureInfo.InvariantCulture, out var there)
+                ? Math.Abs(here.DayNumber - there.DayNumber) <= 3
+                : item.Season == 1;
+
+        if (!agrees)
         {
             return null;
         }

@@ -58,18 +58,22 @@ public static class TvNfoWriter
     public static string WriteSeries(string? existing, IEnumerable<MetadataChange> changes) =>
         MovieNfoWriter.Write(existing, changes, SeriesRoot, "tvdb");
 
-    /// <summary>A new episode .nfo also says which season and episode it is.</summary>
+    /// <summary>
+    /// A new episode .nfo also says which season and episode it is: the ones
+    /// the server has. Another number is only written as a change of its own.
+    /// </summary>
     public static string WriteEpisode(string? existing, IEnumerable<MetadataChange> changes, MetadataItem episode) =>
         MovieNfoWriter.Write(
             existing,
             changes,
             EpisodeRoot,
             "tvdb",
-            episode.Season is { } season && episode.Episode is { } number
+            (EpisodeNumbers.Parse(episode.Get(MetadataFields.Number).FirstOrDefault())
+             ?? (episode.Known is null && episode.Season is { } season && episode.Episode is { } number ? (season, number) : null)) is var (inSeason, numbered)
                 ?
                 [
-                    new XElement("season", season.ToString(CultureInfo.InvariantCulture)),
-                    new XElement("episode", number.ToString(CultureInfo.InvariantCulture))
+                    new XElement("season", inSeason.ToString(CultureInfo.InvariantCulture)),
+                    new XElement("episode", numbered.ToString(CultureInfo.InvariantCulture))
                 ]
                 : null);
 }
