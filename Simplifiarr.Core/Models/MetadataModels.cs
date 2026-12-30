@@ -322,6 +322,9 @@ public sealed class MetadataItem
     public string EpisodeCode =>
         Season is { } season && Episode is { } episode ? $"S{season:00}E{episode:00}" : string.Empty;
 
+    /// <summary>"S01E03", or "S01E01-E02" for a file with several.</summary>
+    public string EpisodeCodes => IsMultiEpisode ? $"{EpisodeCode}-E{EpisodeEnd:00}" : EpisodeCode;
+
     /// <summary>Field key -> its value(s) now. Missing or empty: blank.</summary>
     public Dictionary<string, List<string>> Current { get; init; } = [];
 

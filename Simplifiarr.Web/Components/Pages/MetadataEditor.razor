@@ -72,9 +72,9 @@ else
                         <strong>@item.Name</strong>
                         @if (item.Year is { } year)
                         {
-                            <span class="cell-note ms-1">(@year)</span>
+                            <span class="@(_open?.Id == item.Id ? "small" : "cell-note") ms-1">(@year)</span>
                         }
-                        <span class="cell-note d-block text-truncate">@item.Path</span>
+                        <span class="@(_open?.Id == item.Id ? "small" : "cell-note") d-block text-break">@item.Path</span>
                     </button>
                 }
             </div>
@@ -90,7 +90,7 @@ else
 {
     <section class="section">
         <h2 class="section-title">@_open.Name @(_open.Year is { } openYear ? $"({openYear})" : null)</h2>
-        <p class="cell-note text-truncate" title="@_open.Path">@_open.Path</p>
+        <p class="cell-note text-break">@_open.Path</p>
 
         <MetadataEditForm Kind="_kind" ItemId="@_open.Id" OnSaved="Saved" OnClose="() => _open = null" />
 
@@ -131,8 +131,9 @@ else
                     {
                         <div class="list-group-item" @key="episode.Id">
                             <button type="button" class="btn btn-link btn-sm p-0 text-start" aria-expanded="@(_episode == episode.Id)" @onclick="() => _episode = _episode == episode.Id ? null : episode.Id">
-                                <strong>@episode.EpisodeCode</strong> @episode.Name
+                                <strong>@episode.EpisodeCodes</strong> @episode.Name
                             </button>
+                            <div class="cell-note text-break" title="@episode.Path">@Path.GetFileName(episode.Path)</div>
                             @if (_episode == episode.Id)
                             {
                                 <div class="mt-2">

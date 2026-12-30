@@ -485,6 +485,7 @@ public class EpisodeNumberFixerTests : TempFolderTest
         };
 
         Assert.IsNull(EpisodeNumbers.SeveralWithOthersDetails(item, list));
+        Assert.AreEqual("S01E01-E02", item.EpisodeCodes);
     }
 
     [TestMethod]

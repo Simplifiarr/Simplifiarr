@@ -1410,13 +1410,13 @@ else if (_settings is not null)
                 <span class="min-w-0">
                     @if (episode)
                     {
-                        <span class="group-card-title">@item.EpisodeCode @item.Name</span>
-                        <span class="cell-note d-block text-truncate" title="@item.Path">@Path.GetFileName(item.Path)</span>
+                        <span class="group-card-title">@item.EpisodeCodes @item.Name</span>
+                        <span class="cell-note d-block text-break" title="@item.Path">@Path.GetFileName(item.Path)</span>
                     }
                     else
                     {
                         <span class="group-card-title">@item.Name @(item.Year is { } year ? $"({year})" : null)</span>
-                        <span class="cell-note d-block text-truncate" title="@item.Path">@item.Path</span>
+                        <span class="cell-note d-block text-break">@item.Path</span>
                     }
                 </span>
             </label>

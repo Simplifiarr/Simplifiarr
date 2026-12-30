@@ -107,7 +107,7 @@
                         {
                             <SuggestionChips Items="@(TrackSuggestions(row, MusicFields.Title, row.Tags.Title))" OnPick="@((string value) => row.Tags.Title = value)" Disabled="_saving" />
                         }
-                        <div class="cell-note text-truncate @(locked ? "status-warn" : null)">@(row.CantWrite ?? System.IO.Path.GetFileName(row.Path))</div>
+                        <div class="cell-note text-break @(locked ? "status-warn" : null)">@(row.CantWrite ?? System.IO.Path.GetFileName(row.Path))</div>
                     </div>
                     <div class="col-12 col-md-4">
                         <label class="form-label cell-note mb-1 visually-hidden" for="@($"{id}-artist")">Artist</label>
