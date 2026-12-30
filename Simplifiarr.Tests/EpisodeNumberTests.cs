@@ -417,6 +417,77 @@ public class EpisodeNumberFixerTests : TempFolderTest
     }
 
     [TestMethod]
+    [DataRow(true, "The first ship. / The second ship.")]
+    [DataRow(false, "Both ships.", DisplayName = "TMDB has the two parts as one")]
+    public async Task A_double_with_the_next_episodes_details_gets_its_own(bool tvdb, string plot)
+    {
+        var list = new EpisodeList("Sonarr", false,
+            [new(1, 1, null, "2016-02-23", "8801", "Two Ships (1)"), new(1, 2, null, "2016-02-23", "8802", "Two Ships (2)"), new(1, 3, null, "2016-03-01", "8803", "Low Tide")]);
+
+        _web.Tvdb["/series/7001/episodes/default/eng?page=0"] =
+            """
+            {"data":{"episodes":[
+              {"id":8801,"seasonNumber":1,"number":1,"name":"Two Ships (1)","overview":"The first ship.","aired":"2016-02-23"},
+              {"id":8802,"seasonNumber":1,"number":2,"name":"Two Ships (2)","overview":"The second ship.","aired":"2016-02-23"},
+              {"id":8803,"seasonNumber":1,"number":3,"name":"Low Tide","overview":"The water goes out.","aired":"2016-03-01"}
+            ]},"links":{"next":null}}
+            """;
+        _web.Tmdb["tv/500?language=en-US"] = """{"seasons":[{"season_number":1,"air_date":"2016-02-23"}]}""";
+        _web.Tmdb["tv/500/season/1?language=en-US"] =
+            """
+            {"episodes":[
+              {"id":9001,"season_number":1,"episode_number":1,"name":"Two Ships","overview":"Both ships.","air_date":"2016-02-23"},
+              {"id":9002,"season_number":1,"episode_number":2,"name":"Low Tide","overview":"The water goes out.","air_date":"2016-03-01"}
+            ]}
+            """;
+        _web.Tmdb["tv/500?append_to_response=credits,content_ratings,external_ids&language=en-US"] = TvTestData.TmdbShow;
+        _web.Items["s1"]["Genres"] = new JsonArray("Drama");
+
+        var path = Episode("w1", "Harbour Lights - S01E01-E02 - Two Ships - DVD.mkv", "Two Ships / Low Tide", 1, 1);
+        _web.Items["w1"]["IndexNumberEnd"] = 2;
+        _web.Items["w1"]["Overview"] = "Both ships. / The water goes out.";
+
+        var fixer = Fixer(new Lists(list), tvdb);
+        var review = await CheckAsync(fixer, "w1");
+
+        Assert.AreEqual(MetadataMatch.Unsure, review.Match);
+        StringAssert.Contains(review.Problem, "\"Low Tide\" is S01E03");
+        Assert.IsNull(New(review, MetadataFields.Number));
+        Assert.AreEqual("Two Ships", New(review, MetadataFields.Title));
+        Assert.AreEqual(plot, New(review, MetadataFields.Plot));
+
+        var result = await fixer.ApplyAsync(MetadataKind.Tv, [new MetadataApply(review, [MetadataFields.Title, MetadataFields.Plot])]);
+
+        Assert.AreEqual(1, result.Fixed, string.Join(" ", result.Problems));
+
+        var nfo = XDocument.Load(Path.ChangeExtension(path, ".nfo")).Root!;
+        Assert.AreEqual("1", nfo.Elements("episode").Single().Value);
+        Assert.AreEqual("2", nfo.Elements("episodenumberend").Single().Value);
+        Assert.AreEqual("Two Ships", _web.Items["w1"]["Name"]!.GetValue<string>());
+
+        await fixer.ScanAsync(MetadataKind.Tv);
+        Assert.IsFalse(fixer.State(MetadataKind.Tv).Reviews.Any(entry => entry.Item.Id == "w1"), "Put right, it isn't offered again.");
+    }
+
+    [TestMethod]
+    [DataRow("Harbour Lights - S01E01-E02 - Two Ships.mkv", "Two Ships", DisplayName = "Its own title")]
+    [DataRow("Harbour Lights - S01E01-E02 - Two Ships.mkv", "Two Ships (1) / Two Ships (2)", DisplayName = "Both parts")]
+    [DataRow("Harbour Lights - S01E01-E02 - Two Ships.mkv", "A Title of Your Own", DisplayName = "In no list")]
+    [DataRow("Harbour Lights - S01E01-E02.mkv", "Two Ships / Low Tide", DisplayName = "Nothing tells")]
+    public void A_double_is_left_alone_unless_it_surely_has_anothers_title(string file, string title)
+    {
+        var list = new EpisodeList("Sonarr", false,
+            [new(1, 1, null, "", "8801", "Two Ships (1)"), new(1, 2, null, "", "8802", "Two Ships (2)"), new(1, 3, null, "", "8803", "Low Tide")]);
+        var item = new MetadataItem
+        {
+            Id = "w1", Kind = MetadataKind.Tv, Level = MetadataLevel.Episode, Name = title, Path = file, SeriesName = "Harbour Lights",
+            Season = 1, Episode = 1, EpisodeEnd = 2, Current = new() { [MetadataFields.Title] = [title] }
+        };
+
+        Assert.IsNull(EpisodeNumbers.SeveralWithOthersDetails(item, list));
+    }
+
+    [TestMethod]
     public async Task A_number_typed_in_by_hand_stands()
     {
         Episode("t1", "Harbour Lights 003.mkv", "High Water");

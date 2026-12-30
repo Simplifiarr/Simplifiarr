@@ -282,7 +282,8 @@ public sealed class MetadataItem
     public string DisplayOrder { get; init; } = string.Empty;
 
     /// <summary>The same episode with the season and number it really has.</summary>
-    public MetadataItem As(int season, int episode, ListedNumber known) =>
+    /// <param name="end">The last episode in the file, when it holds several.</param>
+    public MetadataItem As(int season, int episode, ListedNumber known, int? end = null) =>
         new()
         {
             Id = Id,
@@ -295,6 +296,7 @@ public sealed class MetadataItem
             SeriesName = SeriesName,
             Season = season,
             Episode = episode,
+            EpisodeEnd = end,
             Known = known,
             SeriesIds = SeriesIds,
             Current = Current,

@@ -73,7 +73,9 @@ public static class TvNfoWriter
                 ?
                 [
                     new XElement("season", inSeason.ToString(CultureInfo.InvariantCulture)),
-                    new XElement("episode", numbered.ToString(CultureInfo.InvariantCulture))
+                    new XElement("episode", numbered.ToString(CultureInfo.InvariantCulture)),
+                    // Without it Jellyfin would take a file with several for the first one alone.
+                    .. episode.IsMultiEpisode ? [new XElement("episodenumberend", episode.EpisodeEnd!.Value.ToString(CultureInfo.InvariantCulture))] : Array.Empty<XElement>()
                 ]
                 : null);
 }

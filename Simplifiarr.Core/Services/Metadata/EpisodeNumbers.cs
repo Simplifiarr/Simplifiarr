@@ -24,6 +24,9 @@ public sealed record NumberedEpisode
     /// <summary>Null when it couldn't be told, with <see cref="Why"/>.</summary>
     public ListedEpisode? Episode { get; init; }
 
+    /// <summary>Every episode in a file that holds several, <see cref="Episode"/> first, when it's known which they are.</summary>
+    public IReadOnlyList<ListedEpisode> All { get; init; } = [];
+
     /// <summary>The file holds several episodes, so no single one's details fit it.</summary>
     public bool IsSeveral { get; init; }
 
@@ -263,6 +266,62 @@ public static partial class EpisodeNumbers
         static string Normal(ListedEpisode episode) => TmdbMovieSource.Normal(episode.Title).Replace(" ", string.Empty);
 
         bool Has(ListedEpisode episode) => Normal(episode) is { Length: >= 5 } title && name.Contains(title, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The same for a file with several episodes: all of them, when its title
+    /// ("One / Other", as Jellyfin joins them) has one that isn't in the file.
+    /// </summary>
+    public static NumberedEpisode? SeveralWithOthersDetails(MetadataItem item, EpisodeList list)
+    {
+        if (CodeIn(item.Path, item.SeriesName) is not { } code || (code.Season, code.First, code.Last) != (item.Season, item.Episode, item.EpisodeEnd))
+        {
+            return null;
+        }
+
+        var season = list.Episodes.Where(episode => episode.Season == code.Season).OrderBy(episode => episode.Number).ToList();
+        var own = season.Where(episode => episode.Number >= code.First && episode.Number <= code.Last).ToList();
+
+        if (own.Count != code.Last - code.First + 1)
+        {
+            return null;
+        }
+
+        var titles = (item.Get(MetadataFields.Title).FirstOrDefault() ?? string.Empty).Split(" / ").Select(Normal).Where(title => title.Length >= 3).ToList();
+
+        if (season.Except(own).FirstOrDefault(episode => !own.Any(mine => IsSame(mine, Normal(episode.Title))) && titles.Any(title => IsSame(episode, title))) is not { } other)
+        {
+            return null;
+        }
+
+        // The file has to say it too, as for a single one.
+        var name = Normal(WithoutShow(NameOf(item.Path), item.SeriesName));
+        var held = list.Files.TryGetValue(PathKey(item.Path), out var holds) && holds.SequenceEqual(own);
+
+        return own.Any(Has) || held && !Has(other)
+            ? new NumberedEpisode
+            {
+                Episode = own[0],
+                All = own,
+                Source = list.Source,
+                Why = $"{list.Source} has {own[0].Code} to {own[^1].Code} as \"{TitleOf(own.Select(episode => episode.Title))}\", and \"{other.Title}\" is {other.Code} there. The site Jellyfin asked counts this season's episodes differently"
+            }
+            : null;
+
+        static string Normal(string title) => TmdbMovieSource.Normal(title).Replace(" ", string.Empty);
+
+        static bool IsSame(ListedEpisode episode, string title) => title == Normal(episode.Title) || title == Normal(DoubleEpisodePlanner.WithoutPart(episode.Title));
+
+        bool Has(ListedEpisode episode) => Normal(DoubleEpisodePlanner.WithoutPart(episode.Title)) is { Length: >= 5 } title && name.Contains(title, StringComparison.Ordinal);
+    }
+
+    /// <summary>One title for several episodes: "The Lighthouse" for its two parts, else "One / Other".</summary>
+    public static string TitleOf(IEnumerable<string> titles)
+    {
+        var all = titles.Where(title => title.Length > 0).ToList();
+        var names = all.Select(DoubleEpisodePlanner.WithoutPart).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+        return names.Count == 1 ? names[0] : string.Join(" / ", all.Distinct(StringComparer.OrdinalIgnoreCase));
     }
 
     private static NumberedEpisode? ByRunningNumber(MetadataItem item, IReadOnlyList<ListedEpisode> episodes, int number, IReadOnlyList<string> beside, bool anime)

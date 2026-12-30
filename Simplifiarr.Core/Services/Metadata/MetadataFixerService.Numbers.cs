@@ -103,6 +103,17 @@ public partial class MetadataFixerService
         }
 
         var inSonarr = await run.InSonarrAsync(show);
+
+        // Several episodes in one file are Sonarr's to number; only another episode's details are put right.
+        if (episode.IsMultiEpisode)
+        {
+            return inSonarr is not null &&
+                   await run.ListAsync(show, inSonarr, []) is { } sonarrs &&
+                   EpisodeNumbers.SeveralWithOthersDetails(episode, sonarrs) is { Episode: { } first } several
+                ? (episode.As(first.Season, first.Number, new ListedNumber(first.TvdbId, first.Aired, first.Absolute, true), episode.EpisodeEnd), several)
+                : (episode, null);
+        }
+
         var anime = inSonarr?.IsAnime == true || AniDbSource.IsAnime(show);
 
         if (!EpisodeNumbers.NeedsLook(episode, anime))
@@ -158,6 +169,74 @@ public partial class MetadataFixerService
         (episode.Known?.Replace == true ||
          numbered is not null && NumberChange(episode, numbered, rules) is not null ||
          MetadataPlanner.Needed(episode, rules, MetadataFields.Episode).Count > 0);
+
+    /// <summary>
+    /// The review of a file with several episodes, looked up as the first of
+    /// them, with one title and description for them all.
+    /// </summary>
+    private static async Task<MetadataReview> SeveralAsync(
+        MetadataReview review,
+        NumberedEpisode numbered,
+        MetadataKindRules rules,
+        IReadOnlyList<IMetadataSource> sources,
+        SimplifiarrSettings settings,
+        CancellationToken cancellationToken)
+    {
+        if (review.Problem is not null)
+        {
+            return review;
+        }
+
+        var item = review.Item;
+        var reviews = new List<MetadataReview> { review };
+
+        foreach (var episode in numbered.All.Skip(1))
+        {
+            var part = item.As(episode.Season, episode.Number, new ListedNumber(episode.TvdbId, episode.Aired, episode.Absolute, true));
+            part.SeriesIds = item.SeriesIds;
+            reviews.Add((await ReviewAsync(part, rules, MetadataFields.Episode, sources, settings, null, cancellationToken)).Review);
+        }
+
+        // A site that has the parts as one gives the same for each. Without
+        // an air date its number alone can be the next episode's: not used.
+        var usable = reviews.Where((other, index) => index == 0 || other.MatchSource == TvdbSource.SourceName || numbered.All[index].Aired.Length > 0).ToList();
+        var titles = usable.Select(other => Value(other, MetadataFields.Title)).Where(title => title.Length > 0).ToList();
+        var plots = usable.Select(other => Value(other, MetadataFields.Plot)).Where(plot => plot.Length > 0).Distinct().ToList();
+        var changes = review.Changes.ToList();
+
+        Set(MetadataFields.Title, EpisodeNumbers.TitleOf(titles.Count > 0 ? titles : numbered.All.Select(episode => episode.Title)));
+        Set(MetadataFields.Plot, string.Join(" / ", plots));
+
+        return new MetadataReview
+        {
+            Item = item,
+            Match = review.Match,
+            FoundAs = review.FoundAs,
+            Link = review.Link,
+            MatchSource = review.MatchSource,
+            Changes = changes,
+            Found = review.Found
+        };
+
+        static string Value(MetadataReview from, string field) =>
+            from.Found.FirstOrDefault(found => found.Match != MetadataMatch.None && !MetadataPlanner.IsBlank(found.Values.GetValueOrDefault(field)))?.Values[field][0] ?? string.Empty;
+
+        void Set(string key, string value)
+        {
+            var at = changes.FindIndex(change => change.Field == key);
+            var source = at >= 0 ? changes[at].Source : review.MatchSource.Length > 0 ? review.MatchSource : numbered.Source;
+
+            if (at >= 0)
+            {
+                changes.RemoveAt(at);
+            }
+
+            if (value.Length > 0 && rules.IsOn(key) && !item.LockedInServer && !item.LockedFields.Contains(key) && item.Get(key).FirstOrDefault() != value)
+            {
+                changes.Insert(at >= 0 ? at : 0, new MetadataChange(key, item.Get(key), [value], source));
+            }
+        }
+    }
 
     /// <summary>A review of an episode whose number was worked out: the number with it, and what needs a look.</summary>
     private static MetadataReview Numbered(MetadataReview review, NumberedEpisode numbered, MetadataKindRules rules)

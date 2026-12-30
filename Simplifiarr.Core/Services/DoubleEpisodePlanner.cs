@@ -309,6 +309,10 @@ public static partial class DoubleEpisodePlanner
             : null;
     }
 
+    /// <summary>"The Lighthouse (1)" and "The Lighthouse, Part 2" as "The Lighthouse"; any other title as it is.</summary>
+    internal static string WithoutPart(string title) =>
+        Part().Match(title) is { Success: true, Index: > 0 } match ? title[..match.Index] : title;
+
     private static string Named(params SonarrMatchEpisode[] episodes) =>
         $"{Label(episodes)} - {string.Join(" + ", episodes.Select(episode => episode.Title))}";
 

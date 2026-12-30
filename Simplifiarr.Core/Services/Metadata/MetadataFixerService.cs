@@ -465,15 +465,6 @@ public partial class MetadataFixerService : IMetadataFixerService
 
             await EachAsync(state, episodes, cancellationToken, async (episode, token) =>
             {
-                // One file with several episodes has one set of details for
-                // all of them; Sonarr keeps those, so it's left alone.
-                if (episode.IsMultiEpisode)
-                {
-                    Complete();
-
-                    return;
-                }
-
                 NumberedEpisode? numbered = null;
 
                 if (shows.TryGetValue(episode.SeriesId, out var show))
@@ -481,7 +472,9 @@ public partial class MetadataFixerService : IMetadataFixerService
                     (episode, numbered) = await NumberAsync(episode, show, numbering, () => ContextOf(show), () => Task.FromResult<IReadOnlyList<string>>([.. files[show.Id]]));
                 }
 
-                if (numbered?.IsSeveral == true)
+                // One file with several episodes has one set of details for
+                // all of them, so it's left alone unless they're another's.
+                if (numbered?.IsSeveral == true || episode.IsMultiEpisode && numbered is null)
                 {
                     Complete();
 
@@ -629,6 +622,11 @@ public partial class MetadataFixerService : IMetadataFixerService
         episode.SeriesIds = context.Ids;
 
         var (review, _) = await ReviewAsync(episode, rules, MetadataFields.Episode, sources, settings, null, cancellationToken);
+
+        if (numbered?.All.Count > 1)
+        {
+            review = await SeveralAsync(review, numbered, rules, sources, settings, cancellationToken);
+        }
 
         if (numbered?.Episode is not null)
         {
@@ -1109,7 +1107,6 @@ public partial class MetadataFixerService : IMetadataFixerService
 
                     if (episode.Id.Length == 0 ||
                         episode.Path.Length == 0 ||
-                        episode.IsMultiEpisode ||
                         IsLocked(episode.Path, locked))
                     {
                         continue;
@@ -1117,7 +1114,7 @@ public partial class MetadataFixerService : IMetadataFixerService
 
                     (episode, var numbered) = await NumberAsync(episode, item, numbering, () => Task.FromResult(context), () => Task.FromResult<IReadOnlyList<string>>([.. all.Select(other => other.Path)]));
 
-                    if (numbered?.IsSeveral == true)
+                    if (numbered?.IsSeveral == true || episode.IsMultiEpisode && numbered is null)
                     {
                         continue;
                     }
