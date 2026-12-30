@@ -210,8 +210,8 @@ else
                 <p class="cell-note mt-0">
                     Makes a drive entry with every folder filled in the usual way: downloads in Torrents (with
                     SeedOnly, Audiobooks, Music and Comics inside it), and Movies, TV, Books, Audiobooks, Music, Comics
-                    and your custom libraries at the top of the drive. Change any of them, then use Create folder on each
-                    one that isn't there yet. Nothing is saved until you press Save.
+                    and your custom libraries at the top of the drive. Change any of them, then create the ones that
+                    aren't there yet, one by one or all at once. Nothing is saved until you press Save.
                 </p>
 
                 @if (free.Count == 0)
@@ -326,6 +326,23 @@ else
                             </div>
                         </section>
 
+                        @if (DriveSetup.MissingFolders(profile) is { Count: > 1 } missingFolders)
+                        {
+                            <section class="drive-section">
+                                <button type="button"
+                                        class="btn btn-primary btn-sm"
+                                        @onclick="() => CreateMissingFolders(profile)">
+                                    Create all @missingFolders.Count missing folders
+                                </button>
+                                <span class="cell-note ms-2">Downloads and libraries: every folder below that says "Folder not found".</span>
+                            </section>
+                        }
+
+                        @if (_createFailed.TryGetValue(profile, out var createFailed))
+                        {
+                            <div class="alert alert-warning mt-3 mb-0">@createFailed</div>
+                        }
+
                         @* 2. Where downloads arrive *@
                         <section class="drive-section">
                             <h3>Downloads</h3>
@@ -351,7 +368,8 @@ else
                             <h3>Media folders</h3>
                             <p class="cell-note">
                                 Each kind's library, and the downloads folder it's found in. Movies, TV and books are found in the
-                                main downloads folder, so their own is optional. Audiobooks, music and comics need their own:
+                                main downloads folder, so their own is optional; once one has its own, it's
+                                only found there. Audiobooks, music and comics need their own:
                                 a song and an audiobook are the same kind of file.
                             </p>
 
@@ -359,17 +377,17 @@ else
                                 <div class="drive-media-row">
                                     <div class="drive-media-name"><i class="bi bi-film" aria-hidden="true"></i> Movies</div>
                                     <PathInput Label="Library" Placeholder="D:\Movies" EmptyText="No movie library here" @bind-Value="profile.MovieLibraryPath" />
-                                    <PathInput Label="Downloads" Placeholder="Main downloads folder" EmptyText="The main downloads folder" @bind-Value="profile.MovieDownloadPath" />
+                                    <PathInput Label="Downloads" Placeholder="Main downloads folder" EmptyText="The main downloads folder" Suggestion="@DriveSetup.OwnDownloads(profile, "Movies")" @bind-Value="profile.MovieDownloadPath" />
                                 </div>
                                 <div class="drive-media-row">
                                     <div class="drive-media-name"><i class="bi bi-tv" aria-hidden="true"></i> TV</div>
                                     <PathInput Label="Library" Placeholder="D:\TV" EmptyText="No TV library here" @bind-Value="profile.TvLibraryPath" />
-                                    <PathInput Label="Downloads" Placeholder="Main downloads folder" EmptyText="The main downloads folder" @bind-Value="profile.TvDownloadPath" />
+                                    <PathInput Label="Downloads" Placeholder="Main downloads folder" EmptyText="The main downloads folder" Suggestion="@DriveSetup.OwnDownloads(profile, "TV")" @bind-Value="profile.TvDownloadPath" />
                                 </div>
                                 <div class="drive-media-row">
                                     <div class="drive-media-name"><i class="bi bi-book" aria-hidden="true"></i> Books</div>
                                     <PathInput Label="Library" Placeholder="D:\Books" EmptyText="No book library here" @bind-Value="profile.BookLibraryPath" />
-                                    <PathInput Label="Downloads" Placeholder="Main downloads folder" EmptyText="The main downloads folder" @bind-Value="profile.BookDownloadPath" />
+                                    <PathInput Label="Downloads" Placeholder="Main downloads folder" EmptyText="The main downloads folder" Suggestion="@DriveSetup.OwnDownloads(profile, "Books")" @bind-Value="profile.BookDownloadPath" />
                                 </div>
                                 <div class="drive-media-row">
                                     <div class="drive-media-name"><i class="bi bi-headphones" aria-hidden="true"></i> Audiobooks</div>
@@ -1678,6 +1696,25 @@ else
         _settings.DriveProfiles.Add(profile);
 
         _openDrives.Add(profile);
+    }
+
+    private readonly Dictionary<DriveProfile, string> _createFailed = [];
+
+    private void CreateMissingFolders(DriveProfile profile)
+    {
+        var failed =
+            DriveSetup.MissingFolders(profile)
+                .Select(path => (Path: path, Problem: DriveSetup.Create(path)))
+                .Where(result => result.Problem is not null)
+                .Select(result => $"{result.Path}: {result.Problem}")
+                .ToList();
+
+        _createFailed.Remove(profile);
+
+        if (failed.Count > 0)
+        {
+            _createFailed[profile] = string.Join(" ", failed);
+        }
     }
 
     private void RemoveDrive(DriveProfile profile)

@@ -3,6 +3,8 @@
     exists - so a typo shows up before Save rather than as an empty scan.
 *@
 
+@using Simplifiarr.Core.Models
+
 <div>
     <label class="form-label" for="@_id">@Label</label>
 
@@ -16,6 +18,15 @@
         @if (string.IsNullOrWhiteSpace(Value))
         {
             <span>@EmptyText</span>
+
+            @if (!string.IsNullOrWhiteSpace(Suggestion) && (Exists(Suggestion!) || DriveSetup.CanCreate(Suggestion)))
+            {
+                <button type="button"
+                        class="btn btn-secondary btn-sm ms-2 py-0"
+                        @onclick="UseSuggestion">
+                    @(Exists(Suggestion!) ? "Use" : "Create") @Suggestion
+                </button>
+            }
         }
         else if (Exists(Value))
         {
@@ -25,7 +36,7 @@
         {
             <span class="status-warn">@(IsFile ? "File not found" : "Folder not found")</span>
 
-            @if (!IsFile && CanCreate(Value))
+            @if (!IsFile && DriveSetup.CanCreate(Value))
             {
                 <button type="button"
                         class="btn btn-secondary btn-sm ms-2 py-0"
@@ -70,6 +81,10 @@
     [Parameter]
     public string EmptyText { get; set; } = "Not set";
 
+    /// <summary>A folder to offer while the box is empty: made if it isn't there, and filled in.</summary>
+    [Parameter]
+    public string? Suggestion { get; set; }
+
     /// <summary>The path is a file rather than a folder.</summary>
     [Parameter]
     public bool IsFile { get; set; }
@@ -83,35 +98,23 @@
         return ValueChanged.InvokeAsync(args.Value?.ToString() ?? string.Empty);
     }
 
-    // Only a full path on a drive that is there: "Torrents\Books" or a
-    // missing drive letter would make a folder somewhere unexpected.
-    private static bool CanCreate(string path)
+    // Tells the page too: making this one can make the folder in another box.
+    private Task CreateFolder()
     {
-        try
-        {
-            var root = Path.GetPathRoot(path);
+        _createError = DriveSetup.Create(Value);
 
-            return Path.IsPathFullyQualified(path) &&
-                   !string.IsNullOrEmpty(root) &&
-                   Directory.Exists(root);
-        }
-        catch
-        {
-            return false;
-        }
+        return ValueChanged.InvokeAsync(Value);
     }
 
-    private void CreateFolder()
+    private async Task UseSuggestion()
     {
-        try
-        {
-            Directory.CreateDirectory(Value.Trim());
+        var folder = Suggestion!;
 
-            _createError = null;
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        _createError = Exists(folder) ? null : DriveSetup.Create(folder);
+
+        if (_createError is null)
         {
-            _createError = $"Couldn't create it: {exception.Message}";
+            await ValueChanged.InvokeAsync(folder);
         }
     }
 

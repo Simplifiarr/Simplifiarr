@@ -99,6 +99,39 @@ public class CustomLibraryTests : TempFolderTest
     }
 
     [TestMethod]
+    public void A_drives_missing_folders_can_all_be_made_downloads_included()
+    {
+        var torrents = Path.Combine(Folder, "Torrents");
+        var movies = Path.Combine(Folder, "Movies");
+        Directory.CreateDirectory(movies);
+
+        var drive = new DriveProfile { DownloadPath = torrents, MovieLibraryPath = movies, TvLibraryPath = "TV" };
+        drive.MovieDownloadPath = DriveSetup.OwnDownloads(drive, "Movies")!;
+
+        CollectionAssert.AreEqual(
+            new[] { torrents, Path.Combine(torrents, "Movies") },
+            DriveSetup.MissingFolders(drive),
+            "Not the one that's there, nor one without a full path.");
+
+        foreach (var folder in DriveSetup.MissingFolders(drive))
+        {
+            Assert.IsNull(DriveSetup.Create(folder));
+        }
+
+        Assert.IsTrue(Directory.Exists(Path.Combine(torrents, "Movies")));
+        Assert.IsEmpty(DriveSetup.MissingFolders(drive));
+        Assert.IsNull(DriveSetup.OwnDownloads(new DriveProfile(), "Movies"), "Nothing to put it in without a main downloads folder.");
+    }
+
+    [TestMethod]
+    public void A_folder_that_cant_be_made_says_why()
+    {
+        var file = WriteFile("Torrents");
+
+        Assert.IsNotNull(DriveSetup.Create(Path.Combine(file, "Movies")));
+    }
+
+    [TestMethod]
     public void Pages_list_the_real_drives_and_a_drives_scan_covers_its_custom_libraries()
     {
         var settings = Settings();

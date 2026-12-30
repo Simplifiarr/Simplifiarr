@@ -59,4 +59,50 @@ public static class DriveSetup
             .Concat(profile.CustomFolders.Values.SelectMany(folders => new[] { folders.LibraryPath, folders.DownloadPath }))
             .Where(path => !string.IsNullOrWhiteSpace(path))
             .Distinct(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The usual folder for one kind's own downloads, inside the drive's main
+    /// downloads folder. Null while the main one isn't set.
+    /// </summary>
+    public static string? OwnDownloads(DriveProfile profile, string name) =>
+        string.IsNullOrWhiteSpace(profile.DownloadPath) ? null : Path.Combine(profile.DownloadPath.Trim(), name);
+
+    /// <summary>The folders a drive entry names that aren't there yet and can be made.</summary>
+    public static List<string> MissingFolders(DriveProfile profile) =>
+        FoldersOf(profile).Where(path => !Directory.Exists(path) && CanCreate(path)).ToList();
+
+    /// <summary>
+    /// Only a full path on a drive that is there: "Torrents\Books" or a
+    /// missing drive letter would make a folder somewhere unexpected.
+    /// </summary>
+    public static bool CanCreate(string path)
+    {
+        try
+        {
+            var root = Path.GetPathRoot(path);
+
+            return Path.IsPathFullyQualified(path) &&
+                   !string.IsNullOrEmpty(root) &&
+                   Directory.Exists(root);
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Makes a folder. Null on success, otherwise why not.</summary>
+    public static string? Create(string path)
+    {
+        try
+        {
+            Directory.CreateDirectory(path.Trim());
+
+            return null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return $"Couldn't create it: {exception.Message}";
+        }
+    }
 }
