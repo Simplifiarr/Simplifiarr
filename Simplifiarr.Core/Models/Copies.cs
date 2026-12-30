@@ -176,6 +176,23 @@ public class DeferredTitle
     public DateTime DeferredUtc { get; set; }
 }
 
+/// <summary>
+/// Titles of one show or artist you have more than one version of on
+/// purpose. They go by title, not by file, so renaming a file or adding
+/// another version doesn't list them again.
+/// </summary>
+public class IgnoredVersions
+{
+    public string Title { get; set; } = string.Empty;
+
+    public MediaType MediaType { get; set; }
+
+    /// <summary><see cref="CopyVersionGroup.Identity"/> of each.</summary>
+    public List<string> Identities { get; set; } = [];
+
+    public DateTime IgnoredUtc { get; set; }
+}
+
 /// <summary>What one Copies scan found, across every drive at once.</summary>
 public class CopiesScanResult
 {

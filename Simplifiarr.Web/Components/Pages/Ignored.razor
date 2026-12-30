@@ -55,9 +55,44 @@
     </div>
 }
 
+@if (Copies.IgnoredVersions.Count > 0)
+{
+    <div class="group-card">
+        <div class="group-card-header">
+            <div class="group-card-title">Every version kept</div>
+            <div class="group-card-meta">Copies doesn't list these under More than one version</div>
+        </div>
+
+        <div class="table-scroll">
+            <table class="table table-sm">
+                <tbody>
+                    @foreach (var kept in Copies.IgnoredVersions)
+                    {
+                        <tr>
+                            <td>
+                                <div class="file-name">@kept.Title</div>
+                                <div class="cell-note">@CountOf(kept) · ignored @kept.IgnoredUtc.ToLocalTime().ToString("d")</div>
+                            </td>
+
+                            <td class="text-end">
+                                <button type="button" class="btn btn-secondary btn-sm" @onclick="() => UndoIgnoreAll(kept)">
+                                    Un-ignore
+                                </button>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </div>
+}
+
 @if (_items.Count == 0)
 {
-    <EmptyState Icon="eye-slash" Text="Nothing is ignored." />
+    @if (Copies.IgnoredVersions.Count == 0 && Copies.KeptApart.Count == 0)
+    {
+        <EmptyState Icon="eye-slash" Text="Nothing is ignored." />
+    }
 }
 else
 {
@@ -270,6 +305,17 @@ else
         _statusMessage =
             $"\"{apart.Title}\": those folders are compared again from the next Copies check.";
     }
+
+    private void UndoIgnoreAll(IgnoredVersions kept)
+    {
+        Copies.UndoIgnoreAll(kept);
+
+        _statusMessage =
+            $"\"{kept.Title}\" is listed again from the next Copies check.";
+    }
+
+    private static string CountOf(IgnoredVersions kept) =>
+        $"{kept.Identities.Count} {(kept.MediaType == MediaType.Music ? "song" : "episode")}{(kept.Identities.Count == 1 ? string.Empty : "s")}";
 
     private void Unignore(IgnoredItem item)
     {

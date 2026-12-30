@@ -10,6 +10,7 @@ public sealed class CopiesService : ICopiesService
     private const string CacheFileName = "copies.json";
     private const string ApartFileName = "kept-apart.json";
     private const string DeferredFileName = "copies-deferred.json";
+    private const string IgnoredVersionsFileName = "copies-ignored.json";
 
     private static readonly TimeSpan ModifiedTolerance = TimeSpan.FromSeconds(2);
 
@@ -72,10 +73,12 @@ public sealed class CopiesService : ICopiesService
     private readonly string _cachePath;
     private readonly string _apartPath;
     private readonly string _deferredPath;
+    private readonly string _ignoredVersionsPath;
 
     private CopiesScanResult? _last;
     private List<KeptApart> _apart;
     private List<DeferredTitle> _deferred;
+    private List<IgnoredVersions> _ignoredVersions;
 
     public CopiesService(
         ISettingsService settings,
@@ -112,6 +115,9 @@ public sealed class CopiesService : ICopiesService
 
         _deferredPath = AppPaths.DataFile(DeferredFileName);
         _deferred = JsonFileStore.Load<List<DeferredTitle>>(_deferredPath) ?? [];
+
+        _ignoredVersionsPath = AppPaths.DataFile(IgnoredVersionsFileName);
+        _ignoredVersions = JsonFileStore.Load<List<IgnoredVersions>>(_ignoredVersionsPath) ?? [];
     }
 
     /// <summary>Smaller videos are extras and samples, never a version of a title.</summary>
@@ -142,6 +148,7 @@ public sealed class CopiesService : ICopiesService
             var result = await BuildAsync(cancellationToken);
 
             EndWaiting(result);
+            LeaveOutIgnored(result);
 
             _last = result;
             Save();
@@ -1151,6 +1158,64 @@ public sealed class CopiesService : ICopiesService
         {
             JsonFileStore.Save(_apartPath, _apart);
         }
+    }
+
+    public IReadOnlyList<IgnoredVersions> IgnoredVersions => _ignoredVersions;
+
+    public void IgnoreAll(string title, IReadOnlyCollection<CopyVersionGroup> groups)
+    {
+        if (groups.Count == 0)
+        {
+            return;
+        }
+
+        var type = groups.First().MediaType;
+
+        // Episodes that turn up later join the show's entry, so undoing is one press.
+        var earlier =
+            _ignoredVersions
+                .Where(entry => entry.MediaType == type && string.Equals(entry.Title, title, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+        var ignored =
+            new IgnoredVersions
+            {
+                Title = title,
+                MediaType = type,
+                Identities =
+                    earlier.SelectMany(entry => entry.Identities)
+                        .Concat(groups.Select(group => group.Identity))
+                        .Distinct(StringComparer.Ordinal)
+                        .ToList(),
+                IgnoredUtc = DateTime.UtcNow
+            };
+
+        // A new list: a check that is running may be reading the old one.
+        _ignoredVersions = [.. _ignoredVersions.Except(earlier), ignored];
+        JsonFileStore.Save(_ignoredVersionsPath, _ignoredVersions);
+
+        AppLog.Info($"Copies: ignoring {groups.Count} title(s) with more than one version ({title}).");
+
+        Forget(LeaveOutIgnored);
+        Save();
+    }
+
+    public void UndoIgnoreAll(IgnoredVersions entry)
+    {
+        if (_ignoredVersions.Contains(entry))
+        {
+            _ignoredVersions = [.. _ignoredVersions.Where(other => !ReferenceEquals(other, entry))];
+            JsonFileStore.Save(_ignoredVersionsPath, _ignoredVersions);
+        }
+    }
+
+    // Their downloads stay in MatchedDownloads: the library has the title,
+    // so they don't belong under "Not in your library" either.
+    private void LeaveOutIgnored(CopiesScanResult result)
+    {
+        var identities = _ignoredVersions.SelectMany(entry => entry.Identities).ToHashSet(StringComparer.Ordinal);
+
+        result.Versions.RemoveAll(group => identities.Contains(group.Identity));
     }
 
     public IReadOnlyList<DeferredTitle> Deferred => _deferred;

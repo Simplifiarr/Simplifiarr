@@ -585,6 +585,52 @@ public class CopiesTests : TempFolderTest
     }
 
     [TestMethod]
+    public async Task Ignoring_a_whole_show_lasts_through_renames_and_new_versions_until_undone()
+    {
+        var other = Path.Combine(Folder, "o", "TV");
+
+        var first = Write(_tv, @"Night Shift\Season 01\Night Shift S01E01 (1080p WEB-DL).mkv", "the first, from the web");
+        Write(other, @"Night Shift\Season 1\Night Shift S01E01 [480p DVD].mkv", "the first, dvd");
+        Write(_tv, @"Night Shift\Season 01\Night Shift S01E02 (1080p WEB-DL).mkv", "the second, from the web");
+        Write(_torrents, @"TV\Night.Shift.S01E02.480p\Night.Shift.S01E02.480p.mkv", "the second");
+        Write(_tv, @"Static Dreams\Season 01\Static Dreams S01E01 (1080p).mkv", "another show, bigger");
+        Write(other, @"Static Dreams\Season 1\Static Dreams S01E01 (480p).mkv", "another show");
+
+        var service = WithLibrary(other);
+        var result = await service.ScanAsync();
+
+        Assert.HasCount(3, result.Versions);
+
+        service.IgnoreAll("Night Shift", result.Versions.Where(group => group.Title == "Night Shift").ToList());
+
+        Assert.AreEqual("Static Dreams", service.Last!.Versions.Single().Title, "Gone from the list straight away.");
+
+        // A rename, another version, and an episode that wasn't there before.
+        File.Move(first, first.Replace("(1080p WEB-DL)", "- Web"));
+        Write(other, @"Night Shift\Season 1\Night Shift S01E01 [VHS].mkv", "the first, off a tape");
+        Write(_tv, @"Night Shift\Season 01\Night Shift S01E03 (1080p WEB-DL).mkv", "the third, from the web");
+        Write(other, @"Night Shift\Season 1\Night Shift S01E03 [480p DVD].mkv", "the third, dvd");
+
+        var reloaded = WithLibrary(other);
+        result = await reloaded.ScanAsync();
+
+        CollectionAssert.AreEquivalent(
+            new[] { "Night Shift - S01E03", "Static Dreams - S01E01" },
+            result.Versions.Select(group => group.DisplayTitle).ToList(),
+            "Only an episode that wasn't ignored is listed.");
+        Assert.IsTrue(result.MatchedDownloads.Any(name => name.EndsWith("Night.Shift.S01E02.480p.mkv")), "Its download doesn't move to Not in your library.");
+
+        reloaded.IgnoreAll("Night Shift", result.Versions.Where(group => group.Title == "Night Shift").ToList());
+
+        Assert.HasCount(3, reloaded.IgnoredVersions.Single().Identities, "One entry for the show.");
+
+        reloaded.UndoIgnoreAll(reloaded.IgnoredVersions.Single());
+
+        Assert.HasCount(4, (await reloaded.ScanAsync()).Versions);
+        Assert.IsEmpty(WithLibrary(other).IgnoredVersions, "Undoing is remembered.");
+    }
+
+    [TestMethod]
     public async Task A_song_on_two_discs_of_an_album_is_not_a_version_and_a_single_can_be_kept_apart()
     {
         var music = Path.Combine(Folder, "c", "Music");

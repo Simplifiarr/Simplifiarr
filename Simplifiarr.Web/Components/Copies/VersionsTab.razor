@@ -116,6 +116,14 @@ else
                         </button>
                     }
 
+                    <button type="button"
+                            class="btn btn-outline-secondary btn-sm"
+                            title="You want to keep every version: stop listing the @(isMusic ? "songs" : "episodes") here. No file is touched. Undo it on the Ignored page."
+                            disabled="@Busy"
+                            @onclick="() => IgnoreAllAsync(block)">
+                        Ignore all (@block.TitleCount)
+                    </button>
+
                     @if (block.Folders.Count > 1)
                     {
                         if (confirmingApart)
@@ -623,10 +631,33 @@ else
         await OnChanged.InvokeAsync();
     }
 
-    /// <summary>The block's titles, its albums' too, that a torrent still seeds.</summary>
+    /// <summary>The block's titles, its albums' too.</summary>
+    private static IEnumerable<CopyVersionGroup> TitlesOf(Block block) =>
+        block.Groups.Concat(block.Children.SelectMany(child => child.Groups));
+
+    private async Task IgnoreAllAsync(Block block)
+    {
+        if (Busy)
+        {
+            return;
+        }
+
+        var groups = TitlesOf(block).ToList();
+
+        Copies.IgnoreAll(block.Title, groups);
+
+        _confirmPath = null;
+        _confirmApart = null;
+        _status =
+            $"\"{block.Title}\": {Count(groups.Count, block.Type == MediaType.Music ? "song" : "episode")} " +
+            $"won't be listed here any more, and every version stays. Undo this on the Ignored page.";
+
+        await OnChanged.InvokeAsync();
+    }
+
+    /// <summary>The ones a torrent still seeds.</summary>
     private List<CopyVersionGroup> Deferrable(Block block) =>
-        block.Groups
-            .Concat(block.Children.SelectMany(child => child.Groups))
+        TitlesOf(block)
             .Where(group => CanDefer(group) && !Copies.IsDeferred(group))
             .ToList();
 

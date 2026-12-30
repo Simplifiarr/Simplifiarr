@@ -57,6 +57,18 @@ public interface ICopiesService
     /// <summary>Compares them again from the next check.</summary>
     void UndoKeptApart(KeptApart entry);
 
+    /// <summary>Titles whose versions are all kept on purpose, by show or artist.</summary>
+    IReadOnlyList<IgnoredVersions> IgnoredVersions { get; }
+
+    /// <summary>
+    /// Stops listing these titles, straight away and in every later check.
+    /// <paramref name="title"/> is the show or artist they belong to.
+    /// </summary>
+    void IgnoreAll(string title, IReadOnlyCollection<CopyVersionGroup> groups);
+
+    /// <summary>Lists them again from the next check.</summary>
+    void UndoIgnoreAll(IgnoredVersions entry);
+
     /// <summary>Titles waiting until their torrent is done seeding.</summary>
     IReadOnlyList<DeferredTitle> Deferred { get; }
 
