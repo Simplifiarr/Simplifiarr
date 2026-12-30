@@ -231,6 +231,40 @@ public static partial class EpisodeNumbers
             new() { Episode = episode, Why = why, IsCertain = certain, Source = list?.Source ?? "file name" };
     }
 
+    /// <summary>
+    /// For an episode whose number is right by its file name: itself, when
+    /// the details it has are those of another one in the list. Null when
+    /// they aren't, or when it can't be told which of the two the file is.
+    /// </summary>
+    public static NumberedEpisode? WithOthersDetails(MetadataItem item, EpisodeList list)
+    {
+        if (CodeIn(item.Path, item.SeriesName) is not { } code || code.Last > code.First || (code.Season, code.First) != (item.Season, item.Episode) ||
+            list.Episodes.FirstOrDefault(episode => episode.Season == code.Season && episode.Number == code.First) is not { } own ||
+            HasTitleOf(item, own) ||
+            list.Episodes.FirstOrDefault(episode => episode.Season == code.Season && episode.Number != code.First && HasTitleOf(item, episode)) is not { } other)
+        {
+            return null;
+        }
+
+        // The file has to say it too: by the title in its name, or by being the one Sonarr has there.
+        var name = TmdbMovieSource.Normal(WithoutShow(NameOf(item.Path), item.SeriesName)).Replace(" ", string.Empty);
+        var named = Has(own) && !(Has(other) && !Normal(own).Contains(Normal(other), StringComparison.Ordinal));
+        var held = list.Files.TryGetValue(PathKey(item.Path), out var holds) && holds.Count == 1 && holds[0] == own;
+
+        return named || held && !Has(other)
+            ? new NumberedEpisode
+            {
+                Episode = own,
+                Source = list.Source,
+                Why = $"{list.Source} has {own.Code} as \"{own.Title}\", and \"{other.Title}\" is {other.Code} there. The site Jellyfin asked counts this season's episodes differently"
+            }
+            : null;
+
+        static string Normal(ListedEpisode episode) => TmdbMovieSource.Normal(episode.Title).Replace(" ", string.Empty);
+
+        bool Has(ListedEpisode episode) => Normal(episode) is { Length: >= 5 } title && name.Contains(title, StringComparison.Ordinal);
+    }
+
     private static NumberedEpisode? ByRunningNumber(MetadataItem item, IReadOnlyList<ListedEpisode> episodes, int number, IReadOnlyList<string> beside, bool anime)
     {
         var folder = SeasonFolders.NumberOf(Path.GetFileName(Path.GetDirectoryName(item.Path.Replace('\\', '/')) ?? string.Empty))?.Season;

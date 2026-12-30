@@ -31,6 +31,8 @@ public enum HistoryActionType
     LostTitleUndone,
     EmptyLibraryKept,
     DoubleEpisodeFixed,
-    DoubleEpisodeUndone
+    DoubleEpisodeUndone,
+    EpisodeVersionsJoined,
+    EpisodeVersionsUndone
 }
 

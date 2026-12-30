@@ -244,7 +244,7 @@ public static partial class EpisodeVersionFinder
         return string.Join(" ", Words(before)) + " | " + string.Join(" ", all ? source.Append(Path.GetExtension(path).ToLowerInvariant()) : source.Where(word => Source().IsMatch(word)));
     }
 
-    private static string[] Words(string text) =>
+    internal static string[] Words(string text) =>
         Word().Matches(text.ToLowerInvariant()).Select(match => match.Value).ToArray();
 
     private static List<string> FoldersOf(SonarrMatchShow show, IReadOnlyList<string> libraries, List<string> notes)
@@ -291,7 +291,8 @@ public static partial class EpisodeVersionFinder
     /// the old number inside, which Jellyfin would believe over the name, so
     /// it is set aside under a name Jellyfin doesn't read.
     /// </summary>
-    public static List<EpisodeRename> WithExtras(IEnumerable<EpisodeRename> videos)
+    /// <param name="renumbered">False: only the name or folder changes, so an .nfo is still right.</param>
+    public static List<EpisodeRename> WithExtras(IEnumerable<EpisodeRename> videos, bool renumbered = true)
     {
         var all = new List<EpisodeRename>();
 
@@ -326,7 +327,7 @@ public static partial class EpisodeVersionFinder
 
                 var end = other[name.Length..];
 
-                all.Add(new EpisodeRename(entry, Path.Combine(folder, renamed + end + (end.Equals(".nfo", StringComparison.OrdinalIgnoreCase) ? ".old" : string.Empty))));
+                all.Add(new EpisodeRename(entry, Path.Combine(Path.GetDirectoryName(video.NewPath)!, renamed + end + (renumbered && end.Equals(".nfo", StringComparison.OrdinalIgnoreCase) ? ".old" : string.Empty))));
             }
         }
 
@@ -391,6 +392,8 @@ public static partial class EpisodeVersionFinder
 
     private static void Move(string from, string to)
     {
+        Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+
         if (Directory.Exists(from))
         {
             Directory.Move(from, to);
@@ -404,8 +407,8 @@ public static partial class EpisodeVersionFinder
     private static string Same(string path) => path.Replace('\\', '/').TrimEnd('/');
 
     [GeneratedRegex(@"[\p{L}\p{N}]+")]
-    private static partial Regex Word();
+    internal static partial Regex Word();
 
     [GeneratedRegex(@"^(?:\d{3,4}[pi]|4k|uhd|dvd\w*|vhs\w*|web\w*|blu|blura?y\w*|bd\w*|br\w*rip|hdtv|sdtv|pdtv|tv|tvrip|remux|remaster\w*|original|broadcast|laserdisc|ld\w*|x26[45]|h26[45]|hevc|xvid|divx|avc|av1|mpeg2?)$")]
-    private static partial Regex Source();
+    internal static partial Regex Source();
 }

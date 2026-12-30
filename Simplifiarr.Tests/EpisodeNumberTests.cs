@@ -385,6 +385,38 @@ public class EpisodeNumberFixerTests : TempFolderTest
     }
 
     [TestMethod]
+    [DataRow("Harbour Lights - S01E02 - Low Tide.mkv", true)]
+    [DataRow("Harbour Lights - S01E02 - High Water.mkv", false, DisplayName = "The name says it is the other one")]
+    [DataRow("Harbour Lights - S01E02.mkv", false, DisplayName = "Nothing tells")]
+    public async Task Details_of_the_next_episode_are_replaced_when_the_number_is_right(string file, bool replaced)
+    {
+        // The site counts the two-parter as one, so its episode 2 is Sonarr's 3.
+        var list = new EpisodeList("Sonarr", false,
+            [new(1, 1, null, "2016-02-23", "8801", "The Long Night"), new(1, 2, null, "2016-03-01", "8802", "Low Tide"), new(1, 3, null, "2017-03-01", "8803", "High Water")]);
+
+        _web.Items["s1"]["Genres"] = new JsonArray("Drama");
+        Episode("w2", file, "High Water", 1, 2, "8803");
+        _web.Items["w2"]["Overview"] = "It comes back.";
+
+        var fixer = Fixer(new Lists(list));
+        await fixer.ScanAsync(MetadataKind.Tv);
+        var review = fixer.State(MetadataKind.Tv).Reviews.SingleOrDefault(entry => entry.Item.Id == "w2");
+
+        if (!replaced)
+        {
+            Assert.IsNull(review is null ? null : New(review, MetadataFields.Title));
+
+            return;
+        }
+
+        Assert.AreEqual(MetadataMatch.Unsure, review!.Match);
+        StringAssert.Contains(review.Problem, "another episode's");
+        Assert.IsNull(New(review, MetadataFields.Number), "The number was right.");
+        Assert.AreEqual("Low Tide", New(review, MetadataFields.Title));
+        Assert.AreEqual("The water goes out.", New(review, MetadataFields.Plot));
+    }
+
+    [TestMethod]
     public async Task A_number_typed_in_by_hand_stands()
     {
         Episode("t1", "Harbour Lights 003.mkv", "High Water");

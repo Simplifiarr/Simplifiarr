@@ -8,6 +8,7 @@
 @inject IHistoryService HistoryService
 @inject ILostTitlesService LostTitles
 @inject IDoubleEpisodeService DoubleEpisodes
+@inject IEpisodeVersionService EpisodeVersions
 
 <PageTitle>History - Simplifiarr</PageTitle>
 
@@ -175,6 +176,10 @@ else
                                             {
                                                 <text>Points @lost.Source back at @lost.OldFolder and takes the files out of the library folder. The downloads stay as they are.</text>
                                             }
+                                            else if (record.EpisodeVersions is not null)
+                                            {
+                                                <text>Gives the other copies their old names and folders back. Jellyfin then lists them as separate episodes again.</text>
+                                            }
                                             else
                                             {
                                                 <text>Matches the files in Sonarr to the episodes they had before, and gives other copies that were renamed along their old names. The episode that had no file then has none again, so Sonarr may look for it if it's monitored.</text>
@@ -239,6 +244,8 @@ else
             record.ActionType is HistoryActionType.LostTitleFixed or HistoryActionType.LostTitleUndone or HistoryActionType.EmptyLibraryKept),
         new("double", "Double episodes", record =>
             record.ActionType is HistoryActionType.DoubleEpisodeFixed or HistoryActionType.DoubleEpisodeUndone),
+        new("versions", "Episode versions", record =>
+            record.ActionType is HistoryActionType.EpisodeVersionsJoined or HistoryActionType.EpisodeVersionsUndone),
         new("music", "Music", record =>
             record.ActionType is HistoryActionType.MusicTidied or HistoryActionType.MusicConverted or HistoryActionType.MusicTagged),
         new("covers", "Covers", record =>
@@ -290,6 +297,8 @@ else
             _statusMessage =
                 record.DoubleEpisode is not null
                     ? (await DoubleEpisodes.UndoAsync(record.Id)).Message
+                    : record.EpisodeVersions is not null
+                    ? (await EpisodeVersions.UndoAsync(record.Id)).Message
                     : $"{record.FileName}: {(await LostTitles.UndoAsync(record.Id)).Message}";
             await LoadAsync();
         }
@@ -314,7 +323,7 @@ else
                 .OrderByDescending(record => record.TimestampUtc)
                 .ToList();
 
-        _undoable = _records.Where(record => (record.LostTitle is not null && LostTitlesService.CanUndo(record, _records)) || DoubleEpisodeService.CanUndo(record, _records)).Select(record => record.Id).ToHashSet();
+        _undoable = _records.Where(record => (record.LostTitle is not null && LostTitlesService.CanUndo(record, _records)) || DoubleEpisodeService.CanUndo(record, _records) || EpisodeVersionService.CanUndo(record, _records)).Select(record => record.Id).ToHashSet();
 
         _spaceFreedBytes =
             _records
@@ -429,6 +438,8 @@ else
                 record.Success ? "Double episode matched in Sonarr" : "Couldn't match a double episode",
             HistoryActionType.DoubleEpisodeUndone =>
                 record.Success ? "Double episode fix undone" : "Couldn't undo a double episode fix",
+            HistoryActionType.EpisodeVersionsJoined => "Episode versions put together",
+            HistoryActionType.EpisodeVersionsUndone => "Episode versions put back",
             _ => record.ActionType.ToString()
         };
 }

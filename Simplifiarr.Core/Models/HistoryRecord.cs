@@ -39,6 +39,10 @@ public class HistoryRecord
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DoubleEpisodeFix? DoubleEpisode { get; set; }
 
+    /// <summary>For episode copies that were put together: all an undo needs.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public EpisodeVersionsMoved? EpisodeVersions { get; set; }
+
     /// <summary>For an undo: the record it undid.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Guid? UndoOf { get; set; }

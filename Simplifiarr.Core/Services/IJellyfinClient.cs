@@ -134,6 +134,9 @@ public sealed record JellyfinImage(
 /// </summary>
 public interface IJellyfinClient
 {
+    /// <summary>Its version, such as "12.0.0"; null when it doesn't say.</summary>
+    Task<string?> GetVersionAsync() => Task.FromResult<string?>(null);
+
     Task<bool> TestConnectionAsync();
 
     Task<bool> TestConnectionAsync(

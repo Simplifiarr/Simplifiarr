@@ -1,0 +1,165 @@
+@page "/episode-versions"
+@rendermode InteractiveServer
+
+@using Simplifiarr.Core.Models
+@using Simplifiarr.Core.Services
+
+@inject IEpisodeVersionService Versions
+
+<PageTitle>Episode versions - Simplifiarr</PageTitle>
+
+<PageTabs Group="PageTabs.Metadata" Label="Metadata" />
+
+<PageHeader Title="Episode versions"
+            Subtitle="Other copies of an episode, such as one from DVD, that Jellyfin lists as a second episode because of their folder or name. Nothing changes until you confirm, and each season can be undone in History." />
+
+<div class="toolbar">
+    <div class="toolbar-summary">
+        @if (_result is null)
+        {
+            <text>Not looked for yet.</text>
+        }
+        else if (_result.SonarrIsSetUp)
+        {
+            <text><strong>@_result.Seasons.Count</strong> season(s) to join · @_result.ShowsChecked show(s) looked at @_result.CheckedUtc.ToLocalTime().ToString("g")</text>
+        }
+    </div>
+    <div class="toolbar-actions">
+        <button type="button" class="btn btn-secondary btn-sm" disabled="@Busy" @onclick="FindAsync">@(_step ?? "Look for other copies")</button>
+    </div>
+</div>
+
+@if (_message is not null)
+{
+    <div class="alert @(_ok ? "alert-success" : "alert-warning")" role="status">@_message</div>
+}
+
+@if (_result is { SonarrIsSetUp: false })
+{
+    <EmptyState Icon="plug" Text="This goes by what Sonarr has. Add Sonarr under Settings, Connections first." />
+}
+else if (_result is not null)
+{
+    @foreach (var problem in _result.Problems)
+    {
+        <div class="alert alert-warning">@problem</div>
+    }
+
+    @if (_result.JellyfinMerges == false)
+    {
+        <div class="alert alert-warning">
+            <strong>Your Jellyfin is version @_result.JellyfinVersion.</strong> It joins the versions of an episode by itself only from 12.0 on. Before that they stay
+            separate whatever their names are, so update Jellyfin first.
+        </div>
+    }
+
+    @if (_result.Seasons.Count == 0)
+    {
+        <EmptyState Icon="check2-circle" Text="Every copy is already next to Sonarr's file, under the same name." />
+    }
+
+    @foreach (var season in _result.Seasons)
+    {
+        <div class="group-card" @key="(season.SeriesId, season.Season)">
+            <div class="group-card-header">
+                <div class="min-w-0">
+                    <div class="group-card-title">@season.Show · @(season.Season == 0 ? "Specials" : $"season {season.Season}")</div>
+                    <div class="cell-note">@season.Moves.Count cop@(season.Moves.Count == 1 ? "y" : "ies") to rename</div>
+                </div>
+                @if (_open != season.Key)
+                {
+                    <button type="button" class="btn btn-primary btn-sm" disabled="@Busy" @onclick="() => _open = season.Key">See the new names...</button>
+                }
+            </div>
+
+            @if (_open == season.Key)
+            {
+                <div class="px-3 pb-3">
+                    <p class="cell-note">
+                        Sonarr's files stay as they are. Each other copy goes into the same folder, under the same name with its version at the end, and its
+                        subtitles and pictures go with it.
+                    </p>
+
+                    @foreach (var move in season.Moves)
+                    {
+                        <div class="mb-3">
+                            <div><code>@Short(move.Path)</code></div>
+                            <div class="cell-note">becomes <code>@Short(move.NewPath)</code></div>
+                            <div class="cell-note">next to <code>@move.Beside</code></div>
+                        </div>
+                    }
+
+                    <div class="d-flex flex-wrap gap-2">
+                        <button type="button" class="btn btn-primary btn-sm" disabled="@Busy" @onclick="() => FixAsync(season)">Yes, rename @season.Moves.Count cop@(season.Moves.Count == 1 ? "y" : "ies")</button>
+                        <button type="button" class="btn btn-secondary btn-sm" disabled="@Busy" @onclick="() => _open = null">Cancel</button>
+                    </div>
+                </div>
+            }
+        </div>
+    }
+
+    @if (_result.Left.Count > 0)
+    {
+        <details class="mt-4">
+            <summary class="detail-label">Left as they are (@_result.Left.Count)</summary>
+            @foreach (var left in _result.Left)
+            {
+                <div class="mt-2"><code>@Short(left.Path)</code> <span class="cell-note">@left.Show. @left.Why</span></div>
+            }
+        </details>
+    }
+}
+
+@code
+{
+    private EpisodeVersionsResult? _result;
+    private string? _step;
+    private string? _message;
+    private string? _open;
+    private bool _ok;
+
+    private bool Busy => _step is not null;
+
+    protected override void OnInitialized() => _result = Versions.Last;
+
+    /// <summary>The season's folder and the file.</summary>
+    private static string Short(string path) => string.Join("/", path.Replace('\\', '/').Split('/').TakeLast(2));
+
+    private Task FindAsync() =>
+        RunAsync("Looking...", async () =>
+        {
+            _result = await Versions.FindAsync();
+            _open = null;
+        });
+
+    private Task FixAsync(SeasonVersions season) =>
+        RunAsync("Renaming...", async () =>
+        {
+            var outcome = await Versions.FixAsync(season);
+
+            (_ok, _message) = (outcome.Succeeded, outcome.Message);
+            _result = Versions.Last;
+            _open = null;
+        });
+
+    private async Task RunAsync(string step, Func<Task> work)
+    {
+        _step = step;
+        _message = null;
+        StateHasChanged();
+
+        try
+        {
+            await work();
+        }
+        catch (Exception exception)
+        {
+            Simplifiarr.Core.Utilities.AppLog.Warn("Episode versions couldn't finish.", exception);
+            (_ok, _message) = (false, $"That didn't work: {exception.Message}");
+        }
+        finally
+        {
+            _step = null;
+        }
+    }
+}

@@ -24,6 +24,13 @@ public class JellyfinClient : IJellyfinClient
         _settingsService = settingsService;
     }
 
+    public async Task<string?> GetVersionAsync()
+    {
+        using var info = await SendAsync(HttpMethod.Get, "/System/Info");
+
+        return info.RootElement.TryGetProperty("Version", out var version) ? version.GetString() : null;
+    }
+
     public async Task<bool> TestConnectionAsync()
     {
         var settings =

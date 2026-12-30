@@ -113,6 +113,7 @@ builder.Services.AddSingleton<ILostTitlesService, LostTitlesService>();
 builder.Services.AddHttpClient<ISonarrMatchClient, SonarrMatchClient>();
 builder.Services.AddHttpClient<ISonarrEpisodeLists, SonarrEpisodeLists>();
 builder.Services.AddSingleton<IDoubleEpisodeService, DoubleEpisodeService>();
+builder.Services.AddSingleton<IEpisodeVersionService, EpisodeVersionService>();
 builder.Services.AddTransient<ISeasonCleanupService, SeasonCleanupService>();
 builder.Services.AddHttpClient<ISeerrClient, SeerrClient>();
 builder.Services.AddSingleton<IWatchHistoryService, WatchHistoryService>();

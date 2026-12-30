@@ -27,7 +27,8 @@ public partial class MetadataFixerService
         }
 
         public Task<EpisodeList?> ListAsync(MetadataItem show, SonarrListedShow? inSonarr, IReadOnlyList<string> ids) =>
-            _lists.GetOrAdd(show.Id, _ => new(() => fixer.EpisodeListAsync(inSonarr, ids, settings, cancellationToken))).Value;
+            // Asked for without ids it can only be Sonarr's, which mustn't stand in for TVDB's.
+            _lists.GetOrAdd(ids.Count == 0 ? show.Id + "|" : show.Id, _ => new(() => fixer.EpisodeListAsync(inSonarr, ids, settings, cancellationToken))).Value;
     }
 
     private async Task<IReadOnlyList<SonarrListedShow>> SonarrShowsAsync(CancellationToken cancellationToken)
@@ -106,7 +107,13 @@ public partial class MetadataFixerService
 
         if (!EpisodeNumbers.NeedsLook(episode, anime))
         {
-            return (episode, null);
+            // TMDB can count a two-parter as one episode where Sonarr counts
+            // two. The number is right then, but what the server looked up by it is the next episode's.
+            return inSonarr is not null &&
+                   await run.ListAsync(show, inSonarr, []) is { } known &&
+                   EpisodeNumbers.WithOthersDetails(episode, known) is { Episode: { } own } mixedUp
+                ? (episode.As(own.Season, own.Number, new ListedNumber(own.TvdbId, own.Aired, own.Absolute, true)), mixedUp)
+                : (episode, null);
         }
 
         var list = await run.ListAsync(show, inSonarr, (await context()).Ids);
