@@ -82,6 +82,15 @@ public sealed record JellyfinPosterItem(
 
     public string SeriesTmdbId { get; init; } = string.Empty;
 
+    /// <summary>Picture type -> Jellyfin's tag for the one it lists (the first backdrop's), which changes when the picture does.</summary>
+    public IReadOnlyDictionary<string, string> Tags { get; init; } = new Dictionary<string, string>();
+
+    /// <summary>The kinds of picture Jellyfin lists but can't show, so they count as missing.</summary>
+    public IReadOnlyList<string> Broken { get; init; } = [];
+
+    public bool IsBroken(string pictureType) =>
+        Broken.Contains(pictureType, StringComparer.OrdinalIgnoreCase);
+
     public bool Has(string pictureType) =>
         Pictures.Contains(pictureType, StringComparer.OrdinalIgnoreCase);
 
@@ -100,7 +109,10 @@ public sealed record JellyfinPosterItem(
         {
             HasPoster = pictureType == "Primary" ? has : HasPoster,
             Pictures = pictures,
-            Backdrops = backdrops ?? Backdrops
+            Backdrops = backdrops ?? Backdrops,
+            // The tag was the old picture's.
+            Tags = Tags.Where(tag => !string.Equals(tag.Key, pictureType, StringComparison.OrdinalIgnoreCase)).ToDictionary(),
+            Broken = Broken.Where(type => !string.Equals(type, pictureType, StringComparison.OrdinalIgnoreCase)).ToList()
         };
     }
 }
@@ -244,12 +256,13 @@ public interface IJellyfinClient
         int index = 0);
 
     /// <summary>
-    /// Whether the poster Jellyfin lists for an item can be shown: false
+    /// Whether a picture Jellyfin lists for an item can be shown: false
     /// when its file is gone or isn't a picture, null when Jellyfin
     /// couldn't say (it didn't answer, or was busy).
     /// </summary>
     Task<bool?> PosterShowsAsync(
         string itemId,
+        string imageType = "Primary",
         CancellationToken cancellation = default);
 
     /// <summary>

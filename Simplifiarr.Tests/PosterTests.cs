@@ -425,6 +425,60 @@ public class PosterTests : TempFolderTest
     }
 
     [TestMethod]
+    public async Task Pictures_jellyfin_lists_but_cant_show_count_as_missing_until_put_right()
+    {
+        _web.Give(Film, "Primary", [1, 2, 3]);
+        _web.Give(Film, "Logo", FakePosterWeb.Png);
+        _web.Give(Film, "Backdrop", [1, 2, 3], Second);
+
+        var check = new PictureCheck(_jellyfin);
+        var item = (await _jellyfin.GetPosterItemAsync(Film))!;
+
+        async Task<JellyfinPosterItem> CheckedAsync(JellyfinPosterItem one)
+        {
+            await check.CheckAsync(one.Tags.Select(tag => new ListedPicture(one.Id, tag.Key, tag.Value)));
+
+            return check.Marked([one]).Single();
+        }
+
+        Assert.IsTrue(check.Marked([item]).Single().HasPoster, "Nothing is counted before it's checked.");
+
+        item = await CheckedAsync(item);
+
+        Assert.IsFalse(item.HasPoster);
+        Assert.IsTrue(item.IsBroken("Primary"));
+        Assert.IsFalse(item.Has("Backdrop"));
+        Assert.AreEqual(2, item.Backdrops, "The other backdrop is still there.");
+        Assert.IsTrue(item.Has("Logo"));
+        Assert.IsFalse(item.IsBroken("Logo"));
+
+        // Put right outside Simplifiarr, with the same tag.
+        _web.Give(Film, "Primary", Old);
+        item = await CheckedAsync(item);
+
+        Assert.IsTrue(item.HasPoster);
+        Assert.IsFalse(item.IsBroken("Primary"));
+        Assert.IsTrue(item.IsBroken("Backdrop"));
+
+        // Changed here: what was known of the old one no longer counts.
+        item = item.With("Backdrop", true, 2);
+
+        Assert.IsTrue(check.Marked([item]).Single().Has("Backdrop"));
+        Assert.IsFalse(item.IsBroken("Backdrop"));
+    }
+
+    [TestMethod]
+    public async Task A_broken_poster_can_be_replaced_and_isnt_put_back()
+    {
+        _web.Give(Film, "Primary", [1, 2, 3]);
+
+        var change = await _posters.SetFromImageAsync(Film, FakePosterWeb.Jpeg);
+
+        Assert.IsNull(change.Previous);
+        CollectionAssert.AreEqual(FakePosterWeb.Jpeg, _web.Of(Film).Single());
+    }
+
+    [TestMethod]
     public void The_picture_types_offered_depend_on_what_was_chosen_and_the_kind_of_item()
     {
         CollectionAssert.AreEqual(

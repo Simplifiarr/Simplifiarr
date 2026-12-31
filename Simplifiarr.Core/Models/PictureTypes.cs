@@ -17,7 +17,11 @@ public sealed record PictureType(
     string Shape,
     bool Many,
     string About,
-    IReadOnlyList<string> ItemTypes);
+    IReadOnlyList<string> ItemTypes)
+{
+    /// <summary>How wide the pages ask Jellyfin for it.</summary>
+    public int PageWidth => Shape == "poster" ? 400 : 800;
+}
 
 public static class PictureTypes
 {

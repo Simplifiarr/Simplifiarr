@@ -561,6 +561,7 @@ public class JellyfinClient : IJellyfinClient
 
     public async Task<bool?> PosterShowsAsync(
         string itemId,
+        string imageType = "Primary",
         CancellationToken cancellation = default)
     {
         for (var attempt = 0; ; attempt++)
@@ -570,7 +571,7 @@ public class JellyfinClient : IJellyfinClient
             try
             {
                 // The size the pages show, so Jellyfin has it ready for them.
-                var image = await GetPosterAsync(itemId, maxWidth: 400);
+                var image = await GetPosterAsync(itemId, Models.PictureTypes.Find(imageType).PageWidth, imageType);
 
                 return image is not null && PosterService.IsPicture(image.Bytes);
             }
@@ -1226,11 +1227,16 @@ public class JellyfinClient : IJellyfinClient
             }
 
             var pictures = new List<string>();
+            var listed = new Dictionary<string, string>();
 
             if (element.TryGetProperty("ImageTags", out var tags) &&
                 tags.ValueKind == JsonValueKind.Object)
             {
-                pictures.AddRange(tags.EnumerateObject().Select(tag => tag.Name));
+                foreach (var tag in tags.EnumerateObject())
+                {
+                    pictures.Add(tag.Name);
+                    listed[tag.Name] = tag.Value.ToString();
+                }
             }
 
             var backdrops =
@@ -1242,6 +1248,7 @@ public class JellyfinClient : IJellyfinClient
             if (backdrops > 0)
             {
                 pictures.Add("Backdrop");
+                listed["Backdrop"] = backdropTags[0].ToString();
             }
 
             var hasPoster = pictures.Contains("Primary");
@@ -1264,6 +1271,7 @@ public class JellyfinClient : IJellyfinClient
                     ProviderId(providerIds, "Imdb"))
                 {
                     Pictures = pictures,
+                    Tags = listed,
                     Backdrops = backdrops,
                     SeasonNumber = Number(element, "IndexNumber") is { } number ? (int)number : null
                 });

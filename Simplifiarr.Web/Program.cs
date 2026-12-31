@@ -40,6 +40,7 @@ builder.Services.AddHttpClient<IProwlarrClient, ProwlarrClient>()
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddHttpClient<IJellyfinClient, JellyfinClient>();
 builder.Services.AddSingleton<IPictureChanges>(_ => new PictureChanges());
+builder.Services.AddSingleton<IPictureCheck, PictureCheck>();
 builder.Services.AddHttpClient<IPosterService, PosterService>();
 
 builder.Services.AddSingleton<IFileScannerService, FileScannerService>();
@@ -167,7 +168,8 @@ builder.Services.AddSingleton<ICoverService>(services =>
         services.GetRequiredService<IHistoryService>(),
         $"Simplifiarr/{services.GetRequiredService<IUpdateService>().CurrentVersion} ( https://github.com/{UpdateService.Repository} )",
         async () => (await services.GetRequiredService<ISettingsService>().GetSettingsAsync()).HardcoverApiToken,
-        services.GetRequiredService<IPictureChanges>()));
+        services.GetRequiredService<IPictureChanges>(),
+        services.GetRequiredService<IPictureCheck>()));
 
 builder.Services.AddSingleton<IMusicEditorService>(services =>
     new MusicEditorService(
@@ -283,7 +285,7 @@ app.MapGet(
             var image =
                 await jellyfin.GetPosterAsync(
                     itemId,
-                    maxWidth: picture.Shape == "poster" ? 400 : 800,
+                    maxWidth: picture.PageWidth,
                     imageType: picture.Type,
                     index: Math.Clamp(index ?? 0, 0, 99));
 

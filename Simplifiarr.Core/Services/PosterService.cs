@@ -202,8 +202,7 @@ public class PosterService : IPosterService
 
         if (pictureType != PictureTypes.Backdrop)
         {
-            var previous =
-                await _jellyfin.GetPosterAsync(itemId, imageType: pictureType);
+            var previous = await PreviousAsync(itemId, pictureType);
 
             await _jellyfin.SetPosterAsync(itemId, image, contentType, pictureType);
             _changes?.Mark(itemId);
@@ -225,8 +224,7 @@ public class PosterService : IPosterService
 
         // To change the first one: add the new one, swap it to the front,
         // then remove the old first one, which is now at the end.
-        var first =
-            await _jellyfin.GetPosterAsync(itemId, imageType: pictureType);
+        var first = await PreviousAsync(itemId, pictureType);
 
         await _jellyfin.SetPosterAsync(itemId, image, contentType, pictureType);
         _changes?.Mark(itemId);
@@ -235,6 +233,12 @@ public class PosterService : IPosterService
 
         return new PictureChange(itemId, pictureType, first, false, count);
     }
+
+    /// <summary>The picture to put back on undo; none when it's broken, which mustn't stop it being replaced.</summary>
+    private async Task<JellyfinImage?> PreviousAsync(string itemId, string pictureType) =>
+        await _jellyfin.PosterShowsAsync(itemId, pictureType) == false
+            ? null
+            : await _jellyfin.GetPosterAsync(itemId, imageType: pictureType);
 
     public async Task<PictureChange> SetFromItemAsync(
         string itemId,

@@ -1,12 +1,15 @@
 @page "/posters"
 @rendermode InteractiveServer
+@implements IDisposable
 
 @using Simplifiarr.Core.Models
 @using Simplifiarr.Core.Services
+@using Simplifiarr.Core.Utilities
 
 @inject IJellyfinClient Jellyfin
 @inject IPosterService PosterService
 @inject IPictureChanges PictureChanges
+@inject IPictureCheck PictureCheck
 @inject ISettingsService SettingsService
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
@@ -120,6 +123,13 @@
             </div>
         </form>
 
+        @if (_toCheck > 0)
+        {
+            <p class="cell-note" role="status">
+                Checking for broken pictures... @_checkedSoFar of @_toCheck.@(_show == PictureShow.Missing ? " More can still be added to this list." : "")
+            </p>
+        }
+
         @if (!string.IsNullOrWhiteSpace(_error))
         {
             <div class="alert alert-warning">@_error</div>
@@ -152,7 +162,7 @@
                         {
                             <span class="poster-missing">
                                 <i class="bi bi-image" aria-hidden="true"></i>
-                                No poster
+                                @(item.IsBroken(PictureTypes.Poster) ? "Broken poster" : "No poster")
                             </span>
                         }
 
@@ -281,7 +291,7 @@ else
                             {
                                 <span class="poster-missing">
                                     <i class="bi bi-image" aria-hidden="true"></i>
-                                    No poster
+                                    @(season.IsBroken(PictureTypes.Poster) ? "Broken poster" : "No poster")
                                 </span>
                             }
 
@@ -368,7 +378,7 @@ else
             {
                 <span class="poster-missing">
                     <i class="bi bi-image" aria-hidden="true"></i>
-                    No @label
+                    @(_open.IsBroken(_type) ? "Broken" : "No") @label
                 </span>
             }
 
@@ -565,6 +575,9 @@ else
     /// is read and the list shows it a page at a time.
     /// </summary>
     private List<JellyfinPosterItem>? _matching;
+
+    /// <summary>With "Missing pictures" on, everything of this kind: any of it can turn out to have a broken one.</summary>
+    private List<JellyfinPosterItem>? _everyOne;
     private bool _isLoadingItems;
     private string? _error;
 
@@ -698,6 +711,11 @@ else
                     .Where(picture => picture.Type == PictureTypes.Poster || _chosen.Contains(picture.Type))
                     .Select(picture => picture.Type)
                     .ToList());
+
+        if (wanted)
+        {
+            StartChecking();
+        }
     }
 
     /// <summary>Every item of this kind that passes the Show filter, in the chosen order.</summary>
@@ -705,15 +723,21 @@ else
     {
         const int Batch = 500;
         var matching = new List<JellyfinPosterItem>();
+        var every = new List<JellyfinPosterItem>();
 
         for (var start = 0; ; start += Batch)
         {
             var page = await Jellyfin.FindPosterItemsAsync(_kind, _search, start, Batch, _sort);
 
-            matching.AddRange(page.Items.Where(Passes));
+            var items = PictureCheck.Marked(page.Items);
+
+            every.AddRange(items);
+            matching.AddRange(items.Where(Passes));
 
             if (page.Items.Count < Batch || start + Batch >= page.Total)
             {
+                _everyOne = _show == PictureShow.Missing ? every : null;
+
                 return matching;
             }
         }
@@ -770,6 +794,8 @@ else
         {
             _items = [];
             _total = 0;
+            _checking?.Cancel();
+            _toCheck = 0;
         }
 
         try
@@ -777,11 +803,12 @@ else
             if (_show == PictureShow.Everything)
             {
                 _matching = null;
+                _everyOne = null;
 
                 var page =
                     await Jellyfin.FindPosterItemsAsync(_kind, _search, _items.Count, limit, _sort);
 
-                _items = [.. _items, .. page.Items];
+                _items = [.. _items, .. PictureCheck.Marked(page.Items)];
                 _total = page.Total;
             }
             else
@@ -803,7 +830,140 @@ else
         {
             _isLoadingItems = false;
         }
+
+        // With "Missing pictures" on, everything is being checked already.
+        if (reset || _everyOne is null)
+        {
+            StartChecking();
+        }
     }
+
+    // ------------------------------------------------------ Broken pictures
+
+    private CancellationTokenSource? _checking;
+    private readonly CancellationTokenSource _leaving = new();
+    private int _toCheck;
+    private int _checkedSoFar;
+
+    /// <summary>
+    /// Asks Jellyfin for the pictures it lists for what's on the list (with
+    /// "Missing pictures" on, for everything of this kind), meanwhile, and
+    /// counts the ones it can't show as missing as they are found.
+    /// </summary>
+    private void StartChecking()
+    {
+        _checking?.Cancel();
+        _toCheck = 0;
+
+        if (_leaving.IsCancellationRequested)
+        {
+            return;
+        }
+
+        _checking = CancellationTokenSource.CreateLinkedTokenSource(_leaving.Token);
+
+        _ = CheckAsync(_everyOne ?? _items, _checking.Token, tellHowFar: true);
+    }
+
+    private async Task CheckAsync(IEnumerable<JellyfinPosterItem> items, CancellationToken token, bool tellHowFar = false)
+    {
+        var pictures =
+            items
+                .SelectMany(item =>
+                    PictureTypes.For(item.Type, _chosen)
+                        .Where(picture => item.Tags.ContainsKey(picture.Type))
+                        .Select(picture => new ListedPicture(item.Id, picture.Type, item.Tags[picture.Type])))
+                .ToList();
+
+        var lastShownUtc = DateTime.UtcNow;
+        var showing = new object();
+
+        void Tell(int done, int total)
+        {
+            lock (showing)
+            {
+                if (DateTime.UtcNow - lastShownUtc < TimeSpan.FromSeconds(1))
+                {
+                    return;
+                }
+
+                lastShownUtc = DateTime.UtcNow;
+            }
+
+            _ = InvokeAsync(() =>
+            {
+                if (token.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                (_checkedSoFar, _toCheck) = (done, total);
+                MarkBroken();
+                StateHasChanged();
+            });
+        }
+
+        try
+        {
+            await Task.Run(() => PictureCheck.CheckAsync(pictures, tellHowFar ? Tell : null, token), token);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        catch (Exception exception)
+        {
+            AppLog.Warn("Checking for broken pictures stopped.", exception);
+        }
+
+        await InvokeAsync(() =>
+        {
+            if (token.IsCancellationRequested)
+            {
+                return;
+            }
+
+            if (tellHowFar)
+            {
+                _toCheck = 0;
+            }
+
+            MarkBroken();
+            StateHasChanged();
+        });
+    }
+
+    /// <summary>Counts what the check found so far: broken pictures as missing, ones put right as not.</summary>
+    private void MarkBroken()
+    {
+        // A list being read is marked when it's in.
+        if (!_isLoadingItems)
+        {
+            if (_everyOne is not null && _show == PictureShow.Missing)
+            {
+                _everyOne = PictureCheck.Marked(_everyOne).ToList();
+
+                // What's shown stays, even if it was put right meanwhile.
+                var shown = _items.Select(item => item.Id).ToHashSet();
+
+                _matching = _everyOne.Where(item => Passes(item) || shown.Contains(item.Id)).ToList();
+                _items = _matching.Take(Math.Max(PageSize, _matching.FindLastIndex(item => shown.Contains(item.Id)) + 1)).ToList();
+                _total = _matching.Count;
+            }
+            else
+            {
+                _items = PictureCheck.Marked(_items).ToList();
+            }
+        }
+
+        _seasons = PictureCheck.Marked(_seasons).ToList();
+        _showSeasons = PictureCheck.Marked(_showSeasons).ToList();
+        _inside = PictureCheck.Marked(_inside).ToList();
+        _open = _open is null ? null : PictureCheck.Marked([_open])[0];
+        _series = _series is null ? null : PictureCheck.Marked([_series])[0];
+    }
+
+    public void Dispose() => _leaving.Cancel();
 
     // ---------------------------------------------------------------- Open
 
@@ -838,7 +998,20 @@ else
             }
         }
 
+        _ = CheckOpenAsync(item, loadSeasons);
+
         await Task.WhenAll(LoadOptionsAsync(), loadSeasons);
+    }
+
+    /// <summary>Checks the open one's pictures, and those of its seasons or of what's inside it.</summary>
+    private async Task CheckOpenAsync(JellyfinPosterItem item, Task loadSeasons)
+    {
+        await loadSeasons;
+
+        if (_open?.Id == item.Id && !_leaving.IsCancellationRequested)
+        {
+            await CheckAsync([item, .. _seasons, .. _inside], _leaving.Token);
+        }
     }
 
     private async Task OpenSeasonAsync(JellyfinPosterItem season)
@@ -967,6 +1140,7 @@ else
             }
 
             Replace(_items, item);
+            Replace(_everyOne ?? [], item);
             _version = DateTime.UtcNow.Ticks;
 
             // Another title may have been opened meanwhile.
@@ -1243,7 +1417,8 @@ else
     /// </summary>
     private async Task SetOrAskAsync(Func<BackdropChoice, Task<PictureChange>> change)
     {
-        if (_type == PictureTypes.Backdrop && _open!.Backdrops > 0)
+        // A broken one on its own is simply replaced.
+        if (_type == PictureTypes.Backdrop && _open!.Backdrops > (_open.IsBroken(_type) ? 1 : 0))
         {
             _pending = change;
             _message = null;
@@ -1356,7 +1531,10 @@ else
     {
         _open = _open!.With(type, has, backdrops);
 
+        PictureCheck.Forget(_open.Id, type);
+
         Replace(_items, _open);
+        Replace(_everyOne ?? [], _open);
         Replace(_seasons, _open);
 
         _version = DateTime.UtcNow.Ticks;
