@@ -387,7 +387,7 @@ public sealed class MusicBrainzClient : IMusicBrainzClient
     {
         var cached = cache && _cacheFolder is not null ? Path.Combine(_cacheFolder, CacheName(path)) : null;
 
-        if (cached is not null && File.Exists(cached) && DateTime.UtcNow - File.GetLastWriteTimeUtc(cached) < KeepFor)
+        if (cached is not null && File.Exists(cached) && DateTime.UtcNow - File.GetLastWriteTimeUtc(cached) < KeepFor && FreshLookups.Allows(File.GetLastWriteTimeUtc(cached)))
         {
             try
             {

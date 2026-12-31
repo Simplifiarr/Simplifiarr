@@ -867,6 +867,48 @@ public class MetadataMusicServiceTests : TempFolderTest
     }
 
     [TestMethod]
+    public async Task Checking_one_album_again_updates_only_that_album_where_it_is_on_the_list()
+    {
+        var library = Path.Combine(Folder, "music");
+
+        foreach (var name in new[] { "Album 1", "Album 2" })
+        {
+            await MakeTrack(Path.Combine(library, "Low Tide", name), "01 Pier.flac", "Pier", 1);
+            await MakeTrack(Path.Combine(library, "Low Tide", name), "02 Gulls.flac", "Gulls", 2);
+        }
+
+        var settings = new JellyfinSettings();
+        settings.Settings.DriveProfiles = [new DriveProfile { Name = "M", Enabled = true, MusicLibraryPath = library }];
+
+        var musicBrainz = new FakeMusicBrainz(AppleAlbum("Harbour Lights") with { Id = ReleaseId, Source = MusicAlbumSources.MusicBrainz }) { Reachable = false };
+        var fixer = Fixer(settings, musicBrainz, new FakeAlbumSource(MusicAlbumSources.Apple, AppleAlbum("Harbour Lights")));
+        fixer.MusicCatchUpPause = TimeSpan.FromMinutes(5);
+
+        await fixer.ScanAsync(MetadataKind.Music);
+        fixer.StopMusicCatchUp();
+
+        var state = fixer.State(MetadataKind.Music);
+        var (first, second) = (state.Reviews[0], state.Reviews[1]);
+
+        // Still no answer: it stays, and no longer says it's asked again by itself.
+        await fixer.CheckAgainAsync(MetadataKind.Music, first.Item.Id);
+        StringAssert.Contains(state.Reviews[0].Problem, "Check it again later");
+
+        musicBrainz.Reachable = true;
+        await fixer.CheckAgainAsync(MetadataKind.Music, first.Item.Id);
+
+        Assert.HasCount(2, state.Reviews);
+        Assert.AreEqual(first.Item.Id, state.Reviews[0].Item.Id, "It keeps its place.");
+        Assert.AreEqual(MusicAlbumSources.MusicBrainz, state.Reviews[0].MatchSource);
+        Assert.AreSame(second, state.Reviews[1], "The other album isn't looked at.");
+
+        // MusicBrainz's answer isn't lost to a check it doesn't answer.
+        musicBrainz.Reachable = false;
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => fixer.CheckAgainAsync(MetadataKind.Music, first.Item.Id));
+        Assert.AreEqual(MusicAlbumSources.MusicBrainz, state.Reviews[0].MatchSource);
+    }
+
+    [TestMethod]
     public async Task Going_back_to_MusicBrainz_gives_up_after_rounds_without_an_answer_and_says_so()
     {
         var library = Path.Combine(Folder, "music");

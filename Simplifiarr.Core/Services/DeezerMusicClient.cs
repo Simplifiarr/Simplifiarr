@@ -159,7 +159,7 @@ public sealed class DeezerMusicClient : IMusicAlbumSource
     {
         var cached = cacheName is not null && _cacheFolder is not null ? Path.Combine(_cacheFolder, cacheName) : null;
 
-        if (cached is not null && File.Exists(cached) && DateTime.UtcNow - File.GetLastWriteTimeUtc(cached) < KeepFor)
+        if (cached is not null && File.Exists(cached) && DateTime.UtcNow - File.GetLastWriteTimeUtc(cached) < KeepFor && FreshLookups.Allows(File.GetLastWriteTimeUtc(cached)))
         {
             try
             {

@@ -451,7 +451,7 @@ public class TvdbSource : IMetadataSource
 
     private async Task<string?> GetAsync(string pathAndQuery, SimplifiarrSettings settings, CancellationToken cancellationToken)
     {
-        if (_cache.TryGetValue(pathAndQuery, out var kept) && DateTime.UtcNow - kept.Fetched < KeptFor)
+        if (_cache.TryGetValue(pathAndQuery, out var kept) && DateTime.UtcNow - kept.Fetched < KeptFor && FreshLookups.Allows(kept.Fetched))
         {
             return kept.Json.Length == 0 ? null : kept.Json;
         }

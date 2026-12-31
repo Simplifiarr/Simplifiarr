@@ -42,7 +42,7 @@ public sealed class TmdbClient
             Api + pathAndQuery +
             (bearer ? string.Empty : $"{(pathAndQuery.Contains('?') ? '&' : '?')}api_key={Uri.EscapeDataString(key)}");
 
-        if (_cache.TryGetValue(pathAndQuery, out var kept) && DateTime.UtcNow - kept.Fetched < KeptFor)
+        if (_cache.TryGetValue(pathAndQuery, out var kept) && DateTime.UtcNow - kept.Fetched < KeptFor && FreshLookups.Allows(kept.Fetched))
         {
             return kept.Json.Length == 0 ? null : kept.Json;
         }
@@ -106,7 +106,7 @@ public sealed class TmdbClient
         {
             _notFound ??= JsonFileStore.Load<Dictionary<string, DateTime>>(AppPaths.DataFile(NotFoundFileName)) ?? [];
 
-            return _notFound.TryGetValue(pathAndQuery, out var at) && DateTime.UtcNow - at < NotFoundKeptFor;
+            return _notFound.TryGetValue(pathAndQuery, out var at) && DateTime.UtcNow - at < NotFoundKeptFor && FreshLookups.Allows(at);
         }
     }
 

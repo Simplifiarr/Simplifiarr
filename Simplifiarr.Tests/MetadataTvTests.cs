@@ -807,6 +807,24 @@ public class MetadataFixerTvTests : TempFolderTest
     }
 
     [TestMethod]
+    public async Task Checking_a_show_again_asks_the_site_afresh_where_an_ordinary_look_up_does_not()
+    {
+        await _fixer.ScanAsync(MetadataKind.Tv);
+
+        _web.Tmdb["tv/500/season/1?language=en-US"] = TvTestData.TmdbSeason1.Replace("The Long Night", "The Other Night");
+
+        string Title() =>
+            _fixer.State(MetadataKind.Tv).Reviews.Single(review => review.Item.Level == MetadataLevel.Episode)
+                .Changes.Single(change => change.Field == MetadataFields.Title).New.Single();
+
+        await _fixer.RecheckAsync(MetadataKind.Tv, "s1", null);
+        Assert.AreEqual("The Long Night", Title(), "What TMDB said minutes ago is used.");
+
+        await _fixer.CheckAgainAsync(MetadataKind.Tv, "s1");
+        Assert.AreEqual("The Other Night", Title());
+    }
+
+    [TestMethod]
     public void A_typed_id_or_page_address_says_which_site_it_is_from()
     {
         Assert.AreEqual("tvdb:81189", MetadataIds.Parse("81189", "tvdb"));

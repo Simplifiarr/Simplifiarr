@@ -100,13 +100,9 @@ public partial class MetadataFixerService
 
         lock (state)
         {
-            state.Reviews.RemoveAll(existing => existing.Item.Id == path);
+            var listed = review.Changes.Count > 0 || review.Match == MetadataMatch.None || review.Problem is not null;
 
-            if ((review.Changes.Count > 0 || review.Match == MetadataMatch.None || review.Problem is not null) &&
-                _decisions.Screen(MetadataKind.Books, review) is { } kept)
-            {
-                state.Reviews.Add(kept);
-            }
+            Relist(state, path, listed ? _decisions.Screen(MetadataKind.Books, review) : null);
         }
 
         Changed?.Invoke();

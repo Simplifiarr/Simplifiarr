@@ -83,6 +83,12 @@ public interface IMetadataFixerService
     /// <summary>Looks one item up again, by an id someone picked when given.</summary>
     Task<MetadataReview> RecheckAsync(MetadataKind kind, string itemId, string? chosenId, bool edited = false);
 
+    /// <summary>
+    /// Checks one item again now, asking its sites afresh rather than using
+    /// what they answered before. The rest of the list stays as it is.
+    /// </summary>
+    Task<MetadataReview> CheckAgainAsync(MetadataKind kind, string itemId);
+
     /// <summary>These albums' artist was typed in by hand: a check doesn't offer another while they have it.</summary>
     void KeepAlbumArtist(IReadOnlyList<string> folders, string artist);
 
@@ -1048,6 +1054,26 @@ public partial class MetadataFixerService : IMetadataFixerService
         }
     }
 
+    public async Task<MetadataReview> CheckAgainAsync(MetadataKind kind, string itemId)
+    {
+        FreshLookups.Begin();
+
+        return await RecheckAsync(kind, itemId, null);
+    }
+
+    /// <summary>Puts an item's new review where its old one was on the list; null takes it off.</summary>
+    private static void Relist(MetadataScanState state, string itemId, MetadataReview? review)
+    {
+        var index = state.Reviews.FindIndex(existing => existing.Item.Id == itemId);
+
+        state.Reviews.RemoveAll(existing => existing.Item.Id == itemId);
+
+        if (review is not null)
+        {
+            state.Reviews.Insert(index >= 0 ? index : state.Reviews.Count, review);
+        }
+    }
+
     private async Task<MetadataReview> RecheckOneAsync(MetadataKind kind, string itemId, string? chosenId)
     {
         if (kind == MetadataKind.Music)
@@ -1101,9 +1127,9 @@ public partial class MetadataFixerService : IMetadataFixerService
                 var numbering = new NumberingRun(this, settings, CancellationToken.None);
                 var all = (await _jellyfin.GetMetadataItemsAsync("Episode", item.Id)).Select(element => JellyfinMetadataMap.FromJellyfin(element, kind)).ToList();
 
-                foreach (var listed in all)
+                foreach (var entry in all)
                 {
-                    var episode = listed;
+                    var episode = entry;
 
                     if (episode.Id.Length == 0 ||
                         episode.Path.Length == 0 ||
@@ -1139,30 +1165,21 @@ public partial class MetadataFixerService : IMetadataFixerService
             }
         }
 
+        review = Blocked(review);
+
         var state = State(kind);
+
+        // Found, with nothing left to change: off the list, as in a whole check.
+        var listed = review.Changes.Count > 0 || review.Match == MetadataMatch.None || review.Problem is not null || review.Film is not null;
 
         lock (state)
         {
-            var index = state.Reviews.FindIndex(existing => existing.Item.Id == itemId);
-            var kept = _decisions.Screen(kind, review);
-
-            if (index >= 0 && kept is not null)
-            {
-                state.Reviews[index] = kept;
-            }
-            else if (index >= 0)
-            {
-                state.Reviews.RemoveAt(index);
-            }
-            else if (kept is not null)
-            {
-                state.Reviews.Add(kept);
-            }
+            Relist(state, itemId, listed ? _decisions.Screen(kind, review) : null);
 
             if (item.Level == MetadataLevel.Series && review.Match != MetadataMatch.None)
             {
                 state.Reviews.RemoveAll(existing => existing.Item.Level == MetadataLevel.Episode && existing.Item.SeriesId == itemId);
-                state.Reviews.AddRange(episodes.Select(episode => _decisions.Screen(kind, episode)).OfType<MetadataReview>());
+                state.Reviews.AddRange(episodes.Select(Blocked).Select(episode => _decisions.Screen(kind, episode)).OfType<MetadataReview>());
             }
         }
 

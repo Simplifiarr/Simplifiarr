@@ -609,7 +609,9 @@ public partial class MetadataFixerService
 
         var note =
             match is not null && match.Release.Source != MusicAlbumSources.MusicBrainz && musicBrainzUnanswered && needed.Contains(MetadataFields.Ids)
-                ? "MusicBrainz didn't answer, so its IDs aren't here yet; it's asked again once the check is done."
+                ? patient
+                    ? "MusicBrainz didn't answer, so its IDs aren't here yet. Check it again later."
+                    : "MusicBrainz didn't answer, so its IDs aren't here yet; it's asked again once the check is done."
                 : null;
 
         var review = MusicAlbumPlanner.Plan(item, album.Tracks, unwritable, match, genres, rules, byId, note, answers);
@@ -872,7 +874,7 @@ public partial class MetadataFixerService
         var seeding = await SeedingCheck.CreateAsync(_torrents);
         var toJellyfin = await _tagTarget.ToJellyfinAsync();
         // Someone is waiting on this one: MusicBrainz's pauses are waited out.
-        var (review, outcome, _, _) = await MusicReviewAsync(musicBrainz, MusicBackupsFor(rules), _listener, album, rules, seeding, toJellyfin, chosenId, false, CancellationToken.None, _trackAnswers.GetValueOrDefault(folder), patient: true, fresh: _freshStart.For(folder));
+        var (review, outcome, _, later) = await MusicReviewAsync(musicBrainz, MusicBackupsFor(rules), _listener, album, rules, seeding, toJellyfin, chosenId, false, CancellationToken.None, _trackAnswers.GetValueOrDefault(folder), patient: true, fresh: _freshStart.For(folder));
 
         if (outcome == MusicOutcome.Unanswered)
         {
@@ -890,12 +892,14 @@ public partial class MetadataFixerService
 
         lock (state)
         {
-            state.Reviews.RemoveAll(existing => existing.Item.Id == folder);
-
-            if (outcome == MusicOutcome.Listed && _decisions.Screen(MetadataKind.Music, review) is { } kept)
+            // Asked afresh and no answer: what MusicBrainz said before is better than nothing.
+            if (later && FreshLookups.Active &&
+                state.Reviews.Any(existing => existing.Item.Id == folder && existing.MatchSource == MusicAlbumSources.MusicBrainz))
             {
-                state.Reviews.Add(kept);
+                throw new InvalidOperationException("MusicBrainz isn't answering right now (it's busy or down), so the album is left as it was. Try again later.");
             }
+
+            Relist(state, folder, outcome == MusicOutcome.Listed ? _decisions.Screen(MetadataKind.Music, review) : null);
         }
 
         Changed?.Invoke();

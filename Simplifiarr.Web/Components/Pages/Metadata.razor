@@ -383,6 +383,7 @@ else if (_settings is not null)
                                     Wrong show...
                                 </button>
                                 <MoreMenu Title="More for this show">
+                                    @CheckAgainButton(group.Key, group.Name)
                                     @EditButton(group.Key)
                                     <button type="button" class="btn btn-link btn-sm" title="It's right as it is: never suggest changes to this show or its episodes. Undo it under Handled." @onclick="() => LockShowAsync(group.Key)">
                                         <i class="bi bi-check2-circle" aria-hidden="true"></i> Leave as is
@@ -1127,6 +1128,79 @@ else if (_settings is not null)
         }
     }
 
+    // Items being checked again on their own.
+    private readonly HashSet<string> _checking = [];
+
+    /// <summary>"Check again": looks just this one up again, now.</summary>
+    private RenderFragment CheckAgainButton(string itemId, string name) => __builder =>
+    {
+        var busy = _checking.Contains(itemId);
+
+        <button type="button" class="btn btn-link btn-sm" disabled="@(busy || _applying)" title="Look just this one up again now, without checking the rest" @onclick="() => CheckAgainAsync(itemId, name)">
+            <i class="bi bi-@(busy ? "hourglass-split" : "arrow-repeat")" aria-hidden="true"></i> @(busy ? "Checking..." : "Check again")
+        </button>
+    };
+
+    private async Task CheckAgainAsync(string itemId, string name)
+    {
+        var kind = _kind;
+
+        if (!_checking.Add(itemId))
+        {
+            return;
+        }
+
+        var before = Fixer.State(kind).Reviews.FirstOrDefault(review => review.Item.Id == itemId);
+        string message;
+        var ok = true;
+
+        _message = null;
+
+        try
+        {
+            await Fixer.CheckAgainAsync(kind, itemId);
+
+            var now = Fixer.State(kind).Reviews.FirstOrDefault(review => review.Item.Id == itemId);
+
+            // A different answer than the one ticked (or not): ticked only when it's sure, as after a whole check.
+            if (now is null || now.Match != before?.Match || now.MatchId != before.MatchId)
+            {
+                Pick(itemId, now is { Match: MetadataMatch.Exact, Changes.Count: > 0 });
+            }
+
+            _seen.Add(itemId);
+
+            // What was about to be applied may have changed.
+            _confirm = null;
+
+            message = now is null
+                ? $"{name}: checked again. Nothing left to change on it."
+                : MetadataLists.Of(now) switch
+                {
+                    MetadataList.Waiting => $"{name}: checked again. MusicBrainz still didn't answer, so it's still waiting.",
+                    MetadataList.NotFound => $"{name}: checked again. {now.Problem ?? "Still not found."}",
+                    _ => $"{name}: checked again. It's under To review. {now.Problem}".TrimEnd()
+                };
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or HttpRequestException or IOException or TaskCanceledException)
+        {
+            ok = false;
+            message = $"{name}: {exception.Message}";
+        }
+        finally
+        {
+            _checking.Remove(itemId);
+        }
+
+        // Another tab was opened meanwhile: its messages aren't about this one.
+        if (_kind == kind)
+        {
+            _messageOk = ok;
+            _message = message;
+            _problems = [];
+        }
+    }
+
     private string? _editing;
 
     /// <summary>"Find it..." / "Wrong show..." / "Not this one...": say which it really is.</summary>
@@ -1448,7 +1522,15 @@ else if (_settings is not null)
                 {
                     @ChooseButton(item, review)
                 }
+                @if (!episode)
+                {
+                    @CheckAgainButton(item.Id, item.DisplayName)
+                }
                 <MoreMenu Title="More for this one">
+                    @if (episode)
+                    {
+                        @CheckAgainButton(item.Id, item.DisplayName)
+                    }
                     @if (!episode && !chooseOut)
                     {
                         @ChooseButton(item, review)
