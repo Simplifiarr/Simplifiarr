@@ -6,6 +6,7 @@
 @using Simplifiarr.Core.Models
 @using Simplifiarr.Core.Services
 @using Simplifiarr.Core.Services.Metadata
+@using Simplifiarr.Core.Utilities
 
 @inject ICoverService CoverService
 @inject IMetadataFixerService Fixer
@@ -91,6 +92,11 @@
                 @(result?.Done == true ? "This is the one you chose." : $"Choosing another replaces this one{(isArtist ? "" : ", in the title's folder too")}.")
             </div>
         </div>
+    }
+
+    @if (_open.IsBroken && result?.Done != true)
+    {
+        <p class="cell-note">Jellyfin lists a picture for this, but it's broken: the file is gone or can't be shown. Choosing one here puts it right.</p>
     }
 
     @foreach (var note in suggestion?.Notes ?? [])
@@ -321,6 +327,11 @@ else
                 compare. Each cover is fetched at the full size the site has; anything under 1000 pixels is marked small.
                 "Add every sure match" adds only exact and close covers that aren't small; the rest are yours to look at.
             </p>
+            <p class="mb-2">
+                <strong>Broken pictures count as missing.</strong> When Jellyfin lists a picture but its file is gone or
+                can't be shown, the title is listed with the ones without a cover, and an artist or author with the ones
+                without a photo. Every picture is checked when this page opens.
+            </p>
             <p class="mb-0">
                 A cover is saved in the title's own folder, as cover.jpg for a book and folder.jpg for an album or
                 audiobook (the names Jellyfin reads), then Jellyfin is asked to pick it up. Choosing a cover for a title
@@ -360,6 +371,11 @@ else
         @if (!string.IsNullOrWhiteSpace(_error))
         {
             <div class="alert alert-warning">@_error</div>
+        }
+
+        @if (_toCheck > 0)
+        {
+            <p class="cell-note" role="status">Checking for broken pictures... @_checkedSoFar of @_toCheck. The counts below can still go up.</p>
         }
 
         <div class="d-flex flex-wrap gap-2 mb-3" role="group" aria-label="What to show">
@@ -634,7 +650,7 @@ else
                 <div class="alert alert-info" role="alert">
                     <strong>Add @Sure.Count cover@(Sure.Count == 1 ? "" : "s")?</strong>
                     Each is saved in its title's folder (or given to Jellyfin when it can't be), and Jellyfin is asked to show it.
-                    Nothing already there is replaced.
+                    Nothing already there is replaced, except covers that are broken.
                     <div class="d-flex flex-wrap gap-2 mt-2">
                         <button type="button" class="btn btn-primary btn-sm" @onclick="AddSureAsync">Add them</button>
                         <button type="button" class="btn btn-secondary btn-sm" @onclick="() => _confirming = false">Cancel</button>
@@ -765,6 +781,11 @@ else
                             @if (item.Year is { } year)
                             {
                                 <span class="cell-note">@year.ToString(System.Globalization.CultureInfo.InvariantCulture)</span>
+                            }
+
+                            @if (item.IsBroken && result?.Done != true)
+                            {
+                                <span class="cell-note">The cover it has is broken</span>
                             }
 
                             @if (best is not null)
@@ -1072,6 +1093,116 @@ else
         }
 
         // The open title as Jellyfin has it now (its new cover, after adding one).
+        if (_open is { } open)
+        {
+            _open = Latest(open);
+        }
+
+        StartChecking();
+    }
+
+    // --------------------------------------------------- Broken pictures
+
+    private CancellationTokenSource? _checking;
+    private int _toCheck;
+    private int _checkedSoFar;
+
+    /// <summary>
+    /// Asks Jellyfin for every picture it lists, meanwhile, and counts the
+    /// ones it can't show as missing as they are found.
+    /// </summary>
+    private void StartChecking()
+    {
+        _checking?.Cancel();
+        _checking = new CancellationTokenSource();
+        _toCheck = 0;
+
+        var token = _checking.Token;
+        var items = _all.Values.SelectMany(list => list).Concat(_artists).Concat(_authors).ToList();
+        var lastShownUtc = DateTime.UtcNow;
+        var showing = new object();
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await CoverService.CheckAsync(items, (done, total) =>
+                {
+                    lock (showing)
+                    {
+                        if (DateTime.UtcNow - lastShownUtc < TimeSpan.FromSeconds(1))
+                        {
+                            return;
+                        }
+
+                        lastShownUtc = DateTime.UtcNow;
+                    }
+
+                    _ = InvokeAsync(() =>
+                    {
+                        if (token.IsCancellationRequested)
+                        {
+                            return;
+                        }
+
+                        (_checkedSoFar, _toCheck) = (done, total);
+                        MarkBroken();
+                        StateHasChanged();
+                    });
+                }, token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception exception)
+            {
+                AppLog.Warn("Checking for broken pictures stopped.", exception);
+            }
+
+            await InvokeAsync(() =>
+            {
+                if (token.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                _toCheck = 0;
+                MarkBroken();
+
+                // The broken ones found are looked for with the rest.
+                if (_view == View.Missing && (_missing.GetValueOrDefault(_kind) ?? []).Any(item => item.IsBroken && !_found.ContainsKey(item.Id)))
+                {
+                    StartLooking();
+                }
+
+                StateHasChanged();
+            });
+        }, token);
+    }
+
+    /// <summary>Counts what the check found so far: broken ones as missing, ones put right as not.</summary>
+    private void MarkBroken()
+    {
+        foreach (var kind in _all.Keys.ToList())
+        {
+            var all = _all[kind] = CoverService.Marked(_all[kind]).ToList();
+
+            if (!_missing.TryGetValue(kind, out var missing))
+            {
+                continue;
+            }
+
+            var shown = all.Where(item => item.HasCover).Select(item => item.Id).ToHashSet();
+            var listed = missing.Select(item => item.Id).ToHashSet();
+
+            missing.RemoveAll(item => item.IsBroken && !Added(item) && shown.Contains(item.Id));
+            missing.AddRange(all.Where(item => item.IsBroken && !listed.Contains(item.Id) && !CoverService.IsSkipped(item.Id)));
+        }
+
+        _artists = CoverService.Marked(_artists).ToList();
+        _authors = CoverService.Marked(_authors).ToList();
+
         if (_open is { } open)
         {
             _open = Latest(open);
@@ -1755,5 +1886,7 @@ else
     {
         _looking?.Cancel();
         _looking?.Dispose();
+        _checking?.Cancel();
+        _checking?.Dispose();
     }
 }

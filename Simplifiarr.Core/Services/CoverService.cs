@@ -14,8 +14,19 @@ public interface ICoverService
     /// <summary>Every title (or album artist) of this kind in Jellyfin, with or without a cover.</summary>
     Task<IReadOnlyList<CoverItem>> AllAsync(CoverKind kind);
 
-    /// <summary>Titles of this kind Jellyfin shows without a cover, less any skipped.</summary>
+    /// <summary>Titles of this kind without a cover, or with a broken one, less any skipped.</summary>
     Task<IReadOnlyList<CoverItem>> MissingAsync(CoverKind kind);
+
+    /// <summary>
+    /// Asks Jellyfin for each of these titles' covers, to find the ones it
+    /// lists but can't show, telling <paramref name="done"/> how many are
+    /// checked. Ones that showed a short while ago aren't asked for again.
+    /// <see cref="Marked"/> gives the outcome.
+    /// </summary>
+    Task CheckAsync(IReadOnlyList<CoverItem> items, Action<int, int>? done = null, CancellationToken cancellation = default);
+
+    /// <summary>These titles, with the covers found broken counted as missing.</summary>
+    IReadOnlyList<CoverItem> Marked(IEnumerable<CoverItem> items);
 
     /// <summary>What was found for this title earlier, if anything.</summary>
     CoverSuggestion? Found(string itemId);
@@ -82,9 +93,11 @@ public sealed partial class CoverService : ICoverService
     private const string Hardcover = "https://api.hardcover.app/v1/graphql";
 
     private const int FindAtOnce = 4;
+    private const int CheckAtOnce = 6;
     private const int SizeProbeBytes = 128 * 1024;
 
     private static readonly TimeSpan FoundKeptFor = TimeSpan.FromHours(6);
+    private static readonly TimeSpan ShowsKeptFor = TimeSpan.FromHours(6);
     private static readonly TimeSpan FoldersKeptFor = TimeSpan.FromMinutes(10);
 
     private static readonly string[] BookExtensions =
@@ -108,6 +121,10 @@ public sealed partial class CoverService : ICoverService
 
     private readonly ConcurrentDictionary<string, (DateTime FoundUtc, CoverSuggestion Suggestion)> _found = new();
     private readonly ConcurrentDictionary<string, (DateTime AskedUtc, Task<IReadOnlyList<(CoverOption Option, string Title, string Artist)>?> Albums)> _artistAlbums = new();
+
+    /// <summary>Item id -> whether the cover with this tag could be shown when last asked for.</summary>
+    private readonly ConcurrentDictionary<string, (string Tag, bool Shows, DateTime CheckedUtc)> _checked = new();
+
     private HashSet<string> _skipped;
     private (DateTime ReadUtc, IReadOnlyList<string> Folders)? _libraryFolders;
 
@@ -159,12 +176,54 @@ public sealed partial class CoverService : ICoverService
         }
     }
 
-    public Task<IReadOnlyList<CoverItem>> AllAsync(CoverKind kind) =>
-        _jellyfin.GetCoverItemsAsync(kind);
+    public async Task<IReadOnlyList<CoverItem>> AllAsync(CoverKind kind) =>
+        Marked(await _jellyfin.GetCoverItemsAsync(kind));
+
+    public async Task CheckAsync(IReadOnlyList<CoverItem> items, Action<int, int>? done = null, CancellationToken cancellation = default)
+    {
+        // Broken ones are always asked for again, so one put right (or on a
+        // drive that is back) stops being counted.
+        var todo =
+            items
+                .Where(item => item.CoverTag.Length > 0)
+                .Where(item => !(_checked.TryGetValue(item.Id, out var last) &&
+                                 last.Shows &&
+                                 last.Tag == item.CoverTag &&
+                                 DateTime.UtcNow - last.CheckedUtc < ShowsKeptFor))
+                .ToList();
+
+        var count = 0;
+
+        await Parallel.ForEachAsync(
+            todo,
+            new ParallelOptions { MaxDegreeOfParallelism = CheckAtOnce, CancellationToken = cancellation },
+            async (item, token) =>
+            {
+                // No answer says nothing about the cover: what was known stays.
+                if (await _jellyfin.PosterShowsAsync(item.Id, token) is { } shows)
+                {
+                    _checked[item.Id] = (item.CoverTag, shows, DateTime.UtcNow);
+                }
+
+                done?.Invoke(Interlocked.Increment(ref count), todo.Count);
+            });
+    }
+
+    public IReadOnlyList<CoverItem> Marked(IEnumerable<CoverItem> items) =>
+        items
+            .Select(item =>
+                item.CoverTag.Length > 0 && _checked.TryGetValue(item.Id, out var last) && last.Tag == item.CoverTag
+                    ? item with { HasCover = last.Shows, IsBroken = !last.Shows }
+                    : item)
+            .ToList();
 
     public async Task<IReadOnlyList<CoverItem>> MissingAsync(CoverKind kind)
     {
         var items = await _jellyfin.GetCoverItemsAsync(kind);
+
+        await CheckAsync(items);
+
+        items = Marked(items);
 
         lock (_sync)
         {
@@ -1619,6 +1678,7 @@ public sealed partial class CoverService : ICoverService
             if (result.Done)
             {
                 _found.TryRemove(item.Id, out _);
+                _checked.TryRemove(item.Id, out _);
                 _changes?.Mark(item.Id);
             }
 
@@ -1640,7 +1700,8 @@ public sealed partial class CoverService : ICoverService
     /// album or audiobook (the names Jellyfin reads for each), in the
     /// title's own folder. Not when the folder holds other titles or is a
     /// library's own folder; and when it already has a cover picture, only
-    /// when <paramref name="replace"/> (the pictures it replaces are listed).
+    /// when <paramref name="replace"/> (the pictures it replaces are listed)
+    /// or when its cover is broken and so is every picture there.
     /// Never for an artist: Jellyfin keeps their pictures itself.
     /// </summary>
     public static CoverTarget TargetFor(CoverItem item, string contentType, IReadOnlyCollection<string> libraryFolders, bool replace = false)
@@ -1700,12 +1761,28 @@ public sealed partial class CoverService : ICoverService
                     PictureExtensions.Contains(Path.GetExtension(file), StringComparer.OrdinalIgnoreCase))
                 .ToList();
 
-        if (existing.Count > 0 && !replace)
+        if (!replace && existing.FirstOrDefault(file => !item.IsBroken || !IsBrokenFile(file)) is { } kept)
         {
-            return new CoverTarget(null, $"its folder already has {Path.GetFileName(existing[0])}, which is left as it is");
+            return new CoverTarget(null, $"its folder already has {Path.GetFileName(kept)}, which is left as it is");
         }
 
         return new CoverTarget(Path.Combine(full, name), null) { Replaces = existing };
+    }
+
+    /// <summary>Read, and not a picture (empty, say). One that can't be read might be fine.</summary>
+    private static bool IsBrokenFile(string file)
+    {
+        try
+        {
+            using var stream = File.OpenRead(file);
+            var start = new byte[1024];
+
+            return !PosterService.IsPicture(start.AsSpan(0, stream.ReadAtLeast(start, start.Length, throwOnEndOfStream: false)));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     private static bool TryWrite(string file, byte[] image, IReadOnlyList<string> replaces, out string? whyNot)

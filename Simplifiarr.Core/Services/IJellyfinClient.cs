@@ -244,6 +244,15 @@ public interface IJellyfinClient
         int index = 0);
 
     /// <summary>
+    /// Whether the poster Jellyfin lists for an item can be shown: false
+    /// when its file is gone or isn't a picture, null when Jellyfin
+    /// couldn't say (it didn't answer, or was busy).
+    /// </summary>
+    Task<bool?> PosterShowsAsync(
+        string itemId,
+        CancellationToken cancellation = default);
+
+    /// <summary>
     /// Replaces an item's picture of this type with this image. For a type
     /// it can have several of (backdrops), Jellyfin adds it to the end.
     /// </summary>

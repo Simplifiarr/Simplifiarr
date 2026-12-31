@@ -38,6 +38,9 @@ internal sealed class FakeCoverWeb : HttpMessageHandler
     /// <summary>Item id -> the cover tag Jellyfin keeps showing, whatever is saved or refreshed.</summary>
     public Dictionary<string, string> Tags { get; } = [];
 
+    /// <summary>Item id -> what Jellyfin answers when asked for its cover (an empty picture: "not found").</summary>
+    public Dictionary<string, (HttpStatusCode Status, byte[] Body)> Pictures { get; } = [];
+
     /// <summary>Sites that answer "busy" to everything.</summary>
     public HashSet<string> Down { get; } = [];
 
@@ -113,6 +116,11 @@ internal sealed class FakeCoverWeb : HttpMessageHandler
         if (parts is ["Items", _, "RemoteImages"])
         {
             return Send(new { Images = Array.Empty<object>() });
+        }
+
+        if (parts is ["Items", var asked, "Images", "Primary"] && request.Method == HttpMethod.Get && Pictures.TryGetValue(asked, out var picture))
+        {
+            return new HttpResponseMessage(picture.Status) { Content = new ByteArrayContent(picture.Body) };
         }
 
         if (parts is ["Items", var uploaded, "Images", "Primary"] && request.Method == HttpMethod.Post)
@@ -772,12 +780,74 @@ public class CoverServiceTests : TempFolderTest
         Assert.IsEmpty(_web.Uploads);
     }
 
+    private void ListedWithCover(string id) =>
+        _web.Items.Add(new { Id = id, Name = id, Type = "MusicAlbum", AlbumArtist = "The Band", Path = $@"X:\Music\{id}", ImageTags = new Dictionary<string, string> { ["Primary"] = "tag" } });
+
+    [TestMethod]
+    public async Task A_cover_jellyfin_lists_but_cant_show_counts_as_missing()
+    {
+        foreach (var id in new[] { "fine", "gone", "empty", "page", "error", "busy", "gif" })
+        {
+            ListedWithCover(id);
+        }
+
+        _web.Pictures["fine"] = (HttpStatusCode.OK, Jpeg(400, 400));
+        _web.Pictures["gif"] = (HttpStatusCode.OK, "GIF89a..."u8.ToArray());
+        _web.Pictures["empty"] = (HttpStatusCode.OK, []);
+        _web.Pictures["page"] = (HttpStatusCode.OK, "<html></html>"u8.ToArray());
+        _web.Pictures["error"] = (HttpStatusCode.InternalServerError, []);
+        _web.Pictures["busy"] = (HttpStatusCode.ServiceUnavailable, []);
+
+        var missing = await _covers.MissingAsync(CoverKind.Album);
+
+        CollectionAssert.AreEquivalent(new[] { "gone", "empty", "page", "error" }, missing.Select(item => item.Id).ToArray(), "A busy Jellyfin says nothing about the cover.");
+        Assert.IsTrue(missing.All(item => item.IsBroken && !item.HasCover));
+        CollectionAssert.AreEquivalent(new[] { "fine", "busy", "gif" }, (await _covers.AllAsync(CoverKind.Album)).Where(item => item.HasCover).Select(item => item.Id).ToArray());
+    }
+
+    [TestMethod]
+    public async Task A_broken_cover_put_right_stops_counting_and_good_ones_arent_asked_for_again()
+    {
+        ListedWithCover("m1");
+        ListedWithCover("m2");
+        _web.Pictures["m2"] = (HttpStatusCode.OK, Jpeg(400, 400));
+
+        Assert.AreEqual("m1", (await _covers.MissingAsync(CoverKind.Album)).Single().Id);
+
+        _web.Pictures["m1"] = (HttpStatusCode.OK, Jpeg(400, 400));
+
+        Assert.IsEmpty(await _covers.MissingAsync(CoverKind.Album));
+        Assert.HasCount(1, _web.Requests.Where(request => request.Contains("/Items/m2/Images/")));
+    }
+
+    [TestMethod]
+    public void A_broken_cover_is_replaced_in_its_folder_but_a_good_picture_there_is_left()
+    {
+        var album = Path.Combine(Folder, "Library", "The Band", "Summer Lights");
+        Directory.CreateDirectory(album);
+        File.WriteAllBytes(Path.Combine(album, "folder.jpg"), []);
+
+        var item = Album("m1", album) with { IsBroken = true, CoverTag = "old" };
+
+        Assert.AreEqual(Path.Combine(album, "folder.jpg"), CoverService.TargetFor(item, "image/jpeg", []).File);
+        Assert.IsNull(CoverService.TargetFor(item with { IsBroken = false }, "image/jpeg", []).File);
+
+        File.WriteAllBytes(Path.Combine(album, "cover.jpg"), Jpeg(400, 400));
+
+        var target = CoverService.TargetFor(item, "image/jpeg", []);
+
+        Assert.IsNull(target.File);
+        Assert.Contains("cover.jpg", target.WhyNot!);
+    }
+
     [TestMethod]
     public async Task Only_titles_without_a_cover_are_listed_and_skipped_ones_stay_out()
     {
         _web.Items.Add(new { Id = "m1", Name = "Summer Lights", Type = "MusicAlbum", AlbumArtist = "The Band", Path = @"X:\Music\Summer Lights", ImageTags = new Dictionary<string, string>() });
         _web.Items.Add(new { Id = "m2", Name = "Night Drive", Type = "MusicAlbum", AlbumArtist = "The Band", Path = @"X:\Music\Night Drive", ImageTags = new Dictionary<string, string> { ["Primary"] = "tag" } });
         _web.Items.Add(new { Id = "m3", Name = "Greatest Hits", Type = "MusicAlbum", AlbumArtist = "someone@example.com", Path = @"X:\Music\Greatest Hits", ImageTags = new Dictionary<string, string>(), ProviderIds = new { MusicBrainzReleaseGroup = "rg9" } });
+
+        _web.Pictures["m2"] = (HttpStatusCode.OK, Jpeg(400, 400));
 
         var missing = await _covers.MissingAsync(CoverKind.Album);
 

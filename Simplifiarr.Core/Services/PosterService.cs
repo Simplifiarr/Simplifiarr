@@ -299,6 +299,18 @@ public class PosterService : IPosterService
         return null;
     }
 
+    /// <summary>
+    /// Whether this is a picture of any kind a browser shows, including the
+    /// ones Simplifiarr doesn't add itself (GIF, BMP, AVIF, SVG).
+    /// </summary>
+    public static bool IsPicture(
+        ReadOnlySpan<byte> bytes) =>
+        ImageType(bytes) is not null ||
+        bytes.StartsWith("GIF8"u8) ||
+        bytes.StartsWith("BM"u8) ||
+        bytes.Length >= 12 && bytes[4..8].SequenceEqual("ftyp"u8) ||
+        bytes[..Math.Min(bytes.Length, 1024)].IndexOf("<svg"u8) >= 0;
+
     private async Task<List<PosterOption>> GetFanartAsync(
         JellyfinPosterItem item,
         string pictureType,

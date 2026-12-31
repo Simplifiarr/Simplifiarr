@@ -559,6 +559,40 @@ public class JellyfinClient : IJellyfinClient
             response.Content.Headers.ContentType?.MediaType ?? "image/jpeg");
     }
 
+    public async Task<bool?> PosterShowsAsync(
+        string itemId,
+        CancellationToken cancellation = default)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            cancellation.ThrowIfCancellationRequested();
+
+            try
+            {
+                // The size the pages show, so Jellyfin has it ready for them.
+                var image = await GetPosterAsync(itemId, maxWidth: 400);
+
+                return image is not null && PosterService.IsPicture(image.Bytes);
+            }
+            catch (InvalidOperationException exception)
+                when (exception.InnerException is HttpRequestException { StatusCode: System.Net.HttpStatusCode.InternalServerError })
+            {
+                // Jellyfin's answer for a picture it can't read. It can also
+                // be a passing trouble, so it's asked once more.
+                if (attempt > 0)
+                {
+                    return false;
+                }
+
+                await Task.Delay(500, cancellation);
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or HttpRequestException or IOException)
+            {
+                return null;
+            }
+        }
+    }
+
     public async Task SetPosterAsync(
         string itemId,
         byte[] image,
@@ -1382,7 +1416,8 @@ public class JellyfinClient : IJellyfinClient
         throw new InvalidOperationException(
             status is 401 or 403
                 ? "Jellyfin refused the request. Check the API key in Settings."
-                : $"Jellyfin answered with an error ({status} {reason}).");
+                : $"Jellyfin answered with an error ({status} {reason}).",
+            new HttpRequestException(reason, null, (System.Net.HttpStatusCode)status));
     }
 
     private static void AddKey(

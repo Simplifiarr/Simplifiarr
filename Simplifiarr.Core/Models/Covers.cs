@@ -56,6 +56,12 @@ public sealed record CoverItem(
     /// <summary>Jellyfin's tag for the cover it shows now; empty when there is none.</summary>
     public string CoverTag { get; init; } = string.Empty;
 
+    /// <summary>
+    /// Jellyfin lists a cover for it, but the picture is gone or can't be
+    /// shown, so it counts as having none (<see cref="HasCover"/> is false).
+    /// </summary>
+    public bool IsBroken { get; init; }
+
     /// <summary>When Jellyfin added it, if it says.</summary>
     public DateTime? Added { get; init; }
 }
