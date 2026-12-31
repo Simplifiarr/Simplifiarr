@@ -5,8 +5,9 @@ using Simplifiarr.Core.Utilities;
 namespace Simplifiarr.Core.Services;
 
 /// <summary>
-/// Checks each private torrent against the seeding limits set on it in the
-/// torrent client (by hand, or by a script that sets them per tracker): what
+/// Checks each private torrent against the minimum seed time you set for its
+/// tracker, or else the seeding limits set on it in the torrent client (by
+/// hand, or by a script that sets them per tracker): what
 /// is seeded fully, what still has time to go, and what has stopped or gone
 /// before its limit, which is when a hit-and-run comes. Only reads, except
 /// Start when you press it.
@@ -30,6 +31,16 @@ public interface ISeedCheckService
 
     void SetDoneTags(IEnumerable<string> tags);
 
+    /// <summary>
+    /// Sets the least time a tracker wants each torrent seeded, or clears it
+    /// with null. The tracker can be a site or announce address, or a host.
+    /// Returns a problem, or null.
+    /// </summary>
+    string? SetMinimum(string tracker, TimeSpan? time);
+
+    /// <summary>The minimum set for a tracker, or null.</summary>
+    TimeSpan? MinimumFor(string tracker);
+
     /// <summary>The tracker sites your account is read from.</summary>
     IReadOnlyList<TrackerSite> Sites { get; }
 
@@ -52,6 +63,9 @@ public sealed partial class SeedCheckService : ISeedCheckService
     private readonly TrackerSiteStore _siteStore;
     private readonly object _sync = new();
     private readonly SemaphoreSlim _checking = new(1, 1);
+
+    // What the last check read, so a changed minimum can be applied without reading it all again.
+    private List<(TorrentRecord Torrent, List<TorrentTracker> Trackers)> _lastRead = [];
 
     public SeedCheckService(ITorrentClient client, ITrackerSiteClient? sites = null, string? file = null, string? sitesFile = null)
     {
@@ -101,7 +115,8 @@ public sealed partial class SeedCheckService : ISeedCheckService
                 return;
             }
 
-            var items = new List<SeedCheckItem>();
+            var read = new List<(TorrentRecord Torrent, List<TorrentTracker> Trackers)>();
+            List<SeedCheckItem> items;
             var skipped = 0;
 
             foreach (var torrent in torrents)
@@ -116,12 +131,16 @@ public sealed partial class SeedCheckService : ISeedCheckService
 
                 var trackers = await _client.GetTrackersAsync(torrent.TorrentHash) ?? [];
 
-                items.Add(Classify(torrent, trackers, Store.DoneTags));
+                read.Add((torrent, trackers));
             }
 
             lock (_sync)
             {
                 var now = DateTime.UtcNow;
+
+                // Sorted here, so a minimum changed while the client was being read counts.
+                _lastRead = read;
+                items = ClassifyAll();
 
                 // An empty list when there were torrents before is more likely
                 // a client that's still starting than everything removed at once.
@@ -138,7 +157,9 @@ public sealed partial class SeedCheckService : ISeedCheckService
 
                         gone.State = SeedCheckState.RemovedEarly;
                         gone.RemovedUtc = now;
-                        gone.Note = "Removed from the client before its seeding limit was reached.";
+                        gone.Note = gone.FromTracker
+                            ? "Removed from the client before its tracker's minimum seed time."
+                            : "Removed from the client before its seeding limit was reached.";
                         Store.Removed.Add(gone);
                     }
 
@@ -182,6 +203,11 @@ public sealed partial class SeedCheckService : ISeedCheckService
                     item.Note = "Started again.";
                 }
 
+                if (_lastRead.FirstOrDefault(entry => string.Equals(entry.Torrent.TorrentHash, hash, StringComparison.OrdinalIgnoreCase)).Torrent is { } torrent)
+                {
+                    torrent.Status = TorrentStatus.Seeding;
+                }
+
                 Persist();
             }
         }
@@ -206,6 +232,55 @@ public sealed partial class SeedCheckService : ISeedCheckService
             Persist();
         }
     }
+
+    public string? SetMinimum(string tracker, TimeSpan? time)
+    {
+        var domain = TrackerDomain(tracker);
+
+        if (domain is null)
+        {
+            return "Enter the tracker's address, like tracker.example.org.";
+        }
+
+        if (time is { } given && (given <= TimeSpan.Zero || given > LongestMinimum))
+        {
+            return "A minimum seed time must be more than zero, and at most ten years.";
+        }
+
+        lock (_sync)
+        {
+            var minimums = Store.Minimums.Where(item => !string.Equals(item.Tracker, domain, StringComparison.OrdinalIgnoreCase));
+
+            if (time is { } minimum)
+            {
+                minimums = minimums.Append(new TrackerMinimum(domain, minimum));
+            }
+
+            Store.Minimums = minimums.OrderBy(item => item.Tracker, StringComparer.OrdinalIgnoreCase).ToList();
+
+            // After a restart there's nothing read yet: the next check applies it.
+            if (_lastRead.Count > 0)
+            {
+                Store.Items = ClassifyAll();
+            }
+
+            Persist();
+        }
+
+        return null;
+    }
+
+    public TimeSpan? MinimumFor(string tracker) =>
+        TrackerDomain(tracker) is { } domain
+            ? Store.Minimums.FirstOrDefault(item => string.Equals(item.Tracker, domain, StringComparison.OrdinalIgnoreCase))?.Time
+            : null;
+
+    private static readonly TimeSpan LongestMinimum = TimeSpan.FromDays(3650);
+
+    private List<SeedCheckItem> ClassifyAll() =>
+        _lastRead
+            .Select(entry => Classify(entry.Torrent, entry.Trackers, Store.DoneTags, MinimumFor(TrackerOf(entry.Torrent, entry.Trackers))))
+            .ToList();
 
     public string? SaveSite(TrackerSite given)
     {
@@ -378,13 +453,45 @@ public sealed partial class SeedCheckService : ISeedCheckService
 
     public static string TrackerSiteHost(string url) => HostOf(url);
 
-    /// <summary>The last two parts of a host ("tracker.example.org" is "example.org"), to match a site with its announce address.</summary>
+    /// <summary>
+    /// A host without its subdomain ("tracker.example.org" is "example.org",
+    /// "tracker.example.co.uk" is "example.co.uk"), to match a site with its
+    /// announce address. An IP address is kept whole.
+    /// </summary>
     public static string BaseDomain(string host)
     {
+        if (System.Net.IPAddress.TryParse(host.Trim('[', ']'), out _))
+        {
+            return host.ToLowerInvariant();
+        }
+
         var parts = host.ToLowerInvariant().Split('.', StringSplitOptions.RemoveEmptyEntries);
 
-        return parts.Length <= 2 ? string.Join('.', parts) : string.Join('.', parts[^2..]);
+        // "co.uk", "com.au" and the like are shared by every site under them.
+        var keep = parts.Length > 2 && parts[^1].Length == 2 && parts[^2] is "co" or "com" or "org" or "net" or "ac" or "gov" or "edu"
+            ? 3 : 2;
+
+        return parts.Length <= keep ? string.Join('.', parts) : string.Join('.', parts[^keep..]);
     }
+
+    /// <summary>The domain of a tracker given as an address or a host, with or without a port; null when it isn't one.</summary>
+    public static string? TrackerDomain(string tracker)
+    {
+        var text = tracker.Trim();
+
+        if (!text.Contains("://", StringComparison.Ordinal))
+        {
+            text = $"https://{text}";
+        }
+
+        return Uri.TryCreate(text, UriKind.Absolute, out var uri) && (uri.Host.Contains('.') || uri.HostNameType == UriHostNameType.IPv6)
+            ? BaseDomain(uri.Host)
+            : null;
+    }
+
+    /// <summary>The host of the tracker a torrent uses.</summary>
+    private static string TrackerOf(TorrentRecord torrent, IReadOnlyList<TorrentTracker> trackers) =>
+        HostOf(trackers.FirstOrDefault(tracker => tracker.Working)?.Url ?? trackers.FirstOrDefault()?.Url ?? torrent.Tracker);
 
     private void Persist()
     {
@@ -394,28 +501,32 @@ public sealed partial class SeedCheckService : ISeedCheckService
 
     // ------------------------------------------------------------ sorting
 
-    /// <summary>Where one finished private torrent stands against its limits.</summary>
-    public static SeedCheckItem Classify(TorrentRecord torrent, IReadOnlyList<TorrentTracker> trackers, IReadOnlyCollection<string> doneTags)
+    /// <summary>
+    /// Where one finished private torrent stands: against its tracker's
+    /// minimum when you've set one, else against its own limits.
+    /// </summary>
+    public static SeedCheckItem Classify(TorrentRecord torrent, IReadOnlyList<TorrentTracker> trackers, IReadOnlyCollection<string> doneTags, TimeSpan? minimum = null)
     {
         var item = new SeedCheckItem
         {
             Hash = torrent.TorrentHash,
             Name = torrent.Name,
-            Tracker = HostOf(trackers.FirstOrDefault(tracker => tracker.Working)?.Url ?? trackers.FirstOrDefault()?.Url ?? torrent.Tracker),
+            Tracker = TrackerOf(torrent, trackers),
             Status = torrent.Status,
             Ratio = torrent.Ratio,
             SeedingTime = torrent.SeedingTime,
-            RatioLimit = torrent.SeedRatioLimit,
-            TimeLimit = torrent.SeedTimeLimit,
-            LimitsNeedBoth = torrent.LimitsNeedBoth
+            RatioLimit = minimum is null ? torrent.SeedRatioLimit : null,
+            TimeLimit = minimum ?? torrent.SeedTimeLimit,
+            LimitsNeedBoth = torrent.LimitsNeedBoth,
+            FromTracker = minimum is not null
         };
 
-        var met = Met(torrent, doneTags);
+        var met = Met(torrent, doneTags, minimum);
 
         if (met == false)
         {
-            item.TimeOwed = torrent.SeedTimeLimit is { } time && torrent.SeedingTime < time ? time - torrent.SeedingTime : null;
-            item.RatioOwed = torrent.SeedRatioLimit is { } ratio && torrent.Ratio < ratio ? ratio - torrent.Ratio : null;
+            item.TimeOwed = item.TimeLimit is { } time && torrent.SeedingTime < time ? time - torrent.SeedingTime : null;
+            item.RatioOwed = item.RatioLimit is { } ratio && torrent.Ratio < ratio ? ratio - torrent.Ratio : null;
         }
 
         var said = TrackerSaid(trackers);
@@ -429,7 +540,7 @@ public sealed partial class SeedCheckService : ISeedCheckService
                 {
                     TorrentStatus.Queued => "Queued, so it isn't seeding and its time isn't counting.",
                     TorrentStatus.Error => $"In error ({torrent.State}), so it isn't seeding.",
-                    _ => "Stopped before its seeding limit."
+                    _ => minimum is null ? "Stopped before its seeding limit." : "Stopped before its tracker's minimum seed time."
                 }) +
                 (said is null ? string.Empty : $" The tracker says: {said}");
         }
@@ -441,11 +552,17 @@ public sealed partial class SeedCheckService : ISeedCheckService
         else if (met == true)
         {
             item.State = SeedCheckState.Done;
-            item.Note = seeding ? "Still seeding; safe to remove." : "Stopped after its limit; safe to remove.";
+            item.Note = seeding ? "Still seeding; safe to remove." : minimum is null ? "Stopped after its limit; safe to remove." : "Stopped after its minimum; safe to remove.";
         }
         else if (met == false)
         {
             item.State = SeedCheckState.Seeding;
+
+            // The client will stop it by time alone, too soon.
+            if (minimum is { } least && torrent.SeedTimeLimit is { } stops && stops < least && !(torrent.LimitsNeedBoth && torrent.SeedRatioLimit is not null))
+            {
+                item.Note = "The limit set on it in the torrent client stops it before its tracker's minimum. Raise that limit.";
+            }
         }
         else
         {
@@ -458,15 +575,21 @@ public sealed partial class SeedCheckService : ISeedCheckService
 
     /// <summary>
     /// Whether its limits are met: true or false, or null when it has no
-    /// limit and no "done" tag to go by.
+    /// limit and no "done" tag to go by. A minimum set for its tracker is used
+    /// instead of its own limits.
     /// </summary>
-    public static bool? Met(TorrentRecord torrent, IReadOnlyCollection<string> doneTags)
+    public static bool? Met(TorrentRecord torrent, IReadOnlyCollection<string> doneTags, TimeSpan? minimum = null)
     {
         if (doneTags.Count > 0 &&
             torrent.Tags.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
                 .Any(tag => doneTags.Contains(tag, StringComparer.OrdinalIgnoreCase)))
         {
             return true;
+        }
+
+        if (minimum is { } least)
+        {
+            return torrent.SeedingTime >= least;
         }
 
         var ratio = torrent.SeedRatioLimit;

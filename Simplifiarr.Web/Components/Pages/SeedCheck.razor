@@ -11,7 +11,7 @@
 <PageTitle>Seed Check - Simplifiarr</PageTitle>
 
 <PageHeader Title="Seed Check"
-            Subtitle="Each private torrent checked against the seeding limit set on it in qBittorrent (by hand, or by a script that sets one per tracker): what's seeded fully and safe to remove, what still has time to go, and what stopped or went before its limit, which is when a tracker gives a hit-and-run. Checked after each Scan. Nothing is changed unless you press Start." />
+            Subtitle="Each private torrent checked against the minimum seed time you set for its tracker below, or the seeding limit set on it in qBittorrent when its tracker has none: what's seeded fully and safe to remove, what still has time to go, and what stopped or went before its limit, which is when a tracker gives a hit-and-run. Checked after each Scan. Nothing is changed unless you press Start." />
 
 @if (Store.Problem is { } problem)
 {
@@ -61,7 +61,7 @@
     {
         <section class="section">
             <h2 class="section-title">Removed early</h2>
-            <p class="cell-note">Gone from qBittorrent before its limit was reached. If the tracker still counts it, add it back and seed it, or check the tracker's site.</p>
+            <p class="cell-note">Gone from qBittorrent before its limit or its tracker's minimum was reached. If the tracker still counts it, add it back and seed it, or check the tracker's site.</p>
             <div class="table-scroll">
                 <table class="table">
                     <thead>
@@ -97,9 +97,61 @@
     @Section(SeedCheckState.TrackerProblem, "The tracker says", "Its trackers refused it or sent a message. \"Unregistered\" or \"not authorized\" usually means the tracker deleted the torrent.", open: true)
     @Section(SeedCheckState.Seeding, "Still to go", "Seeding toward its limit, the closest to done first.", open: false)
     @Section(SeedCheckState.Done, "Seeded fully", "Its limit is met. The stopped ones are listed first.", open: false)
-    @Section(SeedCheckState.NoRule, "No limit set", "No seeding limit on it in qBittorrent and no done tag, so there's nothing to check it against.", open: false)
+    @Section(SeedCheckState.NoRule, "No limit set", "No minimum set for its tracker, no seeding limit on it in qBittorrent and no done tag, so there's nothing to check it against. Set a minimum for the tracker below.", open: false)
 
 }
+
+<section class="section">
+    <h2 class="section-title">Minimum seed time</h2>
+    <p class="cell-note">
+        How long each tracker wants a torrent seeded; its rules page says. The trackers of your private torrents are listed after a Check, and you can add any other.
+        A minimum counts for all of that tracker's torrents, in place of the limit set on them in qBittorrent, and goes by time only. Leave it blank to go by qBittorrent's limit.
+        It's only for checking: it doesn't change when qBittorrent stops a torrent.
+    </p>
+
+    @if (Trackers().ToList() is { Count: > 0 } trackers)
+    {
+        <div class="table-scroll">
+            <table class="table">
+                <thead>
+                    <tr>
+                        <th>Tracker</th>
+                        <th>Private torrents</th>
+                        <th>Minimum seed time</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var (tracker, count) in trackers)
+                    {
+                        <tr @key="tracker">
+                            <td><div class="file-name">@tracker</div></td>
+                            <td>@count.ToString("N0")</td>
+                            <td><SeedTimeInput Label="@($"Minimum seed time for {tracker}")" Value="Service.MinimumFor(tracker)" ValueChanged="time => SetMinimum(tracker, time)" /></td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+
+    <div class="panel p-3 mt-2">
+        <div class="d-flex flex-wrap gap-2 align-items-end">
+            <div>
+                <label class="form-label" for="minimum-tracker">Another tracker</label>
+                <input id="minimum-tracker" class="form-control form-control-sm w-16rem" placeholder="tracker.example.org" @bind="_newTracker" />
+            </div>
+            <div>
+                <div class="form-label">Minimum seed time</div>
+                <SeedTimeInput Label="Minimum seed time for the new tracker" @bind-Value="_newMinimum" />
+            </div>
+            <button type="button" class="btn btn-primary btn-sm" @onclick="AddMinimum">Add</button>
+        </div>
+        @if (_minimumProblem is not null)
+        {
+            <div class="cell-note status-warn mt-2">@_minimumProblem</div>
+        }
+    </div>
+</section>
 
 <section class="section">
     <h2 class="section-title">Tracker sites</h2>
@@ -120,6 +172,7 @@
                         <th>Hit-and-runs</th>
                         <th>Seeding</th>
                         <th>Ratio</th>
+                        <th>Minimum seed time</th>
                         <th>Actions</th>
                     </tr>
                 </thead>
@@ -191,6 +244,7 @@
                                     <div class="cell-note">needs @required.ToString("0.##")</div>
                                 }
                             </td>
+                            <td>@(Service.MinimumFor(site.Url) is { } minimum ? Hours(minimum) : "not set")</td>
                             <td>
                                 <div class="cell-actions">
                                     @if (status?.NeedsAttention == true)
@@ -248,6 +302,10 @@
                     <input id="site-key" type="password" autocomplete="off" class="form-control form-control-sm w-16rem" placeholder="@SavedHint(_editing?.HasKey)" @bind="_newSite.ApiKey" />
                 </div>
             }
+            <div>
+                <div class="form-label">Minimum seed time (optional)</div>
+                <SeedTimeInput @key="_newSite.Id" Label="Minimum seed time for this site" @bind-Value="_siteMinimum" />
+            </div>
             <button type="button" class="btn btn-primary btn-sm" @onclick="AddSite">@(_editing is null ? "Add site" : "Save")</button>
             @if (_editing is not null)
             {
@@ -282,9 +340,43 @@
     private string? _message;
     private TrackerSite _newSite = new();
     private string? _siteProblem;
+    private TimeSpan? _siteMinimum;
+    private string _newTracker = string.Empty;
+    private TimeSpan? _newMinimum;
+    private string? _minimumProblem;
+
+    /// <summary>Every tracker with private torrents, a site or a minimum, and how many of its torrents there are.</summary>
+    private IEnumerable<(string Tracker, int Count)> Trackers()
+    {
+        var counts = Store.Items
+            .Select(item => SeedCheckService.TrackerDomain(item.Tracker))
+            .OfType<string>()
+            .CountBy(tracker => tracker)
+            .ToDictionary();
+
+        return counts.Keys
+            .Concat(Service.Sites.Select(site => SeedCheckService.TrackerDomain(site.Url)).OfType<string>())
+            .Concat(Store.Minimums.Select(item => item.Tracker))
+            .Distinct()
+            .Order()
+            .Select(tracker => (tracker, counts.GetValueOrDefault(tracker)));
+    }
+
+    private void SetMinimum(string tracker, TimeSpan? time) => _minimumProblem = Service.SetMinimum(tracker, time);
+
+    private void AddMinimum()
+    {
+        _minimumProblem = _newMinimum is null ? "Enter a minimum seed time." : Service.SetMinimum(_newTracker, _newMinimum);
+
+        if (_minimumProblem is null)
+        {
+            _newTracker = string.Empty;
+            _newMinimum = null;
+        }
+    }
 
     // The site being changed: what's saved, without its key or cookies.
-    private sealed record Editing(string Name, bool HasKey, bool HasCookies);
+    private sealed record Editing(string Name, bool HasKey, bool HasCookies, TimeSpan? Minimum);
 
     private Editing? _editing;
 
@@ -292,11 +384,18 @@
     {
         _siteProblem = Service.SaveSite(_newSite);
 
+        // Blank clears a minimum only when the form showed one, not one set in the list above.
+        if (_siteProblem is null && (_siteMinimum is not null || _editing?.Minimum is not null))
+        {
+            _siteProblem = Service.SetMinimum(_newSite.Url, _siteMinimum);
+        }
+
         if (_siteProblem is null)
         {
             var name = Service.Sites.FirstOrDefault(site => site.Id == _newSite.Id)?.Name ?? _newSite.Name;
             _message = _editing is null ? $"Added {name}. It's read at the next Check." : $"Saved {name}.";
             _newSite = new TrackerSite { Kind = _newSite.Kind };
+            _siteMinimum = null;
             _editing = null;
         }
     }
@@ -306,12 +405,14 @@
     {
         _siteProblem = null;
         _newSite = new TrackerSite { Id = site.Id, Name = site.Name, Kind = site.Kind, Url = site.Url };
-        _editing = new Editing(site.Name, site.ApiKey.Length > 0, site.CookieUid.Length > 0 && site.CookiePass.Length > 0);
+        _siteMinimum = Service.MinimumFor(site.Url);
+        _editing = new Editing(site.Name, site.ApiKey.Length > 0, site.CookieUid.Length > 0 && site.CookiePass.Length > 0, _siteMinimum);
     }
 
     private void CancelEdit()
     {
         _siteProblem = null;
+        _siteMinimum = null;
         _newSite = new TrackerSite { Kind = _newSite.Kind };
         _editing = null;
     }
@@ -451,7 +552,7 @@
 
         if (item.TimeLimit is { } time)
         {
-            parts.Add(Hours(time));
+            parts.Add(item.FromTracker ? $"{Hours(time)} (tracker's minimum)" : Hours(time));
         }
 
         if (item.RatioLimit is { } ratio)

@@ -18,7 +18,7 @@ public enum SeedCheckState
     /// <summary>Its rules are met: safe to remove whenever you like.</summary>
     Done,
 
-    /// <summary>It has no seeding limit and no "done" tag, so there's nothing to check it against.</summary>
+    /// <summary>It has no seeding limit, no minimum for its tracker and no "done" tag, so there's nothing to check it against.</summary>
     NoRule
 }
 
@@ -46,6 +46,9 @@ public sealed class SeedCheckItem
 
     public bool LimitsNeedBoth { get; set; }
 
+    /// <summary>The time limit is the minimum you set for its tracker, not a limit on the torrent.</summary>
+    public bool FromTracker { get; set; }
+
     /// <summary>Seeding time still owed, when its rule is a time.</summary>
     public TimeSpan? TimeOwed { get; set; }
 
@@ -59,6 +62,10 @@ public sealed class SeedCheckItem
     public DateTime? RemovedUtc { get; set; }
 }
 
+/// <summary>The least time a tracker wants each torrent seeded, as you set it.</summary>
+/// <param name="Tracker">The tracker's domain ("example.org"), which covers its announce addresses too.</param>
+public sealed record TrackerMinimum(string Tracker, TimeSpan Time);
+
 /// <summary>What the seed check keeps between runs.</summary>
 public sealed class SeedCheckStore
 {
@@ -67,6 +74,9 @@ public sealed class SeedCheckStore
     /// limit, for trackers you seed forever on ("Min Met").
     /// </summary>
     public List<string> DoneTags { get; set; } = [];
+
+    /// <summary>Your minimum seed time for each tracker. None are built in: every user's trackers differ.</summary>
+    public List<TrackerMinimum> Minimums { get; set; } = [];
 
     public DateTime? LastCheckUtc { get; set; }
 

@@ -406,12 +406,12 @@ else
 
             if (atRisk > 0)
             {
-                parts.Add($"{Count(atRisk, "torrent", "torrents")} stopped before reaching {(atRisk == 1 ? "its" : "their")} seeding limit");
+                parts.Add($"{Count(atRisk, "torrent", "torrents")} stopped before reaching {(atRisk == 1 ? "its" : "their")} seeding limit or minimum");
             }
 
             if (removedEarly > 0)
             {
-                parts.Add($"{Count(removedEarly, "torrent", "torrents")} removed before reaching {(removedEarly == 1 ? "its" : "their")} limit");
+                parts.Add($"{Count(removedEarly, "torrent", "torrents")} removed before reaching {(removedEarly == 1 ? "its" : "their")} limit or minimum");
             }
 
             yield return ("A hit-and-run may be coming",

@@ -120,6 +120,76 @@ public class SeedCheckTests : TempFolderTest
     }
 
     [TestMethod]
+    public void A_trackers_minimum_is_used_instead_of_the_torrents_own_limits()
+    {
+        var week = TimeSpan.FromDays(7);
+
+        // Past its own limit, but short of the tracker's minimum.
+        var item = SeedCheckService.Classify(Torrent(status: TorrentStatus.Stopped, hours: 100), [Fine], NoTags, week);
+
+        Assert.AreEqual(SeedCheckState.AtRisk, item.State);
+        Assert.AreEqual(TimeSpan.FromHours(68), item.TimeOwed);
+        Assert.AreEqual(week, item.TimeLimit);
+        Assert.IsTrue(item.FromTracker);
+
+        // No limit of its own at all: the minimum is enough to check it by.
+        Assert.AreEqual(SeedCheckState.Seeding, SeedCheckService.Classify(Torrent(limitHours: null), [Fine], NoTags, week).State);
+        Assert.AreEqual(SeedCheckState.Done, SeedCheckService.Classify(Torrent(limitHours: null, hours: 168), [Fine], NoTags, week).State);
+
+        // It goes by time only, and a done tag still counts.
+        Assert.IsFalse(SeedCheckService.Met(Torrent(ratio: 5, ratioLimit: 1, both: false), NoTags, week));
+        Assert.IsTrue(SeedCheckService.Met(Torrent(tags: "Min Met"), ["min met"], week));
+
+        // qBittorrent will stop it too soon.
+        StringAssert.Contains(SeedCheckService.Classify(Torrent(limitHours: 72), [Fine], NoTags, week).Note, "Raise that limit");
+        Assert.AreEqual(string.Empty, SeedCheckService.Classify(Torrent(limitHours: 200), [Fine], NoTags, week).Note);
+    }
+
+    [TestMethod]
+    public async Task A_minimum_covers_any_tracker_applies_at_once_and_is_kept()
+    {
+        var client = FakeClient.Create(Torrent("a", hours: 80));
+        SeedCheckService Service() => new(client, file: Path.Combine(Folder, "seed-check.json"), sitesFile: Path.Combine(Folder, "tracker-sites.json"));
+
+        var service = Service();
+
+        Assert.IsEmpty(service.Store.Minimums, "None are built in.");
+        await service.CheckAsync();
+        Assert.AreEqual(SeedCheckState.Done, service.Store.Items.Single().State, "By its own 72 hours.");
+
+        // Set for the site, it covers its announce address, without another check.
+        Assert.IsNull(service.SetMinimum("https://example.org/rules", TimeSpan.FromDays(10)));
+        Assert.AreEqual(SeedCheckState.Seeding, service.Store.Items.Single().State);
+
+        // Kept across a restart, and used by the next check.
+        service = Service();
+        Assert.AreEqual(TimeSpan.FromDays(10), service.MinimumFor("tracker.example.org"));
+        await service.CheckAsync();
+        Assert.AreEqual(SeedCheckState.Seeding, service.Store.Items.Single().State);
+
+        // Another tracker's minimum changes nothing here, and clearing goes back to the torrent's limit.
+        Assert.IsNull(service.SetMinimum("tracker.example.net:2710", TimeSpan.FromDays(1)));
+        Assert.IsNull(service.SetMinimum("example.org", null));
+        Assert.AreEqual("example.net", service.Store.Minimums.Single().Tracker);
+        Assert.AreEqual(SeedCheckState.Done, service.Store.Items.Single().State);
+
+        Assert.IsNotNull(service.SetMinimum("", TimeSpan.FromDays(1)));
+        Assert.IsNotNull(service.SetMinimum("not a tracker", TimeSpan.FromDays(1)));
+        Assert.IsNotNull(service.SetMinimum("example.org", TimeSpan.FromDays(9999)));
+    }
+
+    [TestMethod]
+    [DataRow("tracker.example.org", "example.org")]
+    [DataRow("https://example.org", "example.org")]
+    [DataRow("udp://tracker.example.org:2710/announce", "example.org")]
+    [DataRow("tracker.example.co.uk", "example.co.uk")]
+    [DataRow("other.co.uk", "other.co.uk")]
+    [DataRow("http://10.0.0.5:8080/announce", "10.0.0.5")]
+    [DataRow("nothing", null)]
+    public void A_trackers_domain_is_read_from_any_address(string given, string? domain) =>
+        Assert.AreEqual(domain, SeedCheckService.TrackerDomain(given));
+
+    [TestMethod]
     public async Task An_empty_client_isnt_taken_as_everything_removed()
     {
         var client = FakeClient.Create(Torrent("keep", hours: 10));

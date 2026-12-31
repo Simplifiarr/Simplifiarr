@@ -1,0 +1,70 @@
+@using System.Globalization
+
+@* A length of time as a number of hours or days. Blank or zero is none. *@
+<div class="d-flex gap-2">
+    <input type="number" min="0" step="any" class="form-control form-control-sm w-4-5rem" aria-label="@Label" placeholder="none"
+           @bind="_text" @bind:after="SaveAsync" />
+    <select class="form-select form-select-sm w-auto" aria-label="@($"{Label}: hours or days")" @bind="_unit" @bind:after="SaveAsync">
+        <option value="hours">hours</option>
+        <option value="days">days</option>
+    </select>
+</div>
+
+@code
+{
+    [Parameter, EditorRequired] public string Label { get; set; } = string.Empty;
+
+    [Parameter] public TimeSpan? Value { get; set; }
+
+    [Parameter] public EventCallback<TimeSpan?> ValueChanged { get; set; }
+
+    private string _text = string.Empty;
+    // Text, since a select cannot be bound to a bool.
+    private string _unit = "hours";
+    private TimeSpan? _shown;
+
+    protected override void OnParametersSet()
+    {
+        // Only when it changed from outside, so "72 hours" doesn't turn into "3 days" while typing.
+        if (Value == _shown)
+        {
+            return;
+        }
+
+        _shown = Value;
+
+        if (Value is { } time)
+        {
+            var days = time.TotalDays == Math.Floor(time.TotalDays) && time.TotalHours > 72;
+            _unit = days ? "days" : "hours";
+            _text = (days ? time.TotalDays : time.TotalHours).ToString("0.##", CultureInfo.InvariantCulture);
+        }
+        else
+        {
+            _text = string.Empty;
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        TimeSpan? time = null;
+
+        // The cap only keeps the number in range here; what's too long is refused where it's saved.
+        if (double.TryParse(_text, NumberStyles.Float, CultureInfo.InvariantCulture, out var number) && number > 0)
+        {
+            time = TimeSpan.FromHours(Math.Min(_unit == "days" ? number * 24 : number, 1_000_000));
+        }
+        else
+        {
+            _text = string.Empty;
+        }
+
+        if (time == _shown)
+        {
+            return;
+        }
+
+        _shown = time;
+        await ValueChanged.InvokeAsync(time);
+    }
+}
